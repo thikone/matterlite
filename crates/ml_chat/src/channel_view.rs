@@ -814,135 +814,23 @@ impl ChannelView {
         if let Some(filter) = self.active_filter() {
             rows = filtered(rows, &filter.ids);
         }
-        let clock = Clock::of(&store);
-        let now = now_ms();
-        let today = clock.today(now);
-        let crt = store.crt_enabled();
-        let mut wanted: Vec<ImageKey> = Vec::new();
-        let mut custom_emoji = CustomEmoji::new();
-        let mut data = Vec::with_capacity(rows.len());
-        let mut keys = Vec::with_capacity(rows.len());
-        for (index, row) in rows.iter().enumerate() {
-            let key = row.key(rows.get(index + 1));
-            let mut hasher = DefaultHasher::new();
-            self.theme_generation.hash(&mut hasher);
-            let row_data = match row {
-                Row::Start => {
-                    let (title, subtitle) = channel
-                        .as_ref()
-                        .map(|channel| start_text(&store, channel, &self.title))
-                        .unwrap_or_default();
-                    title.hash(&mut hasher);
-                    subtitle.hash(&mut hasher);
-                    RowData::Start { title, subtitle }
-                }
-                Row::Date(date) => RowData::Date(timeline::date_label(*date, today)),
-                Row::NewMessages => RowData::NewMessages,
-                Row::Hole(kind) => RowData::Hole(*kind),
-                Row::ReplyCount(count) => {
-                    count.hash(&mut hasher);
-                    RowData::ReplyCount(*count)
-                }
-                Row::Activity {
-                    text, create_at, ..
-                } => {
-                    text.hash(&mut hasher);
-                    RowData::Activity {
-                        text: text.clone(),
-                        time: clock.time(*create_at),
-                    }
-                }
-                Row::Post {
-                    post,
-                    consecutive,
-                    pending,
-                } => {
-                    let author = timeline::author(&store, post);
-                    if let Some(picture) = &author.picture {
-                        wanted.push(picture.clone());
-                    }
-                    let reacted: Vec<String> = post
-                        .metadata
-                        .iter()
-                        .flat_map(|metadata| &metadata.reactions)
-                        .map(|reaction| reaction.emoji_name.clone())
-                        .collect();
-                    let names = custom_emoji_names(&post.message)
-                        .into_iter()
-                        .chain(reacted.iter().map(String::as_str));
-                    for name in names {
-                        if let Some(emoji) = store.emoji.get(name) {
-                            let key = ImageKey::Emoji(emoji.id.clone());
-                            if let Some(dir) = &self.account_dir
-                                && self.images.contains(&key)
-                            {
-                                custom_emoji.insert(name.to_owned(), key.path(dir));
-                            }
-                            wanted.push(key);
-                        }
-                    }
-                    let post_data = PostData {
-                        avatar: author
-                            .picture
-                            .as_ref()
-                            .filter(|key| self.images.contains(key))
-                            .and_then(|key| Some(key.path(self.account_dir.as_ref()?))),
-                        time: clock.time(post.create_at),
-                        reactions: {
-                            let actions = store.post_actions(&post.id, now);
-                            timeline::reaction_chips(&store, post, actions.react, actions.unreact)
-                        },
-                        edited: (post.edit_at != 0 && !post.is_deleted()).then(|| {
-                            let history =
-                                post.user_id == store.me && store.post_actions(&post.id, now).edit;
-                            let mut label = timeline::edited_label(&clock, post.edit_at, now);
-                            if history {
-                                label.push_str(" · Click to view history");
-                            }
-                            (label, history)
-                        }),
-                        files: post
-                            .metadata
-                            .as_ref()
-                            .map(|metadata| {
-                                metadata
-                                    .files
-                                    .iter()
-                                    .map(|file| file.name.clone())
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                        replies: if crt && post.is_root() && !in_thread {
-                            post.reply_count
-                        } else {
-                            0
-                        },
-                        is_reply: !crt && !post.is_root() && !in_thread,
-                        actions: store.post_actions(&post.id, now),
-                        post: post.clone(),
-                        consecutive: *consecutive,
-                        pending: *pending,
-                        author,
-                    };
-                    (
-                        &post_data.post.update_at,
-                        post_data.consecutive,
-                        post_data.pending.map(|pending| pending == Pending::Failed),
-                        &post_data.author.name,
-                        &post_data.reactions,
-                        &post_data.files,
-                        post_data.replies,
-                        post_data.is_reply,
-                        post_data.post.is_pinned,
-                        post_data.actions.saved,
-                    )
-                        .hash(&mut hasher);
-                    RowData::Post(Box::new(post_data))
-                }
-            };
-            keys.push((key, hasher.finish()));
-            data.push(row_data);
-        }
+        let BuiltRows {
+            data,
+            keys,
+            wanted,
+            custom_emoji,
+        } = build_rows(
+            &store,
+            &rows,
+            &RowParams {
+                channel: channel.clone(),
+                title: &self.title,
+                theme_generation: self.theme_generation,
+                images: &self.images,
+                account_dir: &self.account_dir,
+                in_thread,
+            },
+        );
         drop(store);
         self.request_images(wanted, ctx);
         self.custom_emoji = Rc::new(custom_emoji);
@@ -1327,6 +1215,166 @@ fn start_text(store: &Store, channel: &ChannelId, name: &str) -> (String, String
             "This is the start of your conversation with this group.".to_owned(),
         ),
         _ => (format!("Beginning of {name}"), info.purpose.clone()),
+    }
+}
+
+/// What a refresh needs besides the store and the rows.
+pub(crate) struct RowParams<'a> {
+    pub channel: Option<ChannelId>,
+    pub title: &'a str,
+    pub theme_generation: u64,
+    pub images: &'a HashSet<ImageKey>,
+    pub account_dir: &'a Option<PathBuf>,
+    pub in_thread: bool,
+}
+
+/// The rows' data with their keys and content versions, the images they want and the custom
+/// emoji at hand.
+pub(crate) struct BuiltRows {
+    data: Vec<RowData>,
+    keys: Vec<(timeline::RowKey, u64)>,
+    wanted: Vec<ImageKey>,
+    custom_emoji: CustomEmoji,
+}
+
+/// Each row's data for drawing, from the store (the work of a refresh).
+pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> BuiltRows {
+    let channel = &params.channel;
+    let in_thread = params.in_thread;
+    let clock = Clock::of(store);
+    let now = now_ms();
+    let today = clock.today(now);
+    let crt = store.crt_enabled();
+    let mut wanted: Vec<ImageKey> = Vec::new();
+    let mut custom_emoji = CustomEmoji::new();
+    let mut data = Vec::with_capacity(rows.len());
+    let mut keys = Vec::with_capacity(rows.len());
+    for (index, row) in rows.iter().enumerate() {
+        let key = row.key(rows.get(index + 1));
+        let mut hasher = DefaultHasher::new();
+        params.theme_generation.hash(&mut hasher);
+        let row_data = match row {
+            Row::Start => {
+                let (title, subtitle) = channel
+                    .as_ref()
+                    .map(|channel| start_text(store, channel, params.title))
+                    .unwrap_or_default();
+                title.hash(&mut hasher);
+                subtitle.hash(&mut hasher);
+                RowData::Start { title, subtitle }
+            }
+            Row::Date(date) => RowData::Date(timeline::date_label(*date, today)),
+            Row::NewMessages => RowData::NewMessages,
+            Row::Hole(kind) => RowData::Hole(*kind),
+            Row::ReplyCount(count) => {
+                count.hash(&mut hasher);
+                RowData::ReplyCount(*count)
+            }
+            Row::Activity {
+                text, create_at, ..
+            } => {
+                text.hash(&mut hasher);
+                RowData::Activity {
+                    text: text.clone(),
+                    time: clock.time(*create_at),
+                }
+            }
+            Row::Post {
+                post,
+                consecutive,
+                pending,
+            } => {
+                let author = timeline::author(store, post);
+                if let Some(picture) = &author.picture {
+                    wanted.push(picture.clone());
+                }
+                let reacted: Vec<String> = post
+                    .metadata
+                    .iter()
+                    .flat_map(|metadata| &metadata.reactions)
+                    .map(|reaction| reaction.emoji_name.clone())
+                    .collect();
+                let names = custom_emoji_names(&post.message)
+                    .into_iter()
+                    .chain(reacted.iter().map(String::as_str));
+                for name in names {
+                    if let Some(emoji) = store.emoji.get(name) {
+                        let key = ImageKey::Emoji(emoji.id.clone());
+                        if let Some(dir) = &params.account_dir
+                            && params.images.contains(&key)
+                        {
+                            custom_emoji.insert(name.to_owned(), key.path(dir));
+                        }
+                        wanted.push(key);
+                    }
+                }
+                let post_data = PostData {
+                    avatar: author
+                        .picture
+                        .as_ref()
+                        .filter(|key| params.images.contains(key))
+                        .and_then(|key| Some(key.path(params.account_dir.as_ref()?))),
+                    time: clock.time(post.create_at),
+                    reactions: {
+                        let actions = store.post_actions(&post.id, now);
+                        timeline::reaction_chips(store, post, actions.react, actions.unreact)
+                    },
+                    edited: (post.edit_at != 0 && !post.is_deleted()).then(|| {
+                        let history =
+                            post.user_id == store.me && store.post_actions(&post.id, now).edit;
+                        let mut label = timeline::edited_label(&clock, post.edit_at, now);
+                        if history {
+                            label.push_str(" · Click to view history");
+                        }
+                        (label, history)
+                    }),
+                    files: post
+                        .metadata
+                        .as_ref()
+                        .map(|metadata| {
+                            metadata
+                                .files
+                                .iter()
+                                .map(|file| file.name.clone())
+                                .collect()
+                        })
+                        .unwrap_or_default(),
+                    replies: if crt && post.is_root() && !in_thread {
+                        post.reply_count
+                    } else {
+                        0
+                    },
+                    is_reply: !crt && !post.is_root() && !in_thread,
+                    actions: store.post_actions(&post.id, now),
+                    post: post.clone(),
+                    consecutive: *consecutive,
+                    pending: *pending,
+                    author,
+                };
+                (
+                    &post_data.post.update_at,
+                    post_data.consecutive,
+                    post_data.pending.map(|pending| pending == Pending::Failed),
+                    &post_data.author.name,
+                    &post_data.reactions,
+                    &post_data.files,
+                    post_data.replies,
+                    post_data.is_reply,
+                    post_data.post.is_pinned,
+                    post_data.actions.saved,
+                )
+                    .hash(&mut hasher);
+                RowData::Post(Box::new(post_data))
+            }
+        };
+        keys.push((key, hasher.finish()));
+        data.push(row_data);
+    }
+    BuiltRows {
+        data,
+        keys,
+        wanted,
+        custom_emoji,
     }
 }
 

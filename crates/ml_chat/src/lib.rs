@@ -20,6 +20,8 @@ pub mod history;
 mod history_pane;
 mod login_view;
 mod message;
+#[cfg(test)]
+mod perf_tests;
 mod post_menu;
 mod root_view;
 pub mod session;
