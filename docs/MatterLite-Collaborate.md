@@ -398,7 +398,7 @@ large and not planned.
 
 ## 12. Plan
 
-The feature is optional and comes after the MVP and threads (MatterLite.md §18, M9). Steps:
+The feature is optional and comes after the MVP and threads (MatterLite.md §18, M10). Steps:
 
 1. **Editor:** restore §8.1 and §8.3 (minus the display-only buffer) as
    `port(warp): collaborative editing for ml_editor`. Bring back the UUID replica ids, then the

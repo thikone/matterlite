@@ -2,7 +2,7 @@
 
 //! Viewers for files from chats (MatterLite.md §14), built on `warp_editor`: rendered Markdown
 //! and Jupyter notebooks, highlighted code and plain text. This is the M0 read-only spike;
-//! editing, find, go to line, the image lightbox and the external-app fallback come in M5.
+//! editing, find, go to line, the image lightbox and the external-app fallback come in M6.
 
 pub mod file_type;
 pub mod model;

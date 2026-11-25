@@ -6,7 +6,7 @@ it was built, how it would fit MatterLite, the design decisions it needs, and wh
 code back from Warp.
 
 **Recommendation:**
-- **Timing:** not in the MVP. Add it around M5, together with `ml_file_views`, because Warp's
+- **Timing:** not in the MVP. Add it around M6, together with `ml_file_views`, because Warp's
   code editor brings its own Vim support.
 - **Settings:** one opt-in setting, off by default, and one set of registers, shared by the
   composer and the code editor.
@@ -138,7 +138,7 @@ Warp's code editor has a separate `impl VimHandler for CodeEditorView` in
 
 **Good fits:**
 
-- **Code editor in the file viewers** (`ml_file_views`, M5). Editing a config file or a
+- **Code editor in the file viewers** (`ml_file_views`, M6). Editing a config file or a
   code attachment is where Vim users expect Vim most, and Warp's code editor already
   supports it (MatterLite.md §14.1).
 - **Multi-line composers, as an option:** channel composer, thread composer, inline message

@@ -32,7 +32,7 @@ pub struct SignInOptions {
     pub ldap: bool,
     /// What the server calls the LDAP login field (`LdapLoginFieldName`), if set.
     pub ldap_field_name: Option<String>,
-    /// SSO providers, which MatterLite supports from M7 on.
+    /// SSO providers, which MatterLite supports from M8 on.
     pub sso: Vec<&'static str>,
 }
 

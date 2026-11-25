@@ -1,7 +1,7 @@
 # File viewers: M0 spike
 
 The read-only spike of `ml_file_views` asked for in [MatterLite.md](MatterLite.md) §14.4 step 5:
-open a local `.rs` and `.md` file in a WarpUI window to size the viewer work before M5.
+open a local `.rs` and `.md` file in a WarpUI window to size the viewer work before M6.
 
 ```text
 cargo run -p ml_file_views --example file_viewer -- README.md crates/ml_file_views/src/view.rs
@@ -62,12 +62,12 @@ routing are adapted from Warp's app code.
 | Vim mode | Shared with the composer ([MatterLite-ComposerVim.md](MatterLite-ComposerVim.md)) | `code/editor/view/vim_handler.rs` | 1,037 |
 | External-app fallback | "Open with system app" (with a confirmation for executables) and "Save as…" | new | small |
 
-Rough total for the M5 viewer set (read-only features above, without editing or Vim): about
+Rough total for the M6 viewer set (read-only features above, without editing or Vim): about
 3,000–4,000 lines, much of it adapted from the Warp files listed. Editing adds an
 `EditorModel`-style edit path on the same model (`warp_editor` already implements the edits)
 plus the save flows.
 
-## Notes for M5
+## Notes for M6
 
 - `DisplayOptions::default()` has `debug_bounds: true`; every view must set it to `false`.
 - `RenderState::scroll` uses wheel deltas: positive scrolls up.
@@ -75,4 +75,4 @@ plus the save flows.
   one less than buffer offsets), as Warp's models do; nothing does it automatically.
 - Markdown needs `set_document_path` so relative image links resolve.
 - The viewer reads the whole file synchronously. Fine for cached attachments under the 20 MB
-  limit, but loading should move off the UI thread with `warp_files::FileModel` in M5.
+  limit, but loading should move off the UI thread with `warp_files::FileModel` in M6.

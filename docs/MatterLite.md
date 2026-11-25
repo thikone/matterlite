@@ -10,7 +10,8 @@ and behaviour details (REST, WebSocket, unreads, rendering rules) are in
 [`WebApp.md`](WebApp.md) — this document refers to its sections as `WebApp §N`. Features
 that go beyond the webapp have their own design documents:
 [`MatterLite-Collaborate.md`](MatterLite-Collaborate.md) (collaborative drafts),
-[`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md) (Vim mode in the composer).
+[`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md) (Vim mode in the composer),
+[`MatterLite-Sense.md`](MatterLite-Sense.md) (topics, MapWrap and the Outline).
 
 > Planned home: a new repository at `C:\Projects\Libs\matterlite`. This file lives next to
 > `WebApp.md` until that repository exists, then moves there.
@@ -55,8 +56,9 @@ that go beyond the webapp have their own design documents:
 | Themes | **Warp's theme system and `Appearance`**, including all Warp built-in themes, **plus new themes matching Mattermost's** (Denim, Sapphire, Quartz, Indigo, Onyx) and the user's server-side Mattermost theme | Mattermost themes only |
 | Window layout | **Warp workspace layout**: tab bar of recent chats (focus-or-open, LRU cap, pinning); left **tool panel** with 6 tabs (Chats, Activity, Channel, History, Files, Search); **right panel** for threads; split panes in a tab after the MVP | Webapp-style fixed sidebar + right-hand sidebar |
 | Channel list | **Tool panel "Chats" tab** (team switcher on top) | Permanent column; vertical tabs only |
+| Topic navigation | **Sense** ([`MatterLite-Sense.md`](MatterLite-Sense.md)): chats split into topic segments and labelled locally (bundled embedding model; model-free fallback; optional language-model endpoint); **MapWrap** replaces the timeline's scrollbar (on by default), the **Outline** is History's "By topic" mode, topic divider rows in the chat, user corrections kept in the cache | Plain scrollbar and date groups only |
 | New panes | **History** (active chat by date, collapsible groups, search incl. attached files, click-to-navigate, filter-the-chat mode) and **Files explorer** (all files grouped by chat, collapsed by default), both using the **search bar from Warp's Session history pane** | — |
-| File viewing/editing | **Reuse Warp's file viewers**: code editor, Markdown/Jupyter viewer, image lightbox, and the `warp_files` load/save model, for files sent and received in chat (from milestone M5) | Open everything in the system default app |
+| File viewing/editing | **Reuse Warp's file viewers**: code editor, Markdown/Jupyter viewer, image lightbox, and the `warp_files` load/save model, for files sent and received in chat (from milestone M6) | Open everything in the system default app |
 | Local storage | **SQLite cache** (diesel + embedded migrations, like Warp) in `data/` next to the binary if it exists, else the per-user app-data dir (`warp_core::paths` convention) | Settings-only; plain portable folder |
 | Data fetching | **Eager sync** (§8.5): the local DB is the primary read source. A background scheduler fills it with all channels' recent posts, people, emoji, threads, then a history backfill window (default 180 days), politely rate-limited | Webapp-style lazy loading (only unread channels prefetched) |
 | Attachments | **Downloaded when the message is received or cached**, then text-extracted into a local full-text index (§8.6). File search runs on the actual files and reports its coverage (searched / pending / skipped) | Download on click; server-side file search only |
@@ -266,8 +268,8 @@ For each crate:
 |---|---|
 | M0 | `ml_workspace` shell (tab bar, toolbelt/tool panel, right panel) + `SearchBarView`; `ml_themes`; `ml_editor` (`EditorView`, for the search bar, login form and composer) |
 | M3 | History-pane row/selection patterns from `session_history.rs` |
-| M5 | `ml_file_views` (read-only spike in M0), `code/file_tree` for the Files explorer |
-| M8 | `pane_group` for split panes, vertical tabs |
+| M6 | `ml_file_views` (read-only spike in M0), `code/file_tree` for the Files explorer |
+| M9 | `pane_group` for split panes, vertical tabs |
 
 For each extraction:
 
@@ -630,7 +632,7 @@ enables it. Diesel runs FTS queries through `sql_query`.
 The implemented schema is `crates/mm_cache/migrations/` (M2): as above, except that ranges
 belong to a channel or a thread (`timeline_ranges.owner_kind`), "known empty" timelines have
 their own table, categories, roles, custom emoji and followed threads have JSON tables, and
-the `files`, `file_text_fts` and `outbox` tables come with later migrations (M5, M2 step 6).
+the `files`, `file_text_fts` and `outbox` tables come with later migrations (M6, M2 step 6).
 
 - **Local retention = the history backfill window** (§8.5). It's the single rule for how
   long messages stay in the cache, whatever the server's own retention policy (§8.7):
@@ -1022,7 +1024,7 @@ on the left with a toolbelt of icons, the **active tab's content** in the middle
   maximize/restore and close are drawn at its right end on Windows and Linux
   (`ml_workspace::window_controls`, from Warp's `app/src/util/traffic_lights*`); macOS shows
   its native buttons at the left. The ⚙ at the right end (Settings) comes with the
-  `SettingsView` (M8).
+  `SettingsView` (M9).
 - **Toolbelt and tool panel** (Warp's `app/src/workspace/view/left_panel.rs`,
   `ToolPanelView`): an icon per tab, `Alt+1…6` to switch, the same shortcut again to hide
   the panel, resizable, and the open tab and width persisted. Six tabs (§10.6).
@@ -1058,6 +1060,8 @@ plus the chat palette `ChatColors` that comes with the active theme.
   is the bottom or a row's key and offset, so pages loaded above and posts arriving below
   don't move what is on screen. Load older posts when a hole comes within a few rows
   (`before=<oldest_id>&per_page=60`).
+- From M5 the timeline's scrollbar is **MapWrap**, a topic map of the whole chat, and topic
+  divider rows mark segment starts ([`MatterLite-Sense.md`](MatterLite-Sense.md) §4–5).
 - Cache the rendered `MessageDoc` by `(post_id, update_at)` (cleared when names, emoji or
   mention keys change) and row heights by `(row key, content version, width)` (cleared when
   the theme changes); elements are rebuilt for the visible rows only.
@@ -1217,6 +1221,9 @@ instead of terminal blocks.
   matching 'deploy' · Show all". Turning it off or clearing the query restores the full
   timeline at the same anchor. Filtering is per tab and never touches the server or the
   cache.
+- **By topic** (from M5): a toggle switches the pane from date groups to the chat's
+  **Outline**, month → episode → topic segments, with a topic focus and previous/next
+  ([`MatterLite-Sense.md`](MatterLite-Sense.md) §6).
 
 ### 10.9 Files explorer pane
 
@@ -1564,10 +1571,10 @@ everywhere).
   Warp's `VimHandler` implementation for `EditorView` and the vim parts of the editor model
   (`app/src/editor/view/mod.rs`, `view/model/mod.rs`, in import commit `79a4f9f`) on top of
   the `vim` crate, which is already in the workspace. Then expose it as a setting. Planned as
-  an opt-in for the multi-line composers around M5, shared with the code editor's Vim mode;
+  an opt-in for the multi-line composers around M6, shared with the code editor's Vim mode;
   features, Warp locations, the Esc/Enter rules for the composer and the plan are in
   [`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md).
-- **Collaborative drafts** (optional, M9): the user invites channel members to see and edit an
+- **Collaborative drafts** (optional, M10): the user invites channel members to see and edit an
   unsent message together; the owner sends the result as a normal post. Needs a small server
   plugin as a relay, since Mattermost clients can't exchange custom data. Design, protocol and
   the parts of Warp's editor to restore: [`MatterLite-Collaborate.md`](MatterLite-Collaborate.md).
@@ -1576,7 +1583,7 @@ everywhere).
 
 ## 14. Files: viewing and editing with Warp's viewers
 
-Once sending and receiving files is supported (milestone M5), MatterLite opens attachments in
+Once sending and receiving files is supported (milestone M6), MatterLite opens attachments in
 Warp's own viewers and editors instead of handing everything to external apps. Protocol:
 `WebApp §5.6` (upload field order, `FileInfo`, download/preview/thumbnail endpoints).
 
@@ -1808,11 +1815,12 @@ and version resource.
 | M2 Store + cache | `mm_store` with unread math and timelines; diesel cache with hydration; sync engine bootstrap and resync; **eager sync scheduler** P0–P3 + P5 (priority queue, rate limit, resumable `channel_sync`), FTS for messages; **lifecycle** (§8.7): hydrate-then-reconcile on start, persisted WebSocket resume, 1000-post `since` gap handling, outbox with 30 s dedupe rules, crash-safe cursors, logout dialog that keeps data by default, stored-accounts list |
 | M3 Core chat UI (**MVP**) | Login; Warp-style layout: chat tabs (focus-or-open, LRU cap, pin, persisted), tool panel **Chats** tab (team switcher + categories), **Channel** tab (Info, Members, Pinned), **History** pane (date groups, local search, navigate, filter-the-chat); channel view with paging, Markdown + emoji + code highlighting, composer (editor) with send/pending/retry, mark read, unread badges, typing indicator, DMs/GMs, channel switcher, reconnect banner, portable packaging; themes: all Warp themes + 5 Mattermost themes + `ChatColors`, theme chooser, follow server theme |
 | M4 Threads + reactions | Inline replies, thread in the **right panel** (+ "Open in tab"), **Activity** tab (Threads, Mentions, Saved, Drafts, Scheduled), reactions, edit/delete, edit history in the right panel; History server-side search pass |
-| M5 Files + previews | Upload (multipart order!), **eager attachment pipeline** (P4: download on receive/cache, thumbnails, quota/eviction, `ml_extract` text extraction, `file_text_fts`, coverage reporting), file cards and thumbnails, OpenGraph/permalink embeds, message attachments; **Warp viewers** (`ml_file_views`): code editor, Markdown/Jupyter viewer, image lightbox; editing with "send as new version" / "save as"; snippets; edit attachments before sending; **Files explorer** pane (grouped by chat, local index + per-chat server listing, name/content search); History "files" search scope; Channel › Bookmarks; optional **Vim mode** for the code editor and the multi-line composers ([`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md)) |
-| M6 Notifications + search | OS notifications (WarpUI), mention highlighting/keys, tray + dock/taskbar badges, **Search** tab (server-wide messages/files with modifiers), slash commands, interactive buttons/dialogs |
-| M7 Auth + multi-server | Personal access tokens, SSO via system browser + custom URL scheme, multiple servers (store already keyed by `ServerId`) |
-| M8 Polish | **Split panes** in chat tabs (pane groups), vertical tabs option, tab groups, settings (`SettingsView` with the ⚙ button in the tab bar: notify props, display), theme creator, export/upload themes to Mattermost, i18n, drafts sync, LaTeX, accessibility |
-| M9 Collaborative drafts (optional) | Restore Warp's collaborative editing in `ml_editor` (remote edits, remote cursors, CRDT tests); `matterlite-collab` server plugin (session store, relay over plugin WebSocket events); `ml_collab` session layer; "Write together" in the composer, shared draft in the right panel, owner-only send — see [`MatterLite-Collaborate.md`](MatterLite-Collaborate.md) |
+| M5 Sense | Topic segmentation, topics and per-chat labels in `mm_sense` (no-model method, bundled embedding model, optional language-model endpoint), **MapWrap** in place of the timeline scrollbar, topic divider rows with corrections (split, merge, drag, label), History **By topic** (Outline), label set editor — see [`MatterLite-Sense.md`](MatterLite-Sense.md) §16 |
+| M6 Files + previews | Upload (multipart order!), **eager attachment pipeline** (P4: download on receive/cache, thumbnails, quota/eviction, `ml_extract` text extraction, `file_text_fts`, coverage reporting), file cards and thumbnails, OpenGraph/permalink embeds, message attachments; **Warp viewers** (`ml_file_views`): code editor, Markdown/Jupyter viewer, image lightbox; editing with "send as new version" / "save as"; snippets; edit attachments before sending; **Files explorer** pane (grouped by chat, local index + per-chat server listing, name/content search); History "files" search scope; Channel › Bookmarks; optional **Vim mode** for the code editor and the multi-line composers ([`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md)) |
+| M7 Notifications + search | OS notifications (WarpUI), mention highlighting/keys, tray + dock/taskbar badges, **Search** tab (server-wide messages/files with modifiers), slash commands, interactive buttons/dialogs |
+| M8 Auth + multi-server | Personal access tokens, SSO via system browser + custom URL scheme, multiple servers (store already keyed by `ServerId`) |
+| M9 Polish | **Split panes** in chat tabs (pane groups), vertical tabs option, tab groups, settings (`SettingsView` with the ⚙ button in the tab bar: notify props, display), theme creator, export/upload themes to Mattermost, i18n, drafts sync, LaTeX, accessibility |
+| M10 Collaborative drafts (optional) | Restore Warp's collaborative editing in `ml_editor` (remote edits, remote cursors, CRDT tests); `matterlite-collab` server plugin (session store, relay over plugin WebSocket events); `ml_collab` session layer; "Write together" in the composer, shared draft in the right panel, owner-only send — see [`MatterLite-Collaborate.md`](MatterLite-Collaborate.md) |
 
 ---
 
