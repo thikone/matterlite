@@ -1060,8 +1060,9 @@ plus the chat palette `ChatColors` that comes with the active theme.
   is the bottom or a row's key and offset, so pages loaded above and posts arriving below
   don't move what is on screen. Load older posts when a hole comes within a few rows
   (`before=<oldest_id>&per_page=60`).
-- From M5 the timeline's scrollbar is **MapWrap**, a topic map of the whole chat, and topic
-  divider rows mark segment starts ([`MatterLite-Sense.md`](MatterLite-Sense.md) §4–5).
+- From M5 the timeline's scrollbar is **MapWrap**, a topic map of the chat (it scrolls when
+  the chat is long and marks history not loaded), and topic divider rows mark segment starts
+  ([`MatterLite-Sense.md`](MatterLite-Sense.md) §4–5).
 - Cache the rendered `MessageDoc` by `(post_id, update_at)` (cleared when names, emoji or
   mention keys change) and row heights by `(row key, content version, width)` (cleared when
   the theme changes); elements are rebuilt for the visible rows only.
