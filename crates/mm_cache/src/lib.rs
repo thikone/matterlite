@@ -18,8 +18,10 @@ mod lifecycle;
 mod ops;
 mod schema;
 mod search;
+mod sense;
 mod writer;
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use diesel::sqlite::SqliteConnection;
@@ -89,6 +91,18 @@ impl Cache {
         lifecycle::expired_former_chats(&mut self.conn, before)
     }
 
+    /// Every chat's stored Sense result.
+    pub fn sense_chats(&mut self) -> Result<HashMap<ChannelId, mm_sense::StoredChat>, CacheError> {
+        sense::chats(&mut self.conn)
+    }
+
+    /// Every chat's Sense corrections.
+    pub fn sense_corrections(
+        &mut self,
+    ) -> Result<HashMap<ChannelId, mm_sense::Corrections>, CacheError> {
+        sense::corrections(&mut self.conn)
+    }
+
     /// Moves the connection to the writer thread.
     pub fn into_writer(self) -> Result<Writer, CacheError> {
         Writer::start(self.conn)
@@ -103,6 +117,20 @@ pub fn search(
     limit: i64,
 ) -> Result<Vec<SearchHit>, CacheError> {
     search::search(reader, query, channel, limit)
+}
+
+/// Every chat's stored Sense result, through a reader connection.
+pub fn sense_chats(
+    reader: &mut SqliteConnection,
+) -> Result<HashMap<ChannelId, mm_sense::StoredChat>, CacheError> {
+    sense::chats(reader)
+}
+
+/// Every chat's Sense corrections, through a reader connection.
+pub fn sense_corrections(
+    reader: &mut SqliteConnection,
+) -> Result<HashMap<ChannelId, mm_sense::Corrections>, CacheError> {
+    sense::corrections(reader)
 }
 
 /// Former chats through a reader connection.

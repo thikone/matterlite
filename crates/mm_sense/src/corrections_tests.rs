@@ -59,3 +59,22 @@ fn labels_and_titles_follow_their_post() {
     assert_eq!(segment_titles(&[0, 1, 3], &msgs, &corrections)[&1], "Lunch");
     assert_eq!(segment_at(&[0, 5], 4), 0);
 }
+
+#[test]
+fn a_start_and_a_join_of_one_post_exclude_each_other() {
+    let mut c = Corrections::default();
+    assert_eq!(c.set(Correction::Start("p1".into())), None);
+    assert_eq!(
+        c.set(Correction::Join("p1".into())),
+        Some(CorrectionKind::Start)
+    );
+    assert!(c.starts.is_empty() && c.joins.contains("p1"));
+    c.set(Correction::Title("p2".into(), "Lunch".into()));
+    assert_eq!(c.list().len(), 2);
+    assert!(c.remove(&"p2".into(), CorrectionKind::Title));
+    assert_eq!(c.list(), [Correction::Join("p1".into())]);
+    assert_eq!(
+        CorrectionKind::parse(CorrectionKind::Label.as_str()),
+        Some(CorrectionKind::Label)
+    );
+}

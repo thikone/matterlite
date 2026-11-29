@@ -128,6 +128,8 @@ pub enum SessionEvent {
     TypingChanged,
     /// A composer's draft was saved or cleared.
     DraftsChanged,
+    /// A chat's topic analysis changed ([`Session::sense`]).
+    SenseUpdated(mm_model::ChannelId),
     Error(String),
 }
 
@@ -172,6 +174,11 @@ impl Session {
     /// The shared store of the running account.
     pub fn store(&self) -> Option<&SharedStore> {
         self.active().map(|active| active.engine.store())
+    }
+
+    /// Every chat's topic analysis (MatterLite-Sense.md), of the running account.
+    pub fn sense(&self) -> Option<&mm_sync::SharedSense> {
+        self.active().map(|active| active.engine.sense())
     }
 
     pub fn send(&self, command: Command) {
@@ -515,6 +522,7 @@ impl Session {
                 last_viewed_at,
             }),
             Event::ImageReady(key) => ctx.emit(SessionEvent::ImageReady(key)),
+            Event::SenseUpdated { channel } => ctx.emit(SessionEvent::SenseUpdated(channel)),
             Event::Connection(connection) => {
                 active.connection = connection;
                 // Back online after a drop: the WebSocket session resumes with the missed

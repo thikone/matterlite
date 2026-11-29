@@ -17,7 +17,7 @@ use std::time::Instant;
 
 use mm_model::{ChannelId, PostId};
 use mm_sense::metrics::{self, Window};
-use mm_sense::{Corrections, Level, Message, Params, analyse, text, vectors};
+use mm_sense::{ChatModel, Corrections, Level, Message, Params, analyse, text, vectors};
 use mm_store::Store;
 use serde::Deserialize;
 
@@ -169,4 +169,47 @@ fn the_no_model_pipeline_finds_the_annotated_boundaries() {
             );
         }
     }
+}
+
+#[test]
+#[ignore = "needs MATTERLITE_SENSE_DATA"]
+fn updates_are_quick_and_keep_the_older_segments() {
+    let annotations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../sense/annotations");
+    let store = store();
+    let messages = messages(&store, &channel_of(&annotations.join("dm-a.json")), true);
+    let n = messages.len();
+    let (p, none) = (Params::default(), Corrections::default());
+    let start = Instant::now();
+    let (mut model, before) =
+        ChatModel::analyse(messages[..n - 1].to_vec(), &none, &p, i64::MAX, None);
+    let t_full = start.elapsed();
+    // The newest message arrives.
+    let start = Instant::now();
+    let after = model.update(messages.clone(), &none, i64::MAX);
+    let t_update = start.elapsed();
+    let changed = before
+        .segments
+        .iter()
+        .zip(&after.segments)
+        .filter(|(a, b)| {
+            (&a.first_post, &a.title, a.specific) != (&b.first_post, &b.title, b.specific)
+        })
+        .count();
+    // After a restart, with ten more messages than stored.
+    let stored = model.stored(&after, 0);
+    let start = Instant::now();
+    let snapshot = stored.snapshot(&messages, &none, &p, i64::MAX);
+    let t_snapshot = start.elapsed();
+    let start = Instant::now();
+    let (_, restored) = ChatModel::restore(&stored, messages.clone(), &none, &p, i64::MAX);
+    let t_restore = start.elapsed();
+    println!(
+        "dm-a: full {t_full:?}; one new message {t_update:?} ({changed} of {} segments changed); \
+         stored snapshot {t_snapshot:?}, restore {t_restore:?}",
+        before.segments.len()
+    );
+    assert_eq!(snapshot.segments, after.segments);
+    assert_eq!(restored.segments.len(), after.segments.len());
+    assert!(changed <= 2, "{changed} segments changed");
+    assert!(t_update.as_millis() < 50, "update took {t_update:?}");
 }

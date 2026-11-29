@@ -45,6 +45,47 @@ pub fn name_words<'a>(users: impl IntoIterator<Item = &'a str>) -> HashSet<Strin
         .collect()
 }
 
+/// The subject-term counts of a whole chat, which c-TF-IDF weighs a document's terms against.
+/// Kept up to date as messages come and go, so a changed segment can be titled alone.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Corpus {
+    totals: HashMap<String, usize>,
+    all: usize,
+}
+
+impl Corpus {
+    /// The counts over `messages` (each message's terms).
+    pub fn of<'a>(
+        messages: impl IntoIterator<Item = &'a Vec<String>>,
+        names: &HashSet<String>,
+    ) -> Corpus {
+        let mut corpus = Corpus::default();
+        for terms in messages {
+            corpus.add(terms, names);
+        }
+        corpus
+    }
+
+    pub fn add(&mut self, terms: &[String], names: &HashSet<String>) {
+        for term in terms.iter().filter(|t| subject_term(t, names)) {
+            *self.totals.entry(term.clone()).or_insert(0) += 1;
+            self.all += 1;
+        }
+    }
+
+    pub fn remove(&mut self, terms: &[String], names: &HashSet<String>) {
+        for term in terms.iter().filter(|t| subject_term(t, names)) {
+            if let Some(count) = self.totals.get_mut(term.as_str()) {
+                *count -= 1;
+                self.all -= 1;
+                if *count == 0 {
+                    self.totals.remove(term.as_str());
+                }
+            }
+        }
+    }
+}
+
 /// Keyphrases of documents made of message ranges (a segment, or all segments of a topic):
 /// the best `candidates` c-TF-IDF terms that occur in at least two messages of the document
 /// (when any does), reduced to `top`, preferring a bigram over its parts.
@@ -56,34 +97,43 @@ pub fn keyphrases(
     top: usize,
     candidates: usize,
 ) -> Vec<Vec<String>> {
-    let mut counts: Vec<HashMap<&str, usize>> = Vec::with_capacity(docs.len());
-    let mut spread: Vec<HashMap<&str, usize>> = Vec::with_capacity(docs.len());
-    let mut total: HashMap<&str, usize> = HashMap::new();
-    for ranges in docs {
-        let (mut count, mut messages) = (HashMap::new(), HashMap::new());
-        for span in ranges {
-            for message in &terms[span.start..span.end] {
-                let mut seen: HashSet<&str> = HashSet::new();
-                for term in message {
-                    if subject_term(term, names) {
-                        *count.entry(term.as_str()).or_insert(0) += 1;
-                        *total.entry(term.as_str()).or_insert(0) += 1;
-                        if seen.insert(term.as_str()) {
-                            *messages.entry(term.as_str()).or_insert(0) += 1;
+    let corpus = Corpus::of(
+        docs.iter()
+            .flatten()
+            .flat_map(|span| &terms[span.start..span.end]),
+        names,
+    );
+    keyphrases_in(docs, terms, names, &corpus, docs.len(), top, candidates)
+}
+
+/// [`keyphrases`] of some of the `doc_count` documents of a chat whose terms are `corpus`.
+pub fn keyphrases_in(
+    docs: &[Vec<Span>],
+    terms: &[Vec<String>],
+    names: &HashSet<String>,
+    corpus: &Corpus,
+    doc_count: usize,
+    top: usize,
+    candidates: usize,
+) -> Vec<Vec<String>> {
+    let avg = corpus.all as f64 / doc_count.max(1) as f64;
+    docs.iter()
+        .map(|ranges| {
+            let (mut count, mut messages): (HashMap<&str, usize>, HashMap<&str, usize>) =
+                Default::default();
+            for span in ranges {
+                for message in &terms[span.start..span.end] {
+                    let mut seen: HashSet<&str> = HashSet::new();
+                    for term in message {
+                        if subject_term(term, names) {
+                            *count.entry(term.as_str()).or_insert(0) += 1;
+                            if seen.insert(term.as_str()) {
+                                *messages.entry(term.as_str()).or_insert(0) += 1;
+                            }
                         }
                     }
                 }
             }
-        }
-        counts.push(count);
-        spread.push(messages);
-    }
-    let all: usize = total.values().sum();
-    let avg = all as f64 / docs.len().max(1) as f64;
-    counts
-        .iter()
-        .zip(&spread)
-        .map(|(count, messages)| {
             let size = count.values().sum::<usize>().max(1) as f64;
             let need = if messages.values().any(|&m| m >= 2) {
                 2
@@ -93,7 +143,10 @@ pub fn keyphrases(
             let mut ranked: Vec<(f64, &str)> = count
                 .iter()
                 .filter(|&(t, _)| messages[t] >= need)
-                .map(|(&t, &c)| (c as f64 / size * (1.0 + avg / total[t] as f64).ln(), t))
+                .map(|(&t, &c)| {
+                    let total = corpus.totals.get(t).copied().unwrap_or(c).max(1);
+                    (c as f64 / size * (1.0 + avg / total as f64).ln(), t)
+                })
                 .collect();
             // Highest score first, ties by the term, descending (Python's reverse tuple sort).
             ranked.sort_by(|a, b| match b.0.total_cmp(&a.0) {

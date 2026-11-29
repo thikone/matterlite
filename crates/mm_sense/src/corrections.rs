@@ -35,6 +35,122 @@ impl Corrections {
             && self.labels.is_empty()
             && self.titles.is_empty()
     }
+
+    /// Adds or replaces a correction. A start and a join of one post exclude each other; the
+    /// one replaced is returned, for the cache to delete.
+    pub fn set(&mut self, correction: Correction) -> Option<CorrectionKind> {
+        match correction {
+            Correction::Start(post) => {
+                let had_join = self.joins.remove(&post);
+                self.starts.insert(post);
+                had_join.then_some(CorrectionKind::Join)
+            }
+            Correction::Join(post) => {
+                let had_start = self.starts.remove(&post);
+                self.joins.insert(post);
+                had_start.then_some(CorrectionKind::Start)
+            }
+            Correction::Label(post, choice) => {
+                self.labels.insert(post, choice);
+                None
+            }
+            Correction::Title(post, title) => {
+                self.titles.insert(post, title);
+                None
+            }
+        }
+    }
+
+    /// Removes the user's correction of `kind` at `post` ("Remove my correction").
+    pub fn remove(&mut self, post: &PostId, kind: CorrectionKind) -> bool {
+        match kind {
+            CorrectionKind::Start => self.starts.remove(post),
+            CorrectionKind::Join => self.joins.remove(post),
+            CorrectionKind::Label => self.labels.remove(post).is_some(),
+            CorrectionKind::Title => self.titles.remove(post).is_some(),
+        }
+    }
+
+    /// Every correction, one per stored row.
+    pub fn list(&self) -> Vec<Correction> {
+        let mut out: Vec<Correction> = Vec::new();
+        out.extend(self.starts.iter().cloned().map(Correction::Start));
+        out.extend(self.joins.iter().cloned().map(Correction::Join));
+        out.extend(
+            self.labels
+                .iter()
+                .map(|(post, choice)| Correction::Label(post.clone(), choice.clone())),
+        );
+        out.extend(
+            self.titles
+                .iter()
+                .map(|(post, title)| Correction::Title(post.clone(), title.clone())),
+        );
+        out
+    }
+}
+
+/// One correction, as the user makes it and the cache keeps it (`sense_corrections`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Correction {
+    /// "Start topic here".
+    Start(PostId),
+    /// "Merge with previous topic".
+    Join(PostId),
+    /// "Set label…" / "Set topic…".
+    Label(PostId, LabelChoice),
+    /// "Rename…".
+    Title(PostId, String),
+}
+
+impl Correction {
+    pub fn post(&self) -> &PostId {
+        match self {
+            Correction::Start(post)
+            | Correction::Join(post)
+            | Correction::Label(post, _)
+            | Correction::Title(post, _) => post,
+        }
+    }
+
+    pub fn kind(&self) -> CorrectionKind {
+        match self {
+            Correction::Start(_) => CorrectionKind::Start,
+            Correction::Join(_) => CorrectionKind::Join,
+            Correction::Label(..) => CorrectionKind::Label,
+            Correction::Title(..) => CorrectionKind::Title,
+        }
+    }
+}
+
+/// What a correction changes; one correction of each kind per post.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum CorrectionKind {
+    Start,
+    Join,
+    Label,
+    Title,
+}
+
+impl CorrectionKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            CorrectionKind::Start => "start",
+            CorrectionKind::Join => "join",
+            CorrectionKind::Label => "label",
+            CorrectionKind::Title => "title",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<CorrectionKind> {
+        match text {
+            "start" => Some(CorrectionKind::Start),
+            "join" => Some(CorrectionKind::Join),
+            "label" => Some(CorrectionKind::Label),
+            "title" => Some(CorrectionKind::Title),
+            _ => None,
+        }
+    }
 }
 
 /// `bounds` with the forced starts and joins applied, and which boundaries are forced.

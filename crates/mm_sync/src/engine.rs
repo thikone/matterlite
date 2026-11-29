@@ -23,9 +23,10 @@ use crate::bootstrap::{self, PAGE};
 use crate::images::{self, ImageKey};
 use crate::limiter::Limiter;
 use crate::scheduler::{self, Context, Job, Outcome, Priority, Queue, USER_BATCH};
+use crate::sense::{self, SenseWorker};
 use crate::{
-    Command, ConnectionState, EngineConfig, Event, History, ServerChange, SharedStore, SyncStatus,
-    UI_STATE_PREFIX,
+    Command, ConnectionState, EngineConfig, Event, History, ServerChange, SharedSense, SharedStore,
+    SyncStatus, UI_STATE_PREFIX,
 };
 
 /// Posts per page of the Activity lists (the webapp asks for 20 mentions, 60 saved).
@@ -106,10 +107,13 @@ struct Engine {
     users_synced_at: Option<i64>,
     /// Images asked for this session (downloading, saved or failed): each is fetched once.
     images: HashSet<ImageKey>,
+    /// Topic analysis (MatterLite-Sense.md §11.3), once the cache is open.
+    sense: Option<SenseWorker>,
+    sense_results: SharedSense,
     stopping: bool,
 }
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
@@ -118,6 +122,7 @@ fn now_ms() -> i64 {
 pub(crate) async fn run(
     config: EngineConfig,
     store: SharedStore,
+    sense_results: SharedSense,
     commands: Receiver<Command>,
     events: Sender<Event>,
 ) {
@@ -165,6 +170,8 @@ pub(crate) async fn run(
         last_sweep: now_ms(),
         users_synced_at: None,
         images: HashSet::new(),
+        sense: None,
+        sense_results,
         stopping: false,
     };
     let Some(ws_output) = engine.start(&commands).await else {
@@ -183,6 +190,16 @@ impl Engine {
     async fn emit_changes(&self, deltas: Vec<StoreDelta>) {
         if deltas.is_empty() {
             return;
+        }
+        if let Some(sense) = &self.sense {
+            let (changed, removed) =
+                sense_changes(&self.store.read().expect("store lock"), &deltas);
+            if !changed.is_empty() {
+                sense.send(sense::Request::Changed(changed));
+            }
+            if !removed.is_empty() {
+                sense.send(sense::Request::Removed(removed));
+            }
         }
         if let Some(writer) = &self.writer {
             let mut ops = ops_for(&self.store.read().expect("store lock"), &deltas);
@@ -274,11 +291,43 @@ impl Engine {
                 expired = cache.expired_former_chats(before).unwrap_or_default();
             }
         }
+        let mut sense_load = (HashMap::new(), HashMap::new());
+        if self.config.sense
+            && let Some(cache) = cache.as_mut()
+        {
+            sense_load = (
+                cache.sense_chats().unwrap_or_else(|error| {
+                    log::error!("sense results: {error}");
+                    HashMap::new()
+                }),
+                cache.sense_corrections().unwrap_or_else(|error| {
+                    log::error!("sense corrections: {error}");
+                    HashMap::new()
+                }),
+            );
+        }
         if let Some(cache) = cache {
             match cache.into_writer() {
                 Ok(writer) => self.writer = Some(writer),
                 Err(error) => log::error!("cache writer: {error}"),
             }
+        }
+        if self.config.sense {
+            let worker = SenseWorker::start(
+                self.store.clone(),
+                self.sense_results.clone(),
+                self.writer.clone(),
+                self.events.clone(),
+            );
+            let (stored, corrections) = sense_load;
+            worker.send(sense::Request::Load {
+                stored,
+                corrections,
+            });
+            if let Some(open) = &self.open_channel {
+                worker.send(sense::Request::Active(Some(open.clone())));
+            }
+            self.sense = Some(worker);
         }
         if let Some(writer) = &self.writer {
             let mut ops: Vec<Op> = expired.into_iter().map(Op::PurgeChannel).collect();
@@ -926,6 +975,19 @@ impl Engine {
             Command::CloseChannel => {
                 self.open_channel = None;
                 self.store.write().expect("store lock").viewing = None;
+                if let Some(sense) = &self.sense {
+                    sense.send(sense::Request::Active(None));
+                }
+            }
+            Command::SenseReanalyse(channel) => {
+                if let Some(sense) = &self.sense {
+                    sense.send(sense::Request::Reanalyse(channel));
+                }
+            }
+            Command::SenseCorrect { channel, change } => {
+                if let Some(sense) = &self.sense {
+                    sense.send(sense::Request::Correct { channel, change });
+                }
             }
             Command::SetFocused(focused) => {
                 self.focused = focused;
@@ -1672,6 +1734,9 @@ impl Engine {
 
     async fn open_channel(&mut self, channel: ChannelId) {
         let previous = self.open_channel.replace(channel.clone());
+        if let Some(sense) = &self.sense {
+            sense.send(sense::Request::Active(Some(channel.clone())));
+        }
         let (needs_posts, unread, last_viewed_at) = {
             let mut store = self.store.write().expect("store lock");
             if let Some(previous) = &previous
@@ -2403,6 +2468,10 @@ impl Engine {
         if let Some(ws) = self.ws.take() {
             ws.close();
         }
+        // Before the cache: the worker holds a handle to its writer.
+        if let Some(sense) = self.sense.take() {
+            sense.stop();
+        }
         if let Some(writer) = self.writer.take()
             && let Err(error) = writer.close()
         {
@@ -2422,6 +2491,28 @@ impl Engine {
             }
         }
     }
+}
+
+/// The chats whose messages the deltas changed, and the posts that left the store.
+fn sense_changes(store: &mm_store::Store, deltas: &[StoreDelta]) -> (Vec<ChannelId>, Vec<PostId>) {
+    let mut channels: BTreeSet<ChannelId> = BTreeSet::new();
+    let mut removed = Vec::new();
+    for delta in deltas {
+        match delta {
+            StoreDelta::PostsChanged(posts) => channels.extend(
+                posts
+                    .iter()
+                    .filter_map(|post| store.posts.get(post))
+                    .map(|post| post.channel_id.clone()),
+            ),
+            StoreDelta::PostsRemoved(posts) => removed.extend(posts.iter().cloned()),
+            StoreDelta::TimelineChanged(channel) => {
+                channels.insert(channel.clone());
+            }
+            _ => {}
+        }
+    }
+    (channels.into_iter().collect(), removed)
 }
 
 fn parse_resume(text: &str) -> Option<ResumeState> {

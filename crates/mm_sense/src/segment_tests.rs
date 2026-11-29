@@ -59,3 +59,39 @@ fn a_short_chat_splits_at_long_pauses_only() {
     assert_eq!(segment(&vectors, &messages, &p), [true, false, true]);
     assert_eq!(weights(&messages, &p), [0.5, 0.5, 2.0 / 6.0]);
 }
+
+/// A chat of `n` messages on four subjects in turn, 30 messages each.
+fn long_chat(n: usize) -> (Vec<Message>, Rows) {
+    let messages: Vec<Message> = (0..n)
+        .map(|i| message(i, i as i64 * MINUTE, "some words for a full weight"))
+        .collect();
+    let rows: Vec<Vec<f32>> = (0..n)
+        .map(|i| {
+            let mut row = vec![((i * 7) % 5) as f32 * 0.05; 4];
+            row[(i / 30) % 4] = 1.0;
+            row
+        })
+        .collect();
+    (messages, Rows::from_rows(&rows))
+}
+
+#[test]
+fn rescoring_a_range_finds_what_a_full_analysis_finds() {
+    let p = Params::default();
+    let (messages, vectors) = long_chat(240);
+    let (full, stats) = segment_and_stats(&vectors, &messages, &p);
+    assert_eq!(
+        (0..240).filter(|&i| full[i]).collect::<Vec<_>>(),
+        [0, 30, 60, 90, 120, 150, 180, 210]
+    );
+    // Forget the boundaries of a stretch and score it again.
+    let mut bounds = full.clone();
+    rescore(&vectors, &messages, &p, &stats, &mut bounds, 100, 170);
+    assert_eq!(bounds, full);
+    // A boundary next to the range keeps its distance.
+    let mut bounds = full.clone();
+    bounds[118] = true;
+    bounds[120] = false;
+    rescore(&vectors, &messages, &p, &stats, &mut bounds, 119, 125);
+    assert!(bounds[118] && !bounds[120]);
+}

@@ -702,6 +702,17 @@ among the label's segments (and user topics added, §5.2).
   the nearest specific-topic centroid (or label), emit an update.
 - On an edit: recompute the post's vector and re-score the gaps around it. On a delete:
   remove it and re-score around it.
+- As built (`mm_sense::ChatModel::update`, M5 step 2): the job hands the model all of the
+  chat's messages; the model compares them with the ones it has (by id and text) and finds
+  the new, changed and removed ones. No-model vectors of new and edited messages are folded
+  into the fitted TF-IDF/SVD space. The gaps within 12 messages of each change are scored
+  again with the last full analysis's depth mean and std, time std and threshold (`Stats`;
+  similarity, smoothing and depth see 40 more gaps on each side), and peaks there are picked
+  again, keeping `min_gap` to the boundaries outside. A segment whose first and last post
+  and messages are unchanged keeps its title and topics; the others get the nearest
+  specific centroid (with its broad topic) and a new keyphrase title, against subject-term
+  counts kept for the whole chat. A correction goes the same way: only the segments it
+  touches change. One new message in the long chat takes 25 ms and changes one segment.
 
 ### 11.2 Full recompute
 
@@ -710,12 +721,34 @@ only), after a boundary correction (the neighbourhood, then labels), and every 5
 messages or 50 new segments (topics). The Ward tree is O(n²) in segments: milliseconds for
 ~1,000 segments.
 
+- As built: 500 new or changed messages, or 50 new segments; a small chat also when it has
+  half as many segments again as at its last full analysis (so a chat first analysed with a
+  handful of conversations gets more topics as it grows), and when a new participant changes
+  the names left out of titles. `Command::SenseReanalyse` asks for one. A boundary
+  correction is incremental (above).
+- After a restart a chat continues from its stored result (`ChatModel::restore`): the
+  vectors are fitted again, the stored boundaries, topics and titles are kept, and only the
+  stretches whose messages differ from the stored segments are analysed. The stored result
+  is shown before that (6 ms for the long chat); the restore takes about as long as a full
+  analysis (1.2 s), since the fit dominates, and runs only when the chat has changed.
+
 ### 11.3 Scheduling
 
 - A Sense job queue on the `mm_sync` runtime (`spawn_blocking`, one chat at a time, the
   embedding using up to half the cores). Priority: the active chat, then other open tabs,
   then every cached chat by last activity, after eager sync has filled it (MatterLite.md
   §8.5).
+- As built (`mm_sync::sense`): a thread of its own ("sense") rather than `spawn_blocking`,
+  since the engine's runtime is single-threaded and the queue needs its own timing. A
+  change waits 0.4 s for more in the open chat and 3 s elsewhere (eager sync fills chats
+  page by page), and a chat already waiting keeps its time. The open chat goes first, then
+  the most recently active chat (`last_post_at`); open tabs other than the active one aren't
+  known to the engine yet. Store deltas mark chats: `PostsChanged` (by the posts' channel),
+  `PostsRemoved` (by the chats whose results hold the posts) and `TimelineChanged`. A
+  result equal to the shown one is neither written nor announced. A panic in one chat's
+  analysis is logged and leaves the other chats running. Results are in a shared map
+  (`EngineHandle::sense`, `Session::sense`) and written to the cache through its writer;
+  `EngineConfig::sense` turns it all off.
 - First analysis of the long chat: embedding takes a few minutes on CPU (Python prototype;
   measure in Rust); the no-model result first, in about a second, so MapWrap fills in at once
   and improves when the embedding pass finishes.
@@ -776,7 +809,12 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
 - Corrections and label sets are the only user data here; everything else is rebuildable.
   The cache's "rename aside on corruption" rule (MatterLite.md §8.3) loses them too, so they
   are also exported to `sense-<server_id>.json` in the state directory after each change and
-  restored from it into a fresh cache.
+  restored from it into a fresh cache (with step 4, when the UI makes corrections).
+- As built (migration `2026-11-30-000000_sense`): `title_source` is also `user`;
+  `sense_chats.json` holds the incremental counters (`since_full`, `segments_at_full`);
+  the score statistics aren't stored, since a restore fits the vectors again and computes
+  them. `Op::PutSense` replaces a chat's segments, topics and `sense_chats` row in one batch;
+  purging a former chat removes its Sense rows, corrections and vectors.
 - Pruning old posts (MatterLite.md §8.3) prunes their vectors; segments are recomputed for
   the remaining range. Corrections on pruned posts are kept (they cost nothing) and apply
   again if the posts are fetched later.

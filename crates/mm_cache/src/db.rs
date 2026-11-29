@@ -359,6 +359,18 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
             use schema::drafts;
             diesel::delete(drafts::table.find((channel.as_str(), root.as_str()))).execute(conn)?;
         }
+        Op::PutSense { channel, chat } => crate::sense::put_chat(conn, channel, chat)?,
+        Op::DeleteSense(channel) => crate::sense::delete_chat(conn, channel)?,
+        Op::PutSenseCorrection {
+            channel,
+            correction,
+            created_at,
+        } => crate::sense::put_correction(conn, channel, correction, *created_at)?,
+        Op::DeleteSenseCorrection {
+            channel,
+            post,
+            kind,
+        } => crate::sense::delete_correction(conn, channel, post, *kind)?,
     }
     Ok(())
 }

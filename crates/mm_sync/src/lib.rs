@@ -19,6 +19,7 @@ mod engine;
 pub mod images;
 mod limiter;
 mod scheduler;
+mod sense;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -37,6 +38,7 @@ pub use bootstrap::{SINCE_CAP, SINCE_MARGIN};
 pub use images::ImageKey;
 pub use limiter::{Limiter, Rate};
 pub use scheduler::Priority;
+pub use sense::{SenseChange, SharedSense};
 
 /// The state the UI reads. The engine holds the write lock only while applying one change.
 pub type SharedStore = Arc<RwLock<Store>>;
@@ -56,6 +58,8 @@ pub struct EngineConfig {
     /// How often the WebSocket resume state and the sync time are saved.
     pub save_interval: Duration,
     pub sync: SyncSettings,
+    /// Analyse chats into topic segments (`sense.enabled`, MatterLite-Sense.md).
+    pub sense: bool,
 }
 
 /// The eager sync (MatterLite.md §8.5, Settings → Offline & sync).
@@ -129,6 +133,7 @@ impl EngineConfig {
             status_interval: Duration::from_secs(60),
             save_interval: Duration::from_secs(30),
             sync: SyncSettings::default(),
+            sense: true,
         }
     }
 }
@@ -287,6 +292,15 @@ pub enum Command {
         key: String,
         value: Option<String>,
     },
+    /// Analyses a chat again from scratch (MatterLite-Sense.md §11.2); answered with
+    /// [`Event::SenseUpdated`].
+    SenseReanalyse(ChannelId),
+    /// Changes the user's corrections of a chat's topics (MatterLite-Sense.md §5.2); the chat
+    /// is analysed again with them.
+    SenseCorrect {
+        channel: ChannelId,
+        change: SenseChange,
+    },
     /// Logs out (`POST /users/logout`) and stops. The local data stays unless `delete_data`
     /// (MatterLite.md §8.7); the token is the caller's to forget.
     Logout {
@@ -326,6 +340,10 @@ pub enum Event {
     },
     /// An image asked for with [`Command::FetchImage`] is at [`ImageKey::path`].
     ImageReady(ImageKey),
+    /// A chat's topic analysis changed: read it with [`EngineHandle::sense`].
+    SenseUpdated {
+        channel: ChannelId,
+    },
     Connection(ConnectionState),
     /// The eager sync's progress (at most every half second, and when it goes idle).
     Sync(SyncStatus),
@@ -348,6 +366,7 @@ pub struct EngineHandle {
     commands: Sender<Command>,
     events: Receiver<Event>,
     store: SharedStore,
+    sense: SharedSense,
     thread: Option<JoinHandle<()>>,
 }
 
@@ -362,6 +381,11 @@ impl EngineHandle {
 
     pub fn store(&self) -> &SharedStore {
         &self.store
+    }
+
+    /// Every chat's topic analysis (MatterLite-Sense.md), filled in the background.
+    pub fn sense(&self) -> &SharedSense {
+        &self.sense
     }
 
     /// Stops the engine and waits for it (state saved, cache flushed).
@@ -388,6 +412,8 @@ pub fn start(config: EngineConfig) -> EngineHandle {
     let (event_tx, event_rx) = async_channel::unbounded();
     let store = SharedStore::default();
     let shared = store.clone();
+    let sense = SharedSense::default();
+    let sense_results = sense.clone();
     let thread = std::thread::Builder::new()
         .name("sync engine".into())
         .spawn(move || {
@@ -395,7 +421,13 @@ pub fn start(config: EngineConfig) -> EngineHandle {
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
-            runtime.block_on(engine::run(config, shared, command_rx, event_tx.clone()));
+            runtime.block_on(engine::run(
+                config,
+                shared,
+                sense_results,
+                command_rx,
+                event_tx.clone(),
+            ));
             let _ = event_tx.try_send(Event::Stopped);
         })
         .expect("sync engine thread");
@@ -403,6 +435,7 @@ pub fn start(config: EngineConfig) -> EngineHandle {
         commands: command_tx,
         events: event_rx,
         store,
+        sense,
         thread: Some(thread),
     }
 }

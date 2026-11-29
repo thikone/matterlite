@@ -1,19 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! Running the stages for one chat (`sense/analysis.py`, `analyse`; MatterLite-Sense.md §9):
-//! segments, topics, episodes, titles and confidence, with the user's corrections applied.
+//! One chat's analysis as the UI sees it (MatterLite-Sense.md §3, §9): segments, topics,
+//! episodes, titles and confidence, with the user's corrections applied. [`ChatModel`]
+//! computes and updates it; [`analyse`] runs it once.
 
 use std::collections::HashMap;
 
 use mm_model::PostId;
 
 use crate::corrections::{self, Corrections};
-use crate::keyphrases::{self, name_words};
 use crate::message::Message;
-use crate::segment::{self, Params};
+use crate::model::ChatModel;
+use crate::segment::Params;
 use crate::text;
 use crate::topics::{self, Episode, Span};
-use crate::vectors::{self, Rows};
+use crate::vectors::Rows;
 
 /// Which method produced a result (MatterLite-Sense.md §8).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -24,6 +25,23 @@ pub enum Level {
     Embedding,
 }
 
+impl Level {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Level::Words => "words",
+            Level::Embedding => "embedding",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<Level> {
+        match text {
+            "words" => Some(Level::Words),
+            "embedding" => Some(Level::Embedding),
+            _ => None,
+        }
+    }
+}
+
 /// Where a segment's title comes from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TitleSource {
@@ -32,6 +50,25 @@ pub enum TitleSource {
     Text,
     /// Renamed by the user.
     User,
+}
+
+impl TitleSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            TitleSource::Keyphrases => "keyphrases",
+            TitleSource::Text => "text",
+            TitleSource::User => "user",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<TitleSource> {
+        match text {
+            "keyphrases" => Some(TitleSource::Keyphrases),
+            "text" => Some(TitleSource::Text),
+            "user" => Some(TitleSource::User),
+            _ => None,
+        }
+    }
 }
 
 /// A run of consecutive messages about one subject.
@@ -58,8 +95,9 @@ pub struct Segment {
     pub split_by_user: bool,
 }
 
-/// A discovered topic.
-#[derive(Clone, Debug, PartialEq)]
+/// A discovered topic. Numbers stay across analyses (MatterLite-Sense.md §11.4), so a number
+/// can be unused: a topic without segments.
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Topic {
     pub name: String,
     pub keywords: Vec<String>,
@@ -96,129 +134,82 @@ impl ChatSense {
 
     /// Whether the chat has more than one lane.
     pub fn has_lanes(&self) -> bool {
-        self.broad.len() > 1
+        self.broad.iter().filter(|t| !t.segments.is_empty()).count() > 1
     }
 }
 
-/// The no-model analysis of `messages` (in chat order). `now` (ms) decides which segments are
-/// still provisional.
-pub fn analyse_words(
-    messages: &[Message],
-    corrections: &Corrections,
-    params: &Params,
-    now: i64,
-) -> ChatSense {
-    let terms: Vec<Vec<String>> = messages.iter().map(|m| text::terms(&m.text)).collect();
-    let vectors = vectors::lexical(&terms, params.lexical_dims);
-    analyse(
-        messages,
-        &terms,
-        &vectors,
-        Level::Words,
-        corrections,
-        params,
-        now,
-    )
+/// A topic's name and the keyphrases it was made from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct TopicName {
+    pub name: String,
+    pub keywords: Vec<String>,
 }
 
-/// The analysis of `messages` with their `vectors` (one row each) and `terms`.
-pub fn analyse(
-    messages: &[Message],
-    terms: &[Vec<String>],
-    vectors: &Rows,
-    level: Level,
-    corrections: &Corrections,
-    params: &Params,
-    now: i64,
-) -> ChatSense {
-    let p = params;
-    let weights = segment::weights(messages, p);
-    let automatic = segment::segment(vectors, messages, p);
-    let (bounds, pinned) =
-        corrections::apply_boundaries(&automatic, messages, corrections, p.min_gap);
-    let spans = topics::spans(&bounds);
+/// What a segment keeps while its messages don't change.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct SegmentInfo {
+    /// The generated title (a user's title is applied on top).
+    pub title: String,
+    pub title_source: TitleSource,
+    pub broad: usize,
+    pub specific: usize,
+}
 
-    let big = spans.iter().filter(|s| s.len() >= p.min_messages).count();
-    let (n_specific, n_broad) = topics::topic_counts(big, p.max_specific, p.max_broad);
-    let centred = topics::centred_vectors(&spans, vectors, &weights);
-    let (broad, specific) =
-        topics::topic_levels(&spans, &centred, n_broad, n_specific, p.min_messages);
-    let sizes: Vec<usize> = spans.iter().map(Span::len).collect();
-    let pause_before: Vec<f64> = spans
+/// Everything a [`ChatSense`] is built from.
+pub(crate) struct Parts<'a> {
+    pub level: Level,
+    pub params: &'a Params,
+    pub messages: &'a [Message],
+    pub spans: &'a [Span],
+    pub info: &'a [SegmentInfo],
+    pub confidence: &'a [f64],
+    pub pinned: &'a [bool],
+    pub broad_names: &'a [TopicName],
+    pub specific_names: &'a [TopicName],
+    /// The broad topic of each specific one.
+    pub parent: &'a [usize],
+    pub corrections: &'a Corrections,
+    pub now: i64,
+}
+
+pub(crate) fn build(parts: Parts<'_>) -> ChatSense {
+    let Parts {
+        level,
+        params: p,
+        messages,
+        spans,
+        info,
+        confidence,
+        pinned,
+        broad_names,
+        specific_names,
+        parent,
+        corrections,
+        now,
+    } = parts;
+    let n = messages.len();
+    let lanes = info
         .iter()
-        .enumerate()
-        .map(|(k, span)| match k {
-            0 => 0.0,
-            _ => (messages[span.start].at - messages[span.start - 1].at) as f64 / 1000.0,
-        })
-        .collect();
-    let episodes = topics::episodes(
-        &specific,
-        &sizes,
-        &pause_before,
-        p.episode_gap,
-        p.episode_pause,
-    );
-
-    let segment_vectors = topics::segment_vectors(&spans, vectors, &weights);
-    let confidence = if spans.len() > 1 {
-        topics::topic_confidence(&segment_vectors, &broad)
-    } else {
-        vec![1.0; spans.len()]
-    };
-    let thirds = if spans.len() > 1 {
-        topics::thirds(&confidence)
+        .map(|i| i.broad)
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let thirds = if lanes > 1 {
+        topics::thirds(confidence)
     } else {
         vec![2; spans.len()]
     };
-
-    let names = name_words(messages.iter().map(|m| m.user.as_str()));
-    let titles = keyphrases::keyphrases(
-        &spans.iter().map(|&s| vec![s]).collect::<Vec<_>>(),
-        terms,
-        &names,
-        4,
-        15,
-    );
     let starts: Vec<usize> = spans.iter().map(|s| s.start).collect();
     let user_titles = corrections::segment_titles(&starts, messages, corrections);
-
-    // Broad names use three of five keyphrases, specific names all four (`analysis.py`).
-    let topic_list = |ids: &[usize], top: usize, named: usize, parents: Option<&[usize]>| {
-        let count = ids.iter().max().map_or(0, |m| m + 1);
-        let members: Vec<Vec<usize>> = (0..count)
-            .map(|t| (0..ids.len()).filter(|&k| ids[k] == t).collect())
-            .collect();
-        let docs: Vec<Vec<Span>> = members
-            .iter()
-            .map(|m| m.iter().map(|&k| spans[k]).collect())
-            .collect();
-        let words = keyphrases::keyphrases(&docs, terms, &names, top, 15);
-        members
-            .into_iter()
-            .zip(words)
-            .map(|(segments, keywords)| Topic {
-                name: keywords[..keywords.len().min(named)].join(" · "),
-                messages: segments.iter().map(|&k| sizes[k]).sum(),
-                parent: parents.map(|parents| parents[segments[0]]),
-                keywords,
-                segments,
-            })
-            .collect::<Vec<Topic>>()
-    };
-    let broad_topics = topic_list(&broad, 5, 3, None);
-    let specific_topics = topic_list(&specific, 4, 4, Some(&broad));
-
-    let n = messages.len();
     let segments: Vec<Segment> = spans
         .iter()
+        .zip(info)
         .enumerate()
-        .map(|(k, &span)| {
+        .map(|(k, (&span, info))| {
             let first = &messages[span.start];
             let last = &messages[span.end - 1];
             let (title, title_source) = match user_titles.get(&k) {
                 Some(title) => ((*title).to_owned(), TitleSource::User),
-                None => generated_title(&messages[span.start..span.end], &titles[k], p),
+                None => (info.title.clone(), info.title_source),
             };
             Segment {
                 span,
@@ -228,17 +219,63 @@ pub fn analyse(
                 last_at: last.at,
                 title,
                 title_source,
-                broad: broad[k],
-                specific: specific[k],
+                broad: info.broad,
+                specific: info.specific,
                 confidence: confidence[k],
                 third: thirds[k],
                 provisional: span.start + p.block > n
                     && span.start > 0
                     && ((now - messages[n - 1].at) as f64 / 1000.0) < p.t_hi,
-                split_by_user: pinned[span.start],
+                split_by_user: pinned.get(span.start).copied().unwrap_or(false),
             }
         })
         .collect();
+
+    let topic_list = |names: &[TopicName], id: fn(&Segment) -> usize, parents: Option<&[usize]>| {
+        let count = segments
+            .iter()
+            .map(|s| id(s) + 1)
+            .max()
+            .unwrap_or(0)
+            .max(names.len());
+        let mut list: Vec<Topic> = (0..count)
+            .map(|t| {
+                let name = names.get(t).cloned().unwrap_or_default();
+                Topic {
+                    name: name.name,
+                    keywords: name.keywords,
+                    parent: parents.and_then(|parents| parents.get(t).copied()),
+                    ..Topic::default()
+                }
+            })
+            .collect();
+        for (k, segment) in segments.iter().enumerate() {
+            let topic = &mut list[id(segment)];
+            topic.segments.push(k);
+            topic.messages += segment.span.len();
+        }
+        list
+    };
+    let broad = topic_list(broad_names, |s| s.broad, None);
+    let specific = topic_list(specific_names, |s| s.specific, Some(parent));
+
+    let sizes: Vec<usize> = spans.iter().map(Span::len).collect();
+    let pause_before: Vec<f64> = spans
+        .iter()
+        .enumerate()
+        .map(|(k, span)| match k {
+            0 => 0.0,
+            _ => (messages[span.start].at - messages[span.start - 1].at) as f64 / 1000.0,
+        })
+        .collect();
+    let specific_ids: Vec<usize> = segments.iter().map(|s| s.specific).collect();
+    let episodes = topics::episodes(
+        &specific_ids,
+        &sizes,
+        &pause_before,
+        p.episode_gap,
+        p.episode_pause,
+    );
 
     let posts: Vec<PostId> = messages.iter().map(|m| m.id.clone()).collect();
     let index: HashMap<PostId, usize> = posts
@@ -259,16 +296,50 @@ pub fn analyse(
         params_version: Params::VERSION,
         posts,
         segments,
-        broad: broad_topics,
-        specific: specific_topics,
+        broad,
+        specific,
         episodes,
         member,
         index,
     }
 }
 
+/// The no-model analysis of `messages` (in chat order). `now` (ms) decides which segments are
+/// still provisional.
+pub fn analyse_words(
+    messages: &[Message],
+    corrections: &Corrections,
+    params: &Params,
+    now: i64,
+) -> ChatSense {
+    ChatModel::analyse(messages.to_vec(), corrections, params, now, None).1
+}
+
+/// The analysis of `messages` with their `vectors` (one row each) and `terms`.
+pub fn analyse(
+    messages: &[Message],
+    terms: &[Vec<String>],
+    vectors: &Rows,
+    level: Level,
+    corrections: &Corrections,
+    params: &Params,
+    now: i64,
+) -> ChatSense {
+    let model = ChatModel::full(
+        messages.to_vec(),
+        terms.to_vec(),
+        vectors.clone(),
+        None,
+        level,
+        corrections,
+        params,
+        None,
+    );
+    model.snapshot(corrections, now)
+}
+
 /// A segment's own text when it has fewer than `title_words` words, else its keyphrases.
-fn generated_title(
+pub(crate) fn generated_title(
     messages: &[Message],
     keyphrases: &[String],
     p: &Params,

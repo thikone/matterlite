@@ -196,6 +196,7 @@ pub(crate) fn mark_former(
 /// there, membership, the channel and its former-chat mark.
 pub(crate) fn purge_channel(conn: &mut SqliteConnection, channel: &ChannelId) -> QueryResult<()> {
     let id = channel.as_str();
+    crate::sense::purge(conn, channel)?;
     for statement in [
         "DELETE FROM posts_fts WHERE rowid IN (SELECT rowid FROM posts WHERE channel_id = ?)",
         "DELETE FROM timeline_ranges WHERE owner_kind = 'thread' AND owner_id IN

@@ -10,11 +10,13 @@
 
 use std::collections::HashMap;
 
-/// Vectors of equal length, one per row.
+/// Vectors of equal length, one per row. A chat with too few words has vectors of length 0,
+/// so the rows are counted, not derived from the data.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Rows {
     pub dim: usize,
     pub data: Vec<f32>,
+    count: usize,
 }
 
 impl Rows {
@@ -22,6 +24,16 @@ impl Rows {
         Rows {
             dim,
             data: Vec::new(),
+            count: 0,
+        }
+    }
+
+    /// `count` rows of zeros.
+    pub fn zeros(count: usize, dim: usize) -> Rows {
+        Rows {
+            dim,
+            data: vec![0.0; count * dim],
+            count,
         }
     }
 
@@ -35,7 +47,7 @@ impl Rows {
     }
 
     pub fn len(&self) -> usize {
-        self.data.len().checked_div(self.dim).unwrap_or(0)
+        self.count
     }
 
     pub fn is_empty(&self) -> bool {
@@ -49,6 +61,7 @@ impl Rows {
     pub fn push(&mut self, row: &[f32]) {
         assert_eq!(row.len(), self.dim, "row length");
         self.data.extend_from_slice(row);
+        self.count += 1;
     }
 }
 
@@ -134,21 +147,99 @@ pub fn tfidf(docs: &[Vec<String>], min_df: usize) -> Sparse {
 /// The no-model message vectors: TF-IDF of `docs`, reduced to at most `dims` dimensions,
 /// l2-normalised.
 pub fn lexical(docs: &[Vec<String>], dims: usize) -> Rows {
-    let x = tfidf(docs, 2);
-    let k = dims.min(x.vocabulary.len().saturating_sub(1));
-    let mut rows = truncated_svd(&x, k, 0);
-    normalise_rows(&mut rows);
-    rows
+    fit_lexical(docs, dims).0
 }
 
-/// `U·Σ` of the best rank-`k` approximation of `x`, by randomised SVD.
-pub fn truncated_svd(x: &Sparse, k: usize, seed: u64) -> Rows {
+/// [`lexical`] and the fitted model, which gives new messages vectors in the same space
+/// until the next fit (MatterLite-Sense.md §9.2).
+pub fn fit_lexical(docs: &[Vec<String>], dims: usize) -> (Rows, LexicalModel) {
+    let x = tfidf(docs, 2);
+    let k = dims.min(x.vocabulary.len().saturating_sub(1));
+    let Svd { mut rows, basis } = truncated_svd(&x, k, 0);
+    normalise_rows(&mut rows);
+    let n = x.rows() as f64;
+    let mut df = vec![0usize; x.vocabulary.len()];
+    x.indices.iter().for_each(|&j| df[j] += 1);
+    let model = LexicalModel {
+        idf: df
+            .iter()
+            .map(|&df| ((1.0 + n) / (1.0 + df as f64)).ln() + 1.0)
+            .collect(),
+        columns: x
+            .vocabulary
+            .into_iter()
+            .enumerate()
+            .map(|(j, term)| (term, j))
+            .collect(),
+        basis,
+        dim: k,
+    };
+    (rows, model)
+}
+
+/// A fitted TF-IDF vocabulary and SVD basis.
+#[derive(Clone, Debug, Default)]
+pub struct LexicalModel {
+    columns: HashMap<String, usize>,
+    idf: Vec<f64>,
+    /// V (d×k, row-major): `X·V = U·Σ`.
+    basis: Vec<f64>,
+    dim: usize,
+}
+
+impl LexicalModel {
+    /// The vector of a message with `terms`, as if it had been in the fit (terms the fit
+    /// didn't keep are left out). Zero when none is known.
+    pub fn fold(&self, terms: &[String]) -> Vec<f32> {
+        let mut counts: HashMap<usize, usize> = HashMap::new();
+        for term in terms {
+            if let Some(&j) = self.columns.get(term) {
+                *counts.entry(j).or_default() += 1;
+            }
+        }
+        let row: Vec<(usize, f64)> = counts
+            .into_iter()
+            .map(|(j, count)| (j, (1.0 + (count as f64).ln()) * self.idf[j]))
+            .collect();
+        let norm = row
+            .iter()
+            .map(|(_, v)| v * v)
+            .sum::<f64>()
+            .sqrt()
+            .max(1e-12);
+        let mut out = vec![0.0f64; self.dim];
+        for (j, v) in row {
+            for (o, b) in out
+                .iter_mut()
+                .zip(&self.basis[j * self.dim..(j + 1) * self.dim])
+            {
+                *o += v / norm * b;
+            }
+        }
+        let length = out.iter().map(|v| v * v).sum::<f64>().sqrt().max(1e-12);
+        out.iter().map(|v| (v / length) as f32).collect()
+    }
+
+    pub fn dim(&self) -> usize {
+        self.dim
+    }
+}
+
+/// A truncated SVD: `U·Σ` per row and the basis V.
+pub struct Svd {
+    pub rows: Rows,
+    /// V (d×k, row-major).
+    pub basis: Vec<f64>,
+}
+
+/// `U·Σ` of the best rank-`k` approximation of `x`, and V, by randomised SVD.
+pub fn truncated_svd(x: &Sparse, k: usize, seed: u64) -> Svd {
     let n = x.rows();
     let d = x.vocabulary.len();
     if k == 0 || n == 0 {
-        return Rows {
-            dim: k,
-            data: vec![0.0; n * k],
+        return Svd {
+            rows: Rows::zeros(n, k),
+            basis: vec![0.0; d * k],
         };
     }
     let l = (k + 10).min(d).min(n);
@@ -177,11 +268,27 @@ pub fn truncated_svd(x: &Sparse, k: usize, seed: u64) -> Rows {
     let (values, vectors) = symmetric_eigen(gram, l);
     let mut order: Vec<usize> = (0..l).collect();
     order.sort_by(|&a, &b| values[b].total_cmp(&values[a]));
-    let mut out = Rows {
-        dim: k,
-        data: vec![0.0; n * k],
-    };
+    let mut out = Rows::zeros(n, k);
     let mut column = vec![0.0; n];
+    // V = Bᵀ · W_k · Σ⁻¹, row by row: scale[a * k + c] = w_ec[a] / σ_c.
+    let mut scale = vec![0.0; l * k];
+    for (c, &e) in order.iter().take(k).enumerate() {
+        let sigma = values[e].max(0.0).sqrt();
+        if sigma > 1e-12 {
+            for a in 0..l {
+                scale[a * k + c] = vectors[a * l + e] / sigma;
+            }
+        }
+    }
+    let mut basis = vec![0.0; d * k];
+    for (j, row) in basis.chunks_exact_mut(k).enumerate() {
+        for a in 0..l {
+            let b = bt[a * d + j];
+            for (v, s) in row.iter_mut().zip(&scale[a * k..(a + 1) * k]) {
+                *v += b * s;
+            }
+        }
+    }
     for (c, &e) in order.iter().take(k).enumerate() {
         let sigma = values[e].max(0.0).sqrt();
         // Column c of U·Σ = Q · w_e · σ.
@@ -196,7 +303,7 @@ pub fn truncated_svd(x: &Sparse, k: usize, seed: u64) -> Rows {
             out.data[i * k + c] = *v as f32;
         }
     }
-    out
+    Svd { rows: out, basis }
 }
 
 /// Each row scaled to unit length (zero rows stay zero).

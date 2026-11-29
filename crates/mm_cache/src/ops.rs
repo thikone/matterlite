@@ -110,6 +110,23 @@ pub enum Op {
         channel: ChannelId,
         root: PostId,
     },
+    /// A chat's Sense result, in place of the stored one (MatterLite-Sense.md §12).
+    PutSense {
+        channel: ChannelId,
+        chat: Box<mm_sense::StoredChat>,
+    },
+    /// A chat's Sense result goes (its corrections stay).
+    DeleteSense(ChannelId),
+    PutSenseCorrection {
+        channel: ChannelId,
+        correction: mm_sense::Correction,
+        created_at: i64,
+    },
+    DeleteSenseCorrection {
+        channel: ChannelId,
+        post: PostId,
+        kind: mm_sense::CorrectionKind,
+    },
 }
 
 fn json<T: serde::Serialize>(value: &T) -> String {

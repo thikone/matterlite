@@ -154,3 +154,58 @@ diesel::table! {
         left_at -> BigInt,
     }
 }
+
+diesel::table! {
+    sense_segments (channel_id, first_post) {
+        channel_id -> Text,
+        first_post -> Text,
+        last_post -> Text,
+        first_at -> BigInt,
+        messages -> Integer,
+        title -> Text,
+        title_source -> Text,
+        broad -> Integer,
+        specific -> Integer,
+        label -> Nullable<Text>,
+        confidence -> Double,
+        provisional -> Bool,
+    }
+}
+
+diesel::table! {
+    sense_topics (channel_id, level, idx) {
+        channel_id -> Text,
+        level -> Text,
+        idx -> Integer,
+        parent -> Nullable<Integer>,
+        name -> Text,
+        colour -> Integer,
+    }
+}
+
+diesel::table! {
+    sense_chats (channel_id) {
+        channel_id -> Text,
+        level -> Text,
+        params_version -> Integer,
+        analysed_to -> Nullable<Text>,
+        score_mean -> Nullable<Double>,
+        score_std -> Nullable<Double>,
+        time_std -> Nullable<Double>,
+        llm_excluded -> Bool,
+        updated_at -> BigInt,
+        json -> Nullable<Text>,
+    }
+}
+
+diesel::table! {
+    sense_corrections (channel_id, post_id, kind) {
+        channel_id -> Text,
+        post_id -> Text,
+        kind -> Text,
+        label -> Nullable<Text>,
+        topic -> Nullable<Text>,
+        title -> Nullable<Text>,
+        created_at -> BigInt,
+    }
+}

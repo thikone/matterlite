@@ -71,8 +71,16 @@ pub fn segment_vectors(spans: &[Span], vectors: &Rows, weights: &[f64]) -> Vec<V
 /// centring, the shared direction (tone, the two people's style) dominates cosine similarity
 /// and topics group by how people talk rather than what about.
 pub fn centred_vectors(spans: &[Span], vectors: &Rows, weights: &[f64]) -> Vec<Vec<f64>> {
-    let dim = vectors.dim;
-    let mut mean = vec![0.0; dim];
+    let mean = weighted_mean(vectors, weights);
+    spans
+        .iter()
+        .map(|&span| centred_vector(span, vectors, weights, &mean))
+        .collect()
+}
+
+/// The chat's weighted mean message vector, which [`centred_vector`] subtracts.
+pub fn weighted_mean(vectors: &Rows, weights: &[f64]) -> Vec<f64> {
+    let mut mean = vec![0.0; vectors.dim];
     for (i, &w) in weights.iter().enumerate() {
         for (m, &e) in mean.iter_mut().zip(vectors.row(i)) {
             *m += w * f64::from(e);
@@ -80,19 +88,33 @@ pub fn centred_vectors(spans: &[Span], vectors: &Rows, weights: &[f64]) -> Vec<V
     }
     let total: f64 = weights.iter().sum();
     mean.iter_mut().for_each(|m| *m /= total.max(1e-12));
-    spans
-        .iter()
-        .map(|span| {
-            let mut v = vec![0.0; dim];
-            for (i, &w) in weights.iter().enumerate().take(span.end).skip(span.start) {
-                for ((x, &e), m) in v.iter_mut().zip(vectors.row(i)).zip(&mean) {
-                    *x += w * (f64::from(e) - m);
-                }
+    mean
+}
+
+/// A segment's vector after subtracting the chat's `mean`, normalised.
+pub fn centred_vector(span: Span, vectors: &Rows, weights: &[f64], mean: &[f64]) -> Vec<f64> {
+    let mut v = vec![0.0; vectors.dim];
+    for (i, &w) in weights.iter().enumerate().take(span.end).skip(span.start) {
+        for ((x, &e), m) in v.iter_mut().zip(vectors.row(i)).zip(mean) {
+            *x += w * (f64::from(e) - m);
+        }
+    }
+    normalise(&mut v);
+    v
+}
+
+/// The index of the centroid nearest to `v` (cosine), skipping topics without one.
+pub fn nearest(v: &[f64], centroids: &[Option<Vec<f64>>]) -> Option<usize> {
+    let mut best: Option<(usize, f64)> = None;
+    for (t, c) in centroids.iter().enumerate() {
+        if let Some(c) = c {
+            let sim = dot(v, c);
+            if best.is_none_or(|(_, b)| sim > b) {
+                best = Some((t, sim));
             }
-            normalise(&mut v);
-            v
-        })
-        .collect()
+        }
+    }
+    best.map(|(t, _)| t)
 }
 
 /// A merge of a Ward tree: the two clusters (leaves `0..n`, merge `k` makes cluster `n + k`
@@ -409,8 +431,8 @@ pub fn thirds(score: &[f64]) -> Vec<u8> {
 
 /// New cluster numbers mapped to old ones by message overlap, largest overlap first, so lanes,
 /// colours and names stay put (MatterLite-Sense.md §11.4). `old` and `new` give each message's
-/// cluster (`None` where it had none). Clusters without a match get numbers after
-/// `old_count`, in order of their first message.
+/// cluster (`None` where it had none). Clusters without a match take the smallest numbers
+/// left free, in order of their first message.
 pub fn match_clusters(old: &[Option<usize>], new: &[usize], old_count: usize) -> Vec<usize> {
     let new_count = new.iter().max().map_or(0, |m| m + 1);
     let mut overlap: HashMap<(usize, usize), usize> = HashMap::new();
@@ -434,11 +456,15 @@ pub fn match_clusters(old: &[Option<usize>], new: &[usize], old_count: usize) ->
             used[o] = true;
         }
     }
-    let mut next = old_count;
+    let mut taken: Vec<bool> = vec![false; old_count.max(new_count) + new_count];
+    map.iter()
+        .filter(|&&o| o != usize::MAX)
+        .for_each(|&o| taken[o] = true);
     for &c in new {
         if map[c] == usize::MAX {
-            map[c] = next;
-            next += 1;
+            let free = taken.iter().position(|&t| !t).expect("a free number");
+            map[c] = free;
+            taken[free] = true;
         }
     }
     map

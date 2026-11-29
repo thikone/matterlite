@@ -64,3 +64,26 @@ fn jacobi_finds_the_eigenvalues() {
         }
     }
 }
+
+#[test]
+fn a_folded_message_lands_where_the_fit_put_it() {
+    let texts: Vec<String> = (0..40)
+        .map(|i| match i % 4 {
+            0 => "pump valve tank pump",
+            1 => "pizza cheese menu",
+            2 => "garden hedge frost hedge",
+            _ => "pump tank leak",
+        })
+        .map(str::to_owned)
+        .collect();
+    let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+    let docs = docs(&refs);
+    let (rows, model) = fit_lexical(&docs, 128);
+    for i in [0, 1, 2, 3] {
+        let folded = model.fold(&docs[i]);
+        let cos: f32 = folded.iter().zip(rows.row(i)).map(|(a, b)| a * b).sum();
+        assert!((cos - 1.0).abs() < 1e-4, "message {i}: {cos}");
+    }
+    // Unknown words give no direction.
+    assert!(model.fold(&["zebra".to_owned()]).iter().all(|&v| v == 0.0));
+}

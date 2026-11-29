@@ -107,6 +107,8 @@ fn matched_clusters_keep_their_numbers() {
     let new = [1, 1, 0, 0, 2, 3];
     assert_eq!(match_clusters(&old, &new, 3), [1, 0, 2, 3]);
     assert_eq!(match_clusters(&[None, None], &[0, 1], 0), [0, 1]);
+    // Topics 0 and 1 are gone; the new one takes the smallest free number.
+    assert_eq!(match_clusters(&[Some(2), Some(2)], &[0, 1], 3), [2, 0]);
 }
 
 #[test]

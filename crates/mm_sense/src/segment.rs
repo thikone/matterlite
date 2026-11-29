@@ -44,7 +44,8 @@ pub struct Params {
 }
 
 impl Params {
-    pub const VERSION: u32 = 1;
+    /// 2: full confidence in chats with one lane.
+    pub const VERSION: u32 = 2;
 }
 
 impl Default for Params {
@@ -161,27 +162,66 @@ fn mean_std(x: &[f64]) -> (f64, f64) {
     (mean, var.sqrt())
 }
 
+/// What scoring a gap takes from the whole chat, fixed between full analyses so an update
+/// scores new gaps as the last full analysis did (MatterLite-Sense.md §11.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Stats {
+    pub depth_mean: f64,
+    pub depth_std: f64,
+    pub time_std: f64,
+    /// Gaps scoring above this are boundary candidates: mean + threshold · std of the scores.
+    pub threshold: f64,
+}
+
+impl Stats {
+    fn score(&self, depth: f64, time: f64, p: &Params) -> f64 {
+        (depth - self.depth_mean) / (self.depth_std + 1e-12)
+            + p.time_weight * time / (self.time_std + 1e-12)
+    }
+}
+
 /// The boundary score of each gap: z(depth) + time_weight · time / std(time).
 pub fn scores(vectors: &Rows, messages: &[Message], p: &Params) -> Vec<f64> {
+    scores_and_stats(vectors, messages, p).0
+}
+
+/// [`scores`] and the chat's [`Stats`].
+pub fn scores_and_stats(vectors: &Rows, messages: &[Message], p: &Params) -> (Vec<f64>, Stats) {
+    if messages.len() < 2 {
+        return (vec![0.0; messages.len()], Stats::default());
+    }
     let w = weights(messages, p);
     let sim = moving_average(&block_similarity(vectors, &w, p), p.smooth);
     let mut d = depth(&sim);
     d[0] = 0.0;
-    let (mean, std) = mean_std(&d[1..]);
+    let (depth_mean, depth_std) = mean_std(&d[1..]);
     let t = time_evidence(messages, p);
-    let (_, t_std) = mean_std(&t[1..]);
-    d.iter()
+    let (_, time_std) = mean_std(&t[1..]);
+    let mut stats = Stats {
+        depth_mean,
+        depth_std,
+        time_std,
+        threshold: 0.0,
+    };
+    let s: Vec<f64> = d
+        .iter()
         .zip(&t)
-        .map(|(d, t)| (d - mean) / (std + 1e-12) + p.time_weight * t / (t_std + 1e-12))
-        .collect()
+        .map(|(&d, &t)| stats.score(d, t, p))
+        .collect();
+    let (mean, std) = mean_std(&s[1..]);
+    stats.threshold = mean + p.threshold * std;
+    (s, stats)
 }
 
 /// Greedy non-maximum suppression: the highest-scoring gaps over the threshold, skipping any
 /// within `min_gap` messages of one already taken, and gaps where `eligible` is false.
 pub fn pick_peaks(s: &[f64], eligible: &[bool], p: &Params) -> Vec<bool> {
-    let n = s.len();
     let (mean, std) = mean_std(&s[1..]);
-    let threshold = mean + p.threshold * std;
+    pick_peaks_above(s, eligible, mean + p.threshold * std, p)
+}
+
+fn pick_peaks_above(s: &[f64], eligible: &[bool], threshold: f64, p: &Params) -> Vec<bool> {
+    let n = s.len();
     let mut order: Vec<usize> = (0..n).collect();
     // Highest first; ties by position, as a stable sort of `-s`.
     order.sort_by(|&a, &b| s[b].total_cmp(&s[a]));
@@ -201,21 +241,25 @@ pub fn pick_peaks(s: &[f64], eligible: &[bool], p: &Params) -> Vec<bool> {
 
 /// Whether each message starts a segment. Replies never do (MatterLite-Sense.md §9.1).
 pub fn segment(vectors: &Rows, messages: &[Message], p: &Params) -> Vec<bool> {
+    segment_and_stats(vectors, messages, p).0
+}
+
+/// [`segment`] and the chat's [`Stats`].
+pub fn segment_and_stats(vectors: &Rows, messages: &[Message], p: &Params) -> (Vec<bool>, Stats) {
     let n = messages.len();
     if n == 0 {
-        return Vec::new();
+        return (Vec::new(), Stats::default());
     }
     let eligible: Vec<bool> = messages.iter().map(|m| m.root.is_none()).collect();
+    let mut stats = Stats::default();
     let mut bounds = if n < 2 * p.min_gap {
-        // Too few messages for block statistics: split only at long pauses (6 h+).
-        time_evidence(messages, p)
-            .iter()
-            .map(|&t| t >= 1.0)
-            .collect()
+        short_chat(messages, p)
     } else {
         // In slow chats the score of a long pause does not stand out; days of silence end a
         // conversation regardless.
-        let mut b = pick_peaks(&scores(vectors, messages, p), &eligible, p);
+        let (scores, s) = scores_and_stats(vectors, messages, p);
+        stats = s;
+        let mut b = pick_peaks_above(&scores, &eligible, stats.threshold, p);
         for (b, long) in b.iter_mut().zip(pauses_over(messages, p.force_pause)) {
             *b |= long;
         }
@@ -225,7 +269,121 @@ pub fn segment(vectors: &Rows, messages: &[Message], p: &Params) -> Vec<bool> {
         *b &= ok;
     }
     bounds[0] = true;
-    bounds
+    (bounds, stats)
+}
+
+/// Too few messages for block statistics: split only at long pauses (6 h+).
+fn short_chat(messages: &[Message], p: &Params) -> Vec<bool> {
+    time_evidence(messages, p)
+        .iter()
+        .map(|&t| t >= 1.0)
+        .collect()
+}
+
+/// Gaps on each side of a re-scored range that its similarity, smoothing and depth see.
+const CONTEXT: usize = 40;
+
+/// Boundaries in `from..to` found again after messages there changed, with the last full
+/// analysis's `stats`; boundaries outside stay, and new ones keep `min_gap` from them.
+/// `bounds` has one flag per message.
+pub fn rescore(
+    vectors: &Rows,
+    messages: &[Message],
+    p: &Params,
+    stats: &Stats,
+    bounds: &mut [bool],
+    from: usize,
+    to: usize,
+) {
+    let n = messages.len();
+    if n == 0 {
+        return;
+    }
+    let eligible = |i: usize| messages[i].root.is_none();
+    if n < 2 * p.min_gap || stats.depth_std == 0.0 {
+        let short = short_chat(messages, p);
+        for i in 0..n {
+            bounds[i] = short[i] && eligible(i);
+        }
+        bounds[0] = true;
+        return;
+    }
+    let (from, to) = (from.max(1), to.min(n));
+    if from >= to {
+        return;
+    }
+    // Similarity, smoothing and depth over the range with context on both sides. `sim[k]`
+    // is gap `lo + k`.
+    let (lo, hi) = (from.saturating_sub(CONTEXT).max(1), (to + CONTEXT).min(n));
+    let sim: Vec<f64> = (lo..hi)
+        .map(|i| gap_similarity(vectors, messages, p, i))
+        .collect();
+    let sim = moving_average(&sim, p.smooth);
+    let d = depth_in(&sim);
+    let t = time_evidence(messages, p);
+    let score = |i: usize| stats.score(d[i - lo], t[i], p);
+
+    bounds[from..to].iter_mut().for_each(|b| *b = false);
+    let mut order: Vec<usize> = (from..to).collect();
+    order.sort_by(|&x, &y| score(y).total_cmp(&score(x)));
+    for i in order {
+        if !eligible(i) || score(i) <= stats.threshold {
+            continue;
+        }
+        let (x, y) = (
+            (i + 1).saturating_sub(p.min_gap).max(1),
+            (i + p.min_gap).min(n),
+        );
+        if bounds[x..y].iter().any(|&b| b) {
+            continue;
+        }
+        bounds[i] = true;
+    }
+    let long = pauses_over(messages, p.force_pause);
+    for i in from..to {
+        bounds[i] |= long[i] && eligible(i);
+    }
+    bounds[0] = true;
+}
+
+/// The block similarity at gap `i` (see [`block_similarity`]).
+fn gap_similarity(vectors: &Rows, messages: &[Message], p: &Params, i: usize) -> f64 {
+    let n = messages.len();
+    let (a, b) = (i.saturating_sub(p.block), (i + p.block).min(n));
+    let w = weights(&messages[a..b], p);
+    let mut left = vec![0.0f64; vectors.dim];
+    let mut right = vec![0.0f64; vectors.dim];
+    for (k, &w) in w.iter().enumerate() {
+        let side = if a + k < i { &mut left } else { &mut right };
+        for (s, &v) in side.iter_mut().zip(vectors.row(a + k)) {
+            *s += w * f64::from(v);
+        }
+    }
+    let dot: f64 = left.iter().zip(&right).map(|(l, r)| l * r).sum();
+    let norm = |v: &[f64]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    dot / (norm(&left) * norm(&right)).max(1e-12)
+}
+
+/// [`depth`] over a stretch of gaps that doesn't start at gap 0.
+fn depth_in(sim: &[f64]) -> Vec<f64> {
+    let n = sim.len();
+    (0..n)
+        .map(|i| {
+            let mut left = sim[i];
+            let mut j = i;
+            while j > 0 && sim[j - 1] >= left {
+                left = sim[j - 1];
+                j -= 1;
+            }
+            let mut right = sim[i];
+            let mut j = i + 1;
+            while j < n && sim[j] >= right {
+                right = sim[j];
+                j += 1;
+            }
+            (left - sim[i]) + (right - sim[i])
+        })
+        .collect()
 }
 
 /// Whether the pause before each message is longer than `seconds` (true for the first).
