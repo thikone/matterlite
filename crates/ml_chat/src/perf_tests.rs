@@ -64,9 +64,7 @@ fn tab_switch_timings() {
     let images = HashSet::new();
     let account_dir = None;
     for (channel, len) in chats.into_iter().take(3) {
-        let options = ItemOptions {
-            last_viewed_at: None,
-        };
+        let options = ItemOptions::default();
         let (items_time, items) = time(5, || store.timeline_items(channel, &options).len());
         let (rows_time, rows) = time(5, || timeline::rows(&store, channel, None));
         let (build_time, built) = time(5, || {
@@ -90,5 +88,24 @@ fn tab_switch_timings() {
             rows.len()
         );
         drop(built);
+        // What a refresh does now: the rows of the newest part only.
+        let (window_time, window_rows) = time(5, || {
+            let span = timeline::bottom_span(&store, channel, timeline::WINDOW_POSTS);
+            let rows = timeline::rows_in(&store, channel, None, &span);
+            let built = build_rows(
+                &store,
+                &rows,
+                &RowParams {
+                    channel: Some(channel.clone()),
+                    title: "chat",
+                    theme_generation: 0,
+                    images: &images,
+                    account_dir: &account_dir,
+                    in_thread: false,
+                },
+            );
+            built.len()
+        });
+        println!("  windowed: {window_rows} rows in {window_time:?}");
     }
 }

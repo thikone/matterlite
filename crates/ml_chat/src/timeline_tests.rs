@@ -104,6 +104,85 @@ fn rows_oldest_first_with_the_start_and_holes() {
     assert_eq!(rows[2].key(rows.get(3)), RowKey::Post("y".into()));
 }
 
+/// 30 posts a day for 20 days, all loaded.
+fn long_chat() -> Store {
+    let mut store = store();
+    const DAY: i64 = 24 * 60 * MINUTE;
+    let posts: Vec<Value> = (0..600)
+        .map(|n| {
+            post(
+                &format!("p{n:03}"),
+                "bob",
+                NOON + (n / 30) * DAY + (n % 30) * 10 * MINUTE,
+            )
+        })
+        .collect();
+    page(&mut store, posts, PageRequest::Newest, "", "");
+    store
+}
+
+fn ids(rows: &[Row]) -> Vec<&str> {
+    rows.iter()
+        .filter_map(|row| match row {
+            Row::Post { post, .. } => Some(post.id.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_long_chat_shows_whole_days_around_a_post() {
+    let store = long_chat();
+    let channel: ChannelId = "c".into();
+    let key = |id: &str| store.timelines[&channel].key_of(&id.into()).unwrap();
+
+    // The newest 100 posts reach back into day 16: from its first post on.
+    let span = bottom_span(&store, &channel, 100);
+    assert_eq!(span.from, Some(key("p480")));
+    assert_eq!(span.to, None);
+    let part = rows_in(&store, &channel, None, &span);
+    assert!(matches!(part[0], Row::Date(_)));
+    assert_eq!(ids(&part).len(), 120);
+    // A post's header and the day's date are as in the whole chat.
+    let all = rows(&store, &channel, None);
+    let at = all
+        .iter()
+        .position(|row| matches!(row, Row::Post { post, .. } if post.id.as_str() == "p480"))
+        .unwrap();
+    assert_eq!(part[..], all[at - 1..]);
+
+    let around = span_around(&store, &channel, &key("p305"), 40);
+    assert_eq!(
+        (around.from, around.to),
+        (Some(key("p270")), Some(key("p329")))
+    );
+    // Short of an end: open that way.
+    assert_eq!(span_around(&store, &channel, &key("p010"), 40).from, None);
+    assert_eq!(bottom_span(&store, &channel, 1000), Span::all());
+
+    let up = extended(&store, &channel, &span, true, 60);
+    assert_eq!(up.from, Some(key("p420")));
+    let down = extended(
+        &store,
+        &channel,
+        &span_around(&store, &channel, &key("p305"), 40),
+        false,
+        300,
+    );
+    assert_eq!(down.to, None);
+
+    // Trimmed to 50 posts beyond the visible ones (p300–p310), on whole days.
+    let cut = trimmed(
+        &store,
+        &channel,
+        &Span::all(),
+        &key("p300"),
+        &key("p310"),
+        50,
+    );
+    assert_eq!((cut.from, cut.to), (Some(key("p240")), Some(key("p389"))));
+}
+
 #[test]
 fn opened_at_the_first_unread_post_loads_both_ways() {
     let mut store = store();

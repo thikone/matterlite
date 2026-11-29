@@ -9,6 +9,7 @@
 //! §8.7) that history backfill fills from both ends.
 
 use std::collections::{BTreeSet, HashMap};
+use std::ops::Bound;
 
 use mm_model::PostId;
 
@@ -34,6 +35,34 @@ impl Range {
     fn overlaps(&self, other: &Range) -> bool {
         self.oldest <= other.newest && other.oldest <= self.newest
     }
+}
+
+/// A stretch of a timeline by its oldest and newest post (inclusive; `None`: to that end of
+/// what is loaded), for showing part of a long chat.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Span {
+    pub from: Option<Key>,
+    pub to: Option<Key>,
+}
+
+impl Span {
+    /// The whole timeline.
+    pub fn all() -> Self {
+        Self::default()
+    }
+
+    pub fn contains(&self, key: &Key) -> bool {
+        self.from.as_ref().is_none_or(|from| from <= key)
+            && self.to.as_ref().is_none_or(|to| key <= to)
+    }
+}
+
+/// A shown post or a hole, from [`Timeline::entries`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Entry<'a> {
+    Post(&'a PostId),
+    /// The hole's index among all the timeline's holes, oldest first.
+    Hole(usize),
 }
 
 /// A page as the server returned it ([`mm_model::PostList`]).
@@ -242,6 +271,67 @@ impl Timeline {
             items.push(None);
         }
         items
+    }
+
+    /// The shown posts and holes within `span`, oldest first. A hole above the span's first post
+    /// or below its last one is outside it; one before the oldest range is in a span from the
+    /// top, one after the newest range in a span to the bottom.
+    pub fn entries<'a>(&'a self, span: &Span) -> impl Iterator<Item = Entry<'a>> + use<'a> {
+        let lead = usize::from(self.ranges.first().is_some_and(|range| !range.start));
+        let (from, to) = (span.from.clone(), span.to.clone());
+        let last = self.ranges.len().saturating_sub(1);
+        let trailing = (to.is_none() && self.ranges.last().is_some_and(|range| !range.recent))
+            .then(|| Entry::Hole(last + lead));
+        self.ranges
+            .iter()
+            .enumerate()
+            .flat_map(move |(index, range)| {
+                let hole = if index == 0 {
+                    (lead == 1 && from.is_none()).then_some(Entry::Hole(0))
+                } else {
+                    let inside = from.as_ref().is_none_or(|from| *from < range.oldest)
+                        && to.as_ref().is_none_or(|to| *to >= range.oldest);
+                    inside.then(|| Entry::Hole(index - 1 + lead))
+                };
+                let lo = match &from {
+                    Some(from) if *from > range.oldest => from.clone(),
+                    _ => range.oldest.clone(),
+                };
+                let hi = match &to {
+                    Some(to) if *to < range.newest => to.clone(),
+                    _ => range.newest.clone(),
+                };
+                let posts = (lo <= hi).then(|| {
+                    self.keys
+                        .range((Bound::Included(lo), Bound::Included(hi)))
+                        .map(|(_, id)| Entry::Post(id))
+                });
+                hole.into_iter().chain(posts.into_iter().flatten())
+            })
+            .chain(trailing)
+    }
+
+    /// How many holes [`Self::entries`] can show over the whole timeline.
+    pub fn hole_count(&self) -> usize {
+        match (self.ranges.first(), self.ranges.last()) {
+            (Some(first), Some(last)) => {
+                self.ranges.len() - 1 + usize::from(!first.start) + usize::from(!last.recent)
+            }
+            _ => 0,
+        }
+    }
+
+    /// The loaded keys older than `key`, newest first (in ranges or not).
+    pub fn keys_before<'a>(&'a self, key: &Key) -> impl Iterator<Item = &'a Key> + use<'a> {
+        self.keys
+            .range((Bound::Unbounded, Bound::Excluded(key.clone())))
+            .rev()
+    }
+
+    /// The loaded keys newer than `key`, oldest first (in ranges or not).
+    pub fn keys_after<'a>(&'a self, key: &Key) -> impl Iterator<Item = &'a Key> + use<'a> {
+        self.keys
+            .range((Bound::Excluded(key.clone()), Bound::Unbounded))
     }
 
     /// The shown posts, newest first, without hole markers.

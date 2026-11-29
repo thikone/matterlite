@@ -285,7 +285,13 @@ fn print_badges(store: &Store) {
 }
 
 fn print_timeline(store: &Store, channel: &ChannelId, last_viewed_at: Option<i64>) {
-    let items = store.timeline_items(channel, &ItemOptions { last_viewed_at });
+    let items = store.timeline_items(
+        channel,
+        &ItemOptions {
+            last_viewed_at,
+            ..ItemOptions::default()
+        },
+    );
     println!(
         "  {} ({} items, newest last):",
         name(store, channel),
@@ -295,7 +301,7 @@ fn print_timeline(store: &Store, channel: &ChannelId, last_viewed_at: Option<i64
         let line = match item {
             TimelineItem::Date(date) => format!("--- {date} ---"),
             TimelineItem::NewMessages { .. } => "--- new messages ---".to_owned(),
-            TimelineItem::Hole => "... (not loaded) ...".to_owned(),
+            TimelineItem::Hole(_) => "... (not loaded) ...".to_owned(),
             TimelineItem::UserActivity(posts) => format!("[{} membership messages]", posts.len()),
             TimelineItem::Post { post, consecutive } => {
                 let author = store

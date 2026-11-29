@@ -27,7 +27,7 @@ use ml_editor::{EditorView, Event as EditorEvent};
 use ml_themes::ChatColors;
 use mm_model::{ChannelId, ChannelType, Post, PostId, TeamId};
 use mm_render::MessageDoc;
-use mm_store::{PostActions, Store, StoreDelta, dm_partner};
+use mm_store::{Key, PostActions, Span, Store, StoreDelta, dm_partner};
 use mm_sync::{Command, ImageKey};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
@@ -80,6 +80,14 @@ const GUTTER: f32 = AVATAR + 12.;
 const SIDE_PADDING: f32 = 20.;
 /// Rows from either end of the loaded posts at which the next page is asked for.
 const LOAD_MARGIN: usize = 4;
+/// A long chat's rows hold part of it (`timeline::WINDOW_POSTS` when it opens): within this
+/// many rows of either end of them, this many more posts come from the cache.
+const EXTEND_MARGIN: usize = 40;
+const EXTEND_POSTS: usize = 200;
+/// Past this many rows, the rows far from the screen go, keeping this many posts on each side
+/// of the visible ones: a refresh never builds more than about this many rows.
+const MAX_ROWS: usize = 900;
+const KEEP_POSTS: usize = 250;
 /// A load that brought nothing back may be asked for again after this.
 const LOAD_RETRY: Duration = Duration::from_secs(10);
 /// The "New messages" line, this far below the top when a chat opens there.
@@ -170,6 +178,9 @@ struct Chat {
     /// When older or newer posts were last asked for.
     loading_older: Option<Instant>,
     loading_newer: Option<Instant>,
+    /// The part of a channel the rows are built for; `None`: the newest posts, worked out at
+    /// the next refresh.
+    span: Option<Span>,
 }
 
 /// A row ready to draw.
@@ -290,6 +301,10 @@ pub struct ChannelView {
     flashes: u64,
     /// A post to show once it is loaded (`LoadAround` was asked for).
     pending_show: Option<PostId>,
+    /// The store changed in a way the rows show, and a refresh is queued for it: changes
+    /// arriving together are shown with one refresh.
+    stale: bool,
+    refresh_queued: bool,
     /// The next focus of this view stays on the timeline (a click in it) instead of moving
     /// on to the composer.
     focus_timeline: bool,
@@ -341,7 +356,7 @@ impl ChannelView {
             SessionEvent::Changed(deltas) => me.on_changes(deltas, ctx),
             SessionEvent::Reloaded => {
                 me.lookup_dirty = true;
-                me.refresh(ctx);
+                me.refresh_soon(ctx);
             }
             SessionEvent::ChannelOpened {
                 channel,
@@ -368,10 +383,7 @@ impl ChannelView {
         ctx.subscribe_to_view(&composer, |me, _, event, ctx| match event {
             ComposerEvent::Sent => {
                 // My post shows at the bottom, as in the webapp.
-                if let Some(chat) = me.chat() {
-                    chat.list.scroll_to_bottom();
-                }
-                ctx.notify();
+                me.jump_to_bottom(ctx);
             }
             ComposerEvent::Escape => me.handle_action(&ChannelAction::MarkRead, ctx),
             ComposerEvent::EditLast => me.edit_last(ctx),
@@ -437,6 +449,8 @@ impl ChannelView {
             flash: None,
             flashes: 0,
             pending_show: None,
+            stale: false,
+            refresh_queued: false,
             focus_timeline: false,
             hover,
             toolbar,
@@ -452,7 +466,26 @@ impl ChannelView {
     /// Shows only the matches of History's search in their chat, or everything again.
     pub fn set_filter(&mut self, filter: Option<ChatFilter>, ctx: &mut ViewContext<Self>) {
         if filter != self.filter {
+            let was_filtered = self.active_filter().is_some();
             self.filter = filter;
+            if was_filtered && self.active_filter().is_none() {
+                // The whole chat again, at the same post (it has to be in the rows), or at the
+                // bottom if the matches were.
+                let anchor = self.chat().and_then(|chat| chat.list.anchor_key());
+                match anchor {
+                    Some(timeline::RowKey::Post(post)) => {
+                        self.bring_into_rows(&post, ctx);
+                    }
+                    Some(_) => {}
+                    None => {
+                        if let Some(chat) =
+                            self.key.clone().and_then(|key| self.chats.get_mut(&key))
+                        {
+                            chat.span = None;
+                        }
+                    }
+                }
+            }
             self.refresh(ctx);
         }
     }
@@ -496,6 +529,14 @@ impl ChannelView {
         let Some(ChatKey::Channel(channel)) = self.key.clone() else {
             return false;
         };
+        // In the cache but not in the rows of this part of the chat: the rows move to it.
+        if self.bring_into_rows(post, ctx) {
+            self.refresh(ctx);
+            if self.try_show(post, ctx) {
+                self.pending_show = None;
+                return true;
+            }
+        }
         self.pending_show = Some(post.clone());
         Session::as_ref(ctx).send(Command::LoadAround {
             channel,
@@ -536,6 +577,70 @@ impl ChannelView {
         true
     }
 
+    /// Makes the rows of the chat on screen hold a post it has in the cache: they move to the
+    /// part of the chat around it. False if they hold that part already, or it isn't cached.
+    /// The caller refreshes.
+    fn bring_into_rows(&mut self, post: &PostId, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(ChatKey::Channel(channel)) = self.key.clone() else {
+            return false;
+        };
+        let Some(store) = Session::as_ref(ctx).store().cloned() else {
+            return false;
+        };
+        let Ok(store) = store.read() else {
+            return false;
+        };
+        let Some(key) = store
+            .timelines
+            .get(&channel)
+            .and_then(|timeline| timeline.key_of(post))
+        else {
+            return false;
+        };
+        let Some(chat) = self.chats.get_mut(&ChatKey::Channel(channel.clone())) else {
+            return false;
+        };
+        if chat.span.as_ref().is_some_and(|span| span.contains(&key)) {
+            return false;
+        }
+        chat.span = Some(timeline::span_around(
+            &store,
+            &channel,
+            &key,
+            timeline::WINDOW_POSTS,
+        ));
+        true
+    }
+
+    /// Back to the newest post, following new ones (the rows move to the newest part of the
+    /// chat if they hold an older one).
+    fn jump_to_bottom(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(chat) = self.key.clone().and_then(|key| self.chats.get_mut(&key)) else {
+            return;
+        };
+        chat.list.scroll_to_bottom();
+        if chat.span.as_ref().is_some_and(|span| span.to.is_some()) {
+            chat.span = None;
+            self.refresh(ctx);
+        }
+        ctx.notify();
+    }
+
+    /// A refresh after the events queued now: the store's changes come in several events.
+    fn refresh_soon(&mut self, ctx: &mut ViewContext<Self>) {
+        self.stale = true;
+        if self.refresh_queued {
+            return;
+        }
+        self.refresh_queued = true;
+        let _ = ctx.spawn(async {}, |me, _, ctx| {
+            me.refresh_queued = false;
+            if me.stale {
+                me.refresh(ctx);
+            }
+        });
+    }
+
     /// Shows a thread (the right panel's), or nothing.
     pub fn set_thread(&mut self, root: Option<PostId>, ctx: &mut ViewContext<Self>) {
         self.set_key(root.map(ChatKey::Thread), ctx);
@@ -571,6 +676,7 @@ impl ChannelView {
                     viewport: Viewport::default(),
                     loading_older: None,
                     loading_newer: None,
+                    span: None,
                 },
             );
         }
@@ -605,6 +711,10 @@ impl ChannelView {
         self.chats.retain(|key, _| open.contains(key));
     }
 
+    /// What the store's changes mean for the chat on screen: its rows are rebuilt only for
+    /// changes they show (posts of other chats arrive all the time, each changing its channel
+    /// and my membership there), and the lookup for rendering only when names or links would
+    /// read differently.
     fn on_changes(&mut self, deltas: &[StoreDelta], ctx: &mut ViewContext<Self>) {
         let Some(key) = self.key.clone() else {
             return;
@@ -615,69 +725,162 @@ impl ChannelView {
             ChatKey::Thread(_) => self.channel.clone().unwrap_or_default(),
         };
         let is_channel = matches!(key, ChatKey::Channel(_));
-        let mut relevant = false;
-        for delta in deltas {
-            match delta {
-                StoreDelta::TimelineChanged(changed) => {
-                    if *changed == channel && is_channel {
-                        relevant = true;
-                        if let Some(chat) = self.chats.get_mut(&key) {
-                            chat.loading_older = None;
-                            chat.loading_newer = None;
+        let Some(shared_store) = Session::as_ref(ctx).store().cloned() else {
+            return;
+        };
+        let mut rows = false;
+        let mut header = false;
+        let mut roles = false;
+        {
+            let Ok(store) = shared_store.read() else {
+                return;
+            };
+            for delta in deltas {
+                match delta {
+                    StoreDelta::TimelineChanged(changed) => {
+                        if *changed == channel && is_channel {
+                            rows = true;
+                            if let Some(chat) = self.chats.get_mut(&key) {
+                                chat.loading_older = None;
+                                chat.loading_newer = None;
+                            }
                         }
                     }
-                }
-                StoreDelta::ThreadChanged(root) => {
-                    if key == ChatKey::Thread(root.clone()) {
-                        relevant = true;
+                    StoreDelta::ThreadChanged(root) => {
+                        if key == ChatKey::Thread(root.clone()) {
+                            rows = true;
+                        }
                     }
-                }
-                StoreDelta::PostsChanged(_)
-                | StoreDelta::PostsRemoved(_)
-                | StoreDelta::PendingChanged(_) => relevant = true,
-                StoreDelta::RolesChanged => {
-                    self.composer
-                        .update(ctx, |composer, ctx| composer.update_state(ctx));
-                }
-                StoreDelta::MemberChanged(changed) if *changed == channel && is_channel => {
-                    relevant = true;
-                    self.lookup_dirty = true;
-                    // Marked unread by hand (also elsewhere): the "New messages" line moves to
-                    // the first unread post.
-                    let last_viewed = Session::as_ref(ctx).store().and_then(|store| {
-                        let store = store.read().ok()?;
-                        store
+                    StoreDelta::PostsChanged(ids) => {
+                        rows |= ids.iter().any(|id| self.concerns(&store, &key, id));
+                    }
+                    StoreDelta::PostsRemoved(ids) => {
+                        rows |= ids.iter().any(|id| self.shows_post(id));
+                    }
+                    StoreDelta::PendingChanged(id) => {
+                        rows |= self.concerns(&store, &key, &PostId::from(id.as_str()));
+                    }
+                    StoreDelta::RolesChanged => roles = true,
+                    StoreDelta::MemberChanged(changed) if *changed == channel => {
+                        rows = true;
+                        if !self.lookup.knows_member(&store, &channel) {
+                            self.lookup_dirty = true;
+                        }
+                        // Marked unread by hand (also elsewhere): the "New messages" line moves
+                        // to the first unread post.
+                        let last_viewed = store
                             .manually_unread
                             .contains(&channel)
                             .then(|| store.channel_members.get(&channel))
                             .flatten()
-                            .map(|member| member.last_viewed_at)
-                    });
-                    if let Some(last_viewed) = last_viewed
-                        && let Some(chat) = self.chats.get_mut(&key)
-                    {
-                        chat.last_viewed_at = Some(last_viewed);
+                            .map(|member| member.last_viewed_at);
+                        if is_channel
+                            && let Some(last_viewed) = last_viewed
+                            && let Some(chat) = self.chats.get_mut(&key)
+                        {
+                            chat.last_viewed_at = Some(last_viewed);
+                        }
                     }
+                    StoreDelta::ChannelChanged(changed) => {
+                        if *changed == channel {
+                            rows = true;
+                        }
+                        if !self.lookup.knows_channel(&store, changed) {
+                            self.lookup_dirty = true;
+                        }
+                    }
+                    StoreDelta::UserChanged(user) => {
+                        // A DM's or GM's name is a member's.
+                        header = true;
+                        rows |= self.shows_user(user);
+                        if !self.lookup.knows_user(&store, user) {
+                            self.lookup_dirty = true;
+                        }
+                    }
+                    StoreDelta::NamesChanged
+                    | StoreDelta::PreferencesChanged
+                    | StoreDelta::EmojiChanged
+                    | StoreDelta::ConfigChanged
+                    | StoreDelta::CrtChanged => {
+                        rows = true;
+                        self.lookup_dirty = true;
+                    }
+                    _ => {}
                 }
-                StoreDelta::ChannelChanged(_)
-                | StoreDelta::MemberChanged(_)
-                | StoreDelta::UserChanged(_)
-                | StoreDelta::NamesChanged
-                | StoreDelta::PreferencesChanged
-                | StoreDelta::EmojiChanged
-                | StoreDelta::ConfigChanged
-                | StoreDelta::CrtChanged => {
-                    relevant = true;
-                    self.lookup_dirty = true;
-                }
-                _ => {}
             }
         }
-        if relevant {
+        // Messages render with the lookup: a new one renders them again.
+        rows |= self.lookup_dirty;
+        if rows || roles {
             self.composer
                 .update(ctx, |composer, ctx| composer.update_state(ctx));
-            self.refresh(ctx);
         }
+        if rows {
+            self.refresh_soon(ctx);
+        } else if header {
+            if let Ok(store) = shared_store.read() {
+                self.update_header(&store);
+            }
+            ctx.notify();
+        }
+    }
+
+    /// Whether a changed (or new) post shows in the chat on screen: it does, or it is in the
+    /// part of the channel the rows are for, or it is the thread's.
+    fn concerns(&self, store: &Store, key: &ChatKey, id: &PostId) -> bool {
+        if self.shows_post(id) {
+            return true;
+        }
+        let Some(post) = store.posts.get(id) else {
+            return false;
+        };
+        match key {
+            ChatKey::Channel(channel) => {
+                if post.channel_id != *channel {
+                    return false;
+                }
+                let span = self
+                    .chats
+                    .get(key)
+                    .and_then(|chat| chat.span.as_ref())
+                    .filter(|_| self.active_filter().is_none());
+                let at = store
+                    .timelines
+                    .get(channel)
+                    .and_then(|timeline| timeline.key_of(id));
+                match (span, at) {
+                    (Some(span), Some(at)) => span.contains(&at),
+                    // A reply under CRT (its root's count changes too), or no rows yet.
+                    (Some(_), None) => false,
+                    (None, _) => true,
+                }
+            }
+            ChatKey::Thread(root) => post.id == *root || post.root_id == *root,
+        }
+    }
+
+    /// Whether a post has a row now.
+    fn shows_post(&self, id: &PostId) -> bool {
+        self.shared.rows.iter().any(|row| match row {
+            RowData::Post(data) => data.post.id == *id,
+            _ => false,
+        })
+    }
+
+    /// Whether a user wrote or reacted to a post with a row now.
+    fn shows_user(&self, id: &mm_model::UserId) -> bool {
+        self.shared.rows.iter().any(|row| match row {
+            RowData::Post(data) => {
+                data.post.user_id == *id
+                    || data.post.metadata.as_ref().is_some_and(|metadata| {
+                        metadata
+                            .reactions
+                            .iter()
+                            .any(|reaction| reaction.user_id == *id)
+                    })
+            }
+            _ => false,
+        })
     }
 
     fn on_image_ready(&mut self, key: ImageKey, ctx: &mut ViewContext<Self>) {
@@ -691,7 +894,7 @@ impl ChannelView {
             }
         }
         self.images.insert(key);
-        self.refresh(ctx);
+        self.refresh_soon(ctx);
     }
 
     fn on_viewport(&mut self, key: &ChatKey, viewport: Viewport, ctx: &mut ViewContext<Self>) {
@@ -704,6 +907,7 @@ impl ChannelView {
         }
         if self.key.as_ref() == Some(key) {
             self.load_if_near_an_end(ctx);
+            self.fit_rows(ctx);
             if at_bottom_changed {
                 ctx.notify();
             }
@@ -741,8 +945,105 @@ impl ChannelView {
         }
     }
 
+    /// Moves the part of a long chat the rows hold with the screen: more posts from the cache
+    /// near either end of the rows, and fewer far from the screen once there are many.
+    fn fit_rows(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(ChatKey::Channel(channel)) = self.key.clone() else {
+            return;
+        };
+        if self.active_filter().is_some() {
+            return;
+        }
+        let editing = self.editing.is_some();
+        let rows = &self.shared.rows;
+        let Some(chat) = self.chats.get_mut(&ChatKey::Channel(channel.clone())) else {
+            return;
+        };
+        let Some(span) = chat.span.clone() else {
+            return;
+        };
+        if rows.is_empty() || chat.viewport.rows != rows.len() {
+            return;
+        }
+        let Some(store) = Session::as_ref(ctx).store().cloned() else {
+            return;
+        };
+        let Ok(store) = store.read() else {
+            return;
+        };
+        let mut fitted = span.clone();
+        if span.from.is_some() && chat.viewport.first < EXTEND_MARGIN {
+            fitted = timeline::extended(&store, &channel, &fitted, true, EXTEND_POSTS);
+        }
+        if span.to.is_some() && chat.viewport.last + EXTEND_MARGIN >= rows.len() {
+            fitted = timeline::extended(&store, &channel, &fitted, false, EXTEND_POSTS);
+        }
+        // A post being edited keeps its row.
+        if rows.len() > MAX_ROWS && !editing {
+            let key_of = |row: &RowData| match row {
+                RowData::Post(data) => store
+                    .timelines
+                    .get(&channel)
+                    .and_then(|timeline| timeline.key_of(&data.post.id)),
+                _ => None,
+            };
+            let visible = &rows[chat.viewport.first..=chat.viewport.last.min(rows.len() - 1)];
+            let first: Option<Key> = visible.iter().find_map(key_of);
+            let last: Option<Key> = visible.iter().rev().find_map(key_of);
+            if let (Some(first), Some(last)) = (first, last) {
+                fitted = timeline::trimmed(&store, &channel, &fitted, &first, &last, KEEP_POSTS);
+            }
+        }
+        if fitted != span {
+            log::debug!(
+                "rows of {channel} move: {:?}..{:?} to {:?}..{:?}",
+                span.from.as_ref().map(|key| key.0),
+                span.to.as_ref().map(|key| key.0),
+                fitted.from.as_ref().map(|key| key.0),
+                fitted.to.as_ref().map(|key| key.0),
+            );
+            chat.span = Some(fitted);
+            drop(store);
+            self.refresh(ctx);
+        }
+    }
+
+    /// The part of the channel the rows are built for: the chat's part, moved to a post to
+    /// show or the "New messages" line to open at if it doesn't hold them.
+    fn chat_span(&mut self, store: &Store, channel: &ChannelId) -> Span {
+        let key = ChatKey::Channel(channel.clone());
+        let pending_show = self.pending_show.clone();
+        let Some(chat) = self.chats.get_mut(&key) else {
+            return Span::all();
+        };
+        let mut span = chat
+            .span
+            .take()
+            .unwrap_or_else(|| timeline::bottom_span(store, channel, timeline::WINDOW_POSTS));
+        let line = chat
+            .jump_to_new
+            .then_some(chat.last_viewed_at)
+            .flatten()
+            .and_then(|last_viewed_at| store.new_messages_post(channel, last_viewed_at));
+        let wanted = pending_show.or(line).and_then(|post| {
+            store
+                .timelines
+                .get(channel)
+                .and_then(|timeline| timeline.key_of(&post))
+        });
+        if let Some(wanted) = wanted
+            && !span.contains(&wanted)
+        {
+            span = timeline::span_around(store, channel, &wanted, timeline::WINDOW_POSTS);
+        }
+        chat.span = Some(span.clone());
+        span
+    }
+
     /// Rebuilds the rows of the chat on screen from the store.
     fn refresh(&mut self, ctx: &mut ViewContext<Self>) {
+        self.stale = false;
+        let started = Instant::now();
         let Some(key) = self.key.clone() else {
             ctx.notify();
             return;
@@ -770,23 +1071,8 @@ impl ChannelView {
                 *self.docs.borrow_mut() = Docs::default();
                 self.lookup_dirty = false;
             }
-            self.title = store
-                .channel_name(channel)
-                .unwrap_or_else(|| channel.to_string());
-            self.icon = Some(icon_kind(&store, channel));
-            // The header as one line of plain text (Markdown removed).
-            self.header = store
-                .channels
-                .get(channel)
-                .map(|channel| {
-                    mm_render::render(&channel.header, &self.lookup.context()).plain_text()
-                })
-                .unwrap_or_default();
-            self.members = store
-                .channel_stats
-                .get(channel)
-                .map(|stats| stats.member_count);
         }
+        self.update_header(&store);
         // A thread: Follow in the header, and marking it read while it is on screen (CRT,
         // `markThreadAsRead` when the thread has unread replies).
         let mut mark_read = None;
@@ -803,16 +1089,26 @@ impl ChannelView {
             }
         }
 
-        let Some(chat) = self.chats.get(&key) else {
+        if !self.chats.contains_key(&key) {
             return;
-        };
+        }
+        let filter = self.active_filter().map(|filter| filter.ids.clone());
         let mut rows = match &key {
-            ChatKey::Channel(channel) => timeline::rows(&store, channel, chat.last_viewed_at),
+            ChatKey::Channel(channel) => {
+                // A filtered chat shows its matches from all of it.
+                let span = match filter {
+                    Some(_) => Span::all(),
+                    None => self.chat_span(&store, channel),
+                };
+                let chat = &self.chats[&key];
+                chat.list.set_more_below(span.to.is_some());
+                timeline::rows_in(&store, channel, chat.last_viewed_at, &span)
+            }
             ChatKey::Thread(root) => timeline::thread_rows(&store, root),
         };
         let in_thread = matches!(key, ChatKey::Thread(_));
-        if let Some(filter) = self.active_filter() {
-            rows = filtered(rows, &filter.ids);
+        if let Some(ids) = &filter {
+            rows = filtered(rows, ids);
         }
         let BuiltRows {
             data,
@@ -841,6 +1137,11 @@ impl ChannelView {
             Session::as_ref(ctx).send(Command::MarkThreadRead(root));
         }
 
+        log::debug!(
+            "rows of {key:?}: {} in {:.1} ms",
+            data.len(),
+            started.elapsed().as_secs_f64() * 1000.
+        );
         let chat = self.chats.get_mut(&key).expect("chat");
         chat.list.set_rows(keys);
         if chat.jump_to_new {
@@ -891,6 +1192,27 @@ impl ChannelView {
             self.pending_show = None;
         }
         ctx.notify();
+    }
+
+    /// The channel's name, icon and header line, and its member count.
+    fn update_header(&mut self, store: &Store) {
+        let Some(channel) = &self.channel else {
+            return;
+        };
+        self.title = store
+            .channel_name(channel)
+            .unwrap_or_else(|| channel.to_string());
+        self.icon = Some(icon_kind(store, channel));
+        // The header as one line of plain text (Markdown removed).
+        self.header = store
+            .channels
+            .get(channel)
+            .map(|channel| mm_render::render(&channel.header, &self.lookup.context()).plain_text())
+            .unwrap_or_default();
+        self.members = store
+            .channel_stats
+            .get(channel)
+            .map(|stats| stats.member_count);
     }
 
     fn request_images(&mut self, keys: Vec<ImageKey>, ctx: &mut ViewContext<Self>) {
@@ -1235,6 +1557,13 @@ pub(crate) struct BuiltRows {
     keys: Vec<(timeline::RowKey, u64)>,
     wanted: Vec<ImageKey>,
     custom_emoji: CustomEmoji,
+}
+
+#[cfg(test)]
+impl BuiltRows {
+    pub(crate) fn len(&self) -> usize {
+        self.data.len()
+    }
 }
 
 /// Each row's data for drawing, from the store (the work of a refresh).
@@ -2305,9 +2634,7 @@ impl TypedActionView for ChannelView {
                 Session::as_ref(ctx).send(command);
             }
             ChannelAction::JumpToNewest => {
-                if let Some(chat) = self.chat() {
-                    chat.list.scroll_to_bottom();
-                }
+                self.jump_to_bottom(ctx);
                 // Opened at the first unread post: the newest page may not be loaded yet.
                 if let Some(channel) = channel {
                     Session::as_ref(ctx).send(Command::LoadNewer(channel));
@@ -2594,11 +2921,36 @@ impl ChannelView {
         else {
             return;
         };
-        let posts = self.shared.rows.iter().filter_map(|row| match row {
-            RowData::Post(data) => Some((&*data.post, data.pending.is_some())),
-            _ => None,
-        });
-        if let Some(post) = timeline::latest_to_edit(posts, &me) {
+        let older_part = self
+            .chat()
+            .and_then(|chat| chat.span.as_ref())
+            .is_some_and(|span| span.to.is_some())
+            && self.active_filter().is_none();
+        let latest = match (&self.key, older_part) {
+            (Some(ChatKey::Channel(channel)), true) => {
+                Session::as_ref(ctx).store().and_then(|store| {
+                    let store = store.read().ok()?;
+                    let timeline = store.timelines.get(channel)?;
+                    // Newest first.
+                    timeline
+                        .post_ids()
+                        .filter_map(|id| store.posts.get(id))
+                        .find(|post| {
+                            let pending = store.pending.contains_key(post.id.as_str());
+                            post.user_id == me && timeline::interactable(post, pending)
+                        })
+                        .map(|post| post.id.clone())
+                })
+            }
+            _ => {
+                let posts = self.shared.rows.iter().filter_map(|row| match row {
+                    RowData::Post(data) => Some((&*data.post, data.pending.is_some())),
+                    _ => None,
+                });
+                timeline::latest_to_edit(posts, &me)
+            }
+        };
+        if let Some(post) = latest {
             self.start_edit(&post, ctx);
         }
     }
@@ -2625,6 +2977,9 @@ impl ChannelView {
             (true, true) => "⌘+Enter to save · Esc to cancel",
         };
         drop(store);
+        if !self.shows_post(post) && self.bring_into_rows(post, ctx) {
+            self.refresh(ctx);
+        }
         self.menu = None;
         self.edit_editor.update(ctx, |editor, ctx| {
             editor.system_reset_buffer_text(&original, ctx);

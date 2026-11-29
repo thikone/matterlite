@@ -1061,6 +1061,25 @@ plus the chat palette `ChatColors` that comes with the active theme.
   is the bottom or a row's key and offset, so pages loaded above and posts arriving below
   don't move what is on screen. Load older posts when a hole comes within a few rows
   (`before=<oldest_id>&per_page=60`).
+- **Rows for part of a long chat** (the window): a refresh builds rows only for a span of
+  the channel's cached posts (`mm_store::Span`, `timeline::rows_in`), so it costs about a
+  millisecond in a chat of any size (24.6k posts: 90 ms with all of them). A chat opens with
+  the newest ~300 posts (`timeline::WINDOW_POSTS`), or ~300 around the "New messages" line or
+  a post shown from elsewhere (History, Pinned, a link); 200 more come from the cache within
+  40 rows of either end of the span, and past 900 rows the span is cut to 250 posts beyond
+  each side of the screen. Spans start and end at day boundaries, so dates, headers and
+  combined activity read as in the whole chat; the "New messages" line is placed by a search
+  of the whole timeline (`Store::new_messages_post`). A span's end isn't the bottom: the list
+  doesn't stick to it and "Jump to newest" shows (`TimelineState::set_more_below`), and a
+  hole row is only a hole of the cache, never the edge of the span. History's "Filter the
+  chat" shows its matches from the whole chat. Threads are short and keep all their rows.
+- **Refresh only for changes the rows show**: a post of the open chat (in its span) or a
+  shown one, the chat's timeline, channel and membership, the authors and reactors of shown
+  posts, names, preferences, emoji and config. Posts in other chats, which change their
+  channel and my membership there with every message, don't refresh the open one; the lookup
+  for rendering is rebuilt (and messages rendered again) only when a user's or channel's
+  name, my mention keys or the channel's mention setting would read differently. Changes
+  arriving together, and images arriving together, are shown with one refresh.
 - From M5 the timeline's scrollbar is **MapWrap**, a topic map of the chat (it scrolls when
   the chat is long and marks history not loaded), and topic divider rows mark segment starts
   ([`MatterLite-Sense.md`](MatterLite-Sense.md) §4–5).

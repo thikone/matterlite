@@ -217,13 +217,22 @@ impl Store {
             .collect();
     }
 
+    /// Adds or replaces users; one that is already known as it is changes nothing (opening a
+    /// channel fetches its members, mostly known).
     pub fn add_users(&mut self, users: Vec<User>) -> Vec<StoreDelta> {
         users
             .into_iter()
-            .map(|user| {
+            .filter_map(|user| {
+                if self
+                    .users
+                    .get(&user.id)
+                    .is_some_and(|known| **known == user)
+                {
+                    return None;
+                }
                 let id = user.id.clone();
                 self.users.insert(id.clone(), Arc::new(user));
-                StoreDelta::UserChanged(id)
+                Some(StoreDelta::UserChanged(id))
             })
             .collect()
     }

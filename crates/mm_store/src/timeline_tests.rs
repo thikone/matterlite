@@ -18,6 +18,77 @@ fn shown(timeline: &Timeline) -> Vec<Option<i64>> {
         .collect()
 }
 
+/// [`Timeline::entries`] as `Some(time)` for posts and `None` for holes, oldest first, with the
+/// holes' indices.
+fn entries(timeline: &Timeline, span: &Span) -> (Vec<Option<i64>>, Vec<usize>) {
+    let mut shown = Vec::new();
+    let mut holes = Vec::new();
+    for entry in timeline.entries(span) {
+        match entry {
+            Entry::Post(id) => shown.push(Some(timeline.key_of(id).unwrap().0)),
+            Entry::Hole(index) => {
+                shown.push(None);
+                holes.push(index);
+            }
+        }
+    }
+    (shown, holes)
+}
+
+#[test]
+fn entries_match_the_items_and_number_the_holes() {
+    let mut timeline = Timeline::new();
+    // Three stretches, the newest not recent and the oldest not at the start: four holes.
+    for range in [2..=3, 6..=7, 10..=11] {
+        timeline.insert_page(Page {
+            keys: keys(range),
+            ..Page::default()
+        });
+    }
+    assert_eq!(timeline.hole_count(), 4);
+    let (all, holes) = entries(&timeline, &Span::all());
+    let mut items = shown(&timeline);
+    items.reverse();
+    assert_eq!(all, items);
+    assert_eq!(holes, [0, 1, 2, 3]);
+
+    // From inside the middle stretch to inside the newest: only the hole between them.
+    let span = Span {
+        from: Some(key(7)),
+        to: Some(key(10)),
+    };
+    assert_eq!(
+        entries(&timeline, &span),
+        (vec![Some(7), None, Some(10)], vec![2])
+    );
+    assert!(span.contains(&key(8)) && !span.contains(&key(11)));
+    // A span starting at a stretch's first post leaves the hole above it out.
+    let span = Span {
+        from: Some(key(6)),
+        to: None,
+    };
+    assert_eq!(
+        entries(&timeline, &span),
+        (
+            vec![Some(6), Some(7), None, Some(10), Some(11), None],
+            vec![2, 3]
+        )
+    );
+}
+
+#[test]
+fn keys_around_a_key() {
+    let mut timeline = Timeline::new();
+    timeline.insert_page(Page {
+        keys: keys(1..=5),
+        reaches_newest: true,
+        ..Page::default()
+    });
+    let before: Vec<i64> = timeline.keys_before(&key(3)).map(|key| key.0).collect();
+    let after: Vec<i64> = timeline.keys_after(&key(3)).map(|key| key.0).collect();
+    assert_eq!((before, after), (vec![2, 1], vec![4, 5]));
+}
+
 #[test]
 fn newest_page_then_older_pages_merge() {
     let mut timeline = Timeline::new();

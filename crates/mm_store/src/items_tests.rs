@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::store::PageRequest;
+use crate::timeline::Span;
 
 const ME: &str = "me";
 /// 2026-01-10 12:00 UTC.
@@ -75,7 +76,7 @@ fn describe(items: &[TimelineItem]) -> Vec<String> {
                     .collect::<Vec<_>>()
                     .join(",")
             ),
-            TimelineItem::Hole => "hole".to_owned(),
+            TimelineItem::Hole(index) => format!("hole {index}"),
         })
         .collect()
 }
@@ -111,6 +112,7 @@ fn new_messages_line_skips_my_own_posts() {
     );
     let options = ItemOptions {
         last_viewed_at: Some(NOON + MINUTE),
+        ..ItemOptions::default()
     };
     assert_eq!(
         describe(&store.timeline_items(&"c".into(), &options)),
@@ -196,6 +198,52 @@ fn holes_break_groups_and_restart_dates() {
     store.add_posts(&"c".into(), &older, PageRequest::AroundUnread);
     assert_eq!(
         describe(&store.timeline_items(&"c".into(), &ItemOptions::default())),
-        ["date 2026-01-10", "old", "hole", "date 2026-01-10", "new"]
+        ["date 2026-01-10", "old", "hole 0", "date 2026-01-10", "new"]
+    );
+}
+
+#[test]
+fn a_span_shows_part_of_the_timeline_and_the_line_stays_put() {
+    const DAY: i64 = 24 * 60 * MINUTE;
+    let store = store_with(
+        vec![
+            post("a", "bob", NOON),
+            post("b", "bob", NOON + DAY),
+            post("c", "bob", NOON + DAY + 10 * MINUTE),
+        ],
+        Some("UTC"),
+    );
+    let channel: ChannelId = "c".into();
+    let key = |id: &str| store.timelines[&channel].key_of(&id.into()).unwrap();
+    assert_eq!(
+        store.new_messages_post(&channel, NOON + MINUTE),
+        Some("b".into())
+    );
+    let from = |id: &str| ItemOptions {
+        last_viewed_at: Some(NOON + MINUTE),
+        span: Span {
+            from: Some(key(id)),
+            to: None,
+        },
+    };
+    assert_eq!(
+        describe(&store.timeline_items(&channel, &from("b"))),
+        ["date 2026-01-11", "new", "b", "c"]
+    );
+    // The line's post is above the span: no line at its first post.
+    assert_eq!(
+        describe(&store.timeline_items(&channel, &from("c"))),
+        ["date 2026-01-11", "c"]
+    );
+    let to_a = ItemOptions {
+        span: Span {
+            from: None,
+            to: Some(key("a")),
+        },
+        ..ItemOptions::default()
+    };
+    assert_eq!(
+        describe(&store.timeline_items(&channel, &to_a)),
+        ["date 2026-01-10", "a"]
     );
 }

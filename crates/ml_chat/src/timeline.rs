@@ -10,7 +10,7 @@ use std::sync::Arc;
 use chrono::{Datelike as _, NaiveDate, Timelike as _};
 use mm_model::{ChannelId, Post, PostId, TeamId, User, UserId};
 use mm_render::{ChannelInfo, Context, Lookup, UserInfo};
-use mm_store::{ItemOptions, Store, TimelineItem, Zone};
+use mm_store::{ItemOptions, Key, Span, Store, Timeline, TimelineItem, Zone};
 use mm_sync::ImageKey;
 
 /// One row of the timeline, oldest first.
@@ -292,7 +292,23 @@ pub fn replies_label(count: usize) -> String {
 
 /// The rows of a channel, oldest first. `last_viewed_at` places the "New messages" line.
 pub fn rows(store: &Store, channel: &ChannelId, last_viewed_at: Option<i64>) -> Vec<Row> {
-    let items = store.timeline_items(channel, &ItemOptions { last_viewed_at });
+    rows_in(store, channel, last_viewed_at, &Span::all())
+}
+
+/// The rows of a part of a channel (see [`bottom_span`]), oldest first.
+pub fn rows_in(
+    store: &Store,
+    channel: &ChannelId,
+    last_viewed_at: Option<i64>,
+    span: &Span,
+) -> Vec<Row> {
+    let items = store.timeline_items(
+        channel,
+        &ItemOptions {
+            last_viewed_at,
+            span: span.clone(),
+        },
+    );
     let Some(timeline) = store.timelines.get(channel) else {
         return Vec::new();
     };
@@ -302,8 +318,9 @@ pub fn rows(store: &Store, channel: &ChannelId, last_viewed_at: Option<i64>) -> 
         .map(|me| me.username.as_str())
         .unwrap_or_default();
     let mut rows: Vec<Row> = Vec::with_capacity(items.len() + 1);
-    let reaches_start =
-        timeline.is_known_empty() || timeline.ranges().first().is_some_and(|range| range.start);
+    let reaches_start = span.from.is_none()
+        && (timeline.is_known_empty()
+            || timeline.ranges().first().is_some_and(|range| range.start));
     if reaches_start {
         rows.push(Row::Start);
     }
@@ -331,30 +348,146 @@ pub fn rows(store: &Store, channel: &ChannelId, last_viewed_at: Option<i64>) -> 
                 create_at: posts[0].create_at,
                 text: activity_markdown(&posts, my_username),
             },
-            TimelineItem::Hole => Row::Hole(HoleKind::Gap),
+            TimelineItem::Hole(index) => Row::Hole(hole_kind(
+                index,
+                timeline.hole_count(),
+                timeline.has_recent(),
+            )),
         });
     }
-    // Which holes can be loaded on demand.
-    let holes: Vec<usize> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, row)| matches!(row, Row::Hole(_)))
-        .map(|(index, _)| index)
-        .collect();
-    if timeline.has_recent() {
-        if let Some(&last) = holes.last() {
-            rows[last] = Row::Hole(HoleKind::Older);
-        }
-    } else if let Some(&last) = holes.last() {
-        rows[last] = Row::Hole(HoleKind::Newer);
-        if let Some(&before) = holes.iter().rev().nth(1) {
-            // Opened at the first unread post: the stretch's older side loads too.
-            if holes.len() == 2 {
-                rows[before] = Row::Hole(HoleKind::Older);
-            }
-        }
-    }
     rows
+}
+
+/// Which holes can be loaded on demand, by their place among all `count` holes (oldest
+/// first): with the newest posts loaded, the newest hole loads older posts; otherwise the
+/// newest hole loads newer ones, and with one stretch opened at the first unread post, the
+/// hole above it older ones.
+fn hole_kind(index: usize, count: usize, has_recent: bool) -> HoleKind {
+    let newest = index + 1 == count;
+    match (has_recent, newest) {
+        (true, true) => HoleKind::Older,
+        (false, true) => HoleKind::Newer,
+        (false, false) if count == 2 => HoleKind::Older,
+        _ => HoleKind::Gap,
+    }
+}
+
+/// Posts a chat's rows are built for when it opens or jumps; a long chat keeps only part of
+/// its history in rows (MatterLite.md §10.4), so a refresh costs the same in every chat.
+pub const WINDOW_POSTS: usize = 300;
+
+/// The span of the newest `posts` posts, from the first post of that day (or the oldest).
+/// Spans start and end at day boundaries, so their rows (dates, headers, combined activity)
+/// are those of the whole timeline.
+pub fn bottom_span(store: &Store, channel: &ChannelId, posts: usize) -> Span {
+    let Some(timeline) = store.timelines.get(channel) else {
+        return Span::all();
+    };
+    let zone = Clock::of(store).zone;
+    Span {
+        from: timeline
+            .newest()
+            .and_then(|newest| back(timeline, zone, newest, posts.saturating_sub(1))),
+        to: None,
+    }
+}
+
+/// About `posts` posts around `key`, half on each side.
+pub fn span_around(store: &Store, channel: &ChannelId, key: &Key, posts: usize) -> Span {
+    let Some(timeline) = store.timelines.get(channel) else {
+        return Span::all();
+    };
+    let zone = Clock::of(store).zone;
+    Span {
+        from: back(timeline, zone, key, posts / 2),
+        to: forward(timeline, zone, key, posts / 2),
+    }
+}
+
+/// `span` with `posts` more older posts (`up`) or newer ones.
+pub fn extended(store: &Store, channel: &ChannelId, span: &Span, up: bool, posts: usize) -> Span {
+    let Some(timeline) = store.timelines.get(channel) else {
+        return Span::all();
+    };
+    let zone = Clock::of(store).zone;
+    let mut span = span.clone();
+    if up {
+        span.from = span
+            .from
+            .and_then(|from| back(timeline, zone, &from, posts));
+    } else {
+        span.to = span.to.and_then(|to| forward(timeline, zone, &to, posts));
+    }
+    span
+}
+
+/// `span` cut down to `keep` posts above `first` and below `last` (the visible posts).
+pub fn trimmed(
+    store: &Store,
+    channel: &ChannelId,
+    span: &Span,
+    first: &Key,
+    last: &Key,
+    keep: usize,
+) -> Span {
+    let Some(timeline) = store.timelines.get(channel) else {
+        return span.clone();
+    };
+    let zone = Clock::of(store).zone;
+    let from = match (&span.from, back(timeline, zone, first, keep)) {
+        (Some(from), Some(cut)) => Some(from.clone().max(cut)),
+        (None, cut) => cut,
+        (from, None) => from.clone(),
+    };
+    let to = match (&span.to, forward(timeline, zone, last, keep)) {
+        (Some(to), Some(cut)) => Some(to.clone().min(cut)),
+        (None, cut) => cut,
+        (to, None) => to.clone(),
+    };
+    Span { from, to }
+}
+
+/// The first post of the day `n` posts older than `key`; `None` when that reaches the oldest
+/// loaded post.
+fn back(timeline: &Timeline, zone: Zone, key: &Key, n: usize) -> Option<Key> {
+    let mut at = key.clone();
+    let mut walked = 0;
+    for older in timeline.keys_before(key).take(n) {
+        at = older.clone();
+        walked += 1;
+    }
+    if walked < n {
+        return None;
+    }
+    let day = zone.date(at.0);
+    for older in timeline.keys_before(&at.clone()) {
+        if zone.date(older.0) != day {
+            return Some(at);
+        }
+        at = older.clone();
+    }
+    None
+}
+
+/// The last post of the day `n` posts newer than `key`; `None` when that reaches the newest.
+fn forward(timeline: &Timeline, zone: Zone, key: &Key, n: usize) -> Option<Key> {
+    let mut at = key.clone();
+    let mut walked = 0;
+    for newer in timeline.keys_after(key).take(n) {
+        at = newer.clone();
+        walked += 1;
+    }
+    if walked < n {
+        return None;
+    }
+    let day = zone.date(at.0);
+    for newer in timeline.keys_after(&at.clone()) {
+        if zone.date(newer.0) != day {
+            return Some(at);
+        }
+        at = newer.clone();
+    }
+    None
 }
 
 #[derive(Debug)]
@@ -613,6 +746,8 @@ pub fn date_label(date: NaiveDate, today: NaiveDate) -> String {
 /// (`getMentionKeysForPost`), whether channel-wide mentions notify me, custom URL schemes.
 #[derive(Debug, Default)]
 pub struct ChatLookup {
+    /// The team whose channels `~name` links resolve in.
+    team: Option<TeamId>,
     users: HashMap<String, UserInfo>,
     channels: HashMap<String, ChannelInfo>,
     emoji: HashSet<String>,
@@ -627,6 +762,7 @@ impl ChatLookup {
     pub fn new(store: &Store, channel: &ChannelId, team: Option<&TeamId>) -> Self {
         let format = store.name_format();
         let mut lookup = Self {
+            team: team.cloned(),
             users: store
                 .users
                 .values()
@@ -673,14 +809,7 @@ impl ChatLookup {
                         .filter(|key| !key.is_empty()),
                 );
             }
-            let channel_wide = props.get("channel").map(String::as_str) != Some("false");
-            let ignored = store
-                .channel_members
-                .get(channel)
-                .and_then(|member| member.notify_props.get("ignore_channel_mentions"))
-                .map(String::as_str)
-                == Some("on");
-            lookup.channel_mentions_notify = channel_wide && !ignored;
+            lookup.channel_mentions_notify = channel_mentions_notify(store, me, channel);
         }
         if let Some(schemes) = store.config.get("CustomUrlSchemes") {
             lookup.custom_url_schemes = schemes
@@ -690,6 +819,43 @@ impl ChatLookup {
                 .collect();
         }
         lookup
+    }
+
+    /// Whether the user's entry is as the store has it now (a user that changed only in ways
+    /// rendering doesn't see leaves the lookup as it is). My own changes always count: they
+    /// may be my mention keys.
+    pub fn knows_user(&self, store: &Store, id: &UserId) -> bool {
+        if *id == store.me {
+            return false;
+        }
+        let Some(user) = store.users.get(id) else {
+            return true;
+        };
+        self.users.get(&user.username).is_some_and(|info| {
+            info.id == *id && info.display_name == store.name_format().display(user)
+        })
+    }
+
+    /// Whether my membership of the chat's channel renders as it did (it changes with every
+    /// post read there; only ignoring channel mentions shows).
+    pub fn knows_member(&self, store: &Store, channel: &ChannelId) -> bool {
+        store.users.get(&store.me).is_none_or(|me| {
+            self.channel_mentions_notify == channel_mentions_notify(store, me, channel)
+        })
+    }
+
+    /// Whether the channel's entry is as the store has it now (or the channel is of another
+    /// team, so not in the lookup): a channel's counters change with every post in it.
+    pub fn knows_channel(&self, store: &Store, id: &ChannelId) -> bool {
+        let Some(channel) = store.channels.get(id) else {
+            return true;
+        };
+        if self.team.as_ref() != Some(&channel.team_id) {
+            return true;
+        }
+        self.channels
+            .get(&channel.name)
+            .is_some_and(|info| info.id == *id && info.display_name == channel.display_name)
     }
 
     pub fn context(&self) -> Context<'_> {
@@ -704,6 +870,19 @@ impl ChatLookup {
     pub fn channel_id(&self, name: &str) -> Option<&ChannelId> {
         self.channels.get(name).map(|channel| &channel.id)
     }
+}
+
+/// Whether @channel, @all and @here mention me in `channel`: on in my notify props and not
+/// ignored for the channel.
+fn channel_mentions_notify(store: &Store, me: &User, channel: &ChannelId) -> bool {
+    let channel_wide = me.notify_props.get("channel").map(String::as_str) != Some("false");
+    let ignored = store
+        .channel_members
+        .get(channel)
+        .and_then(|member| member.notify_props.get("ignore_channel_mentions"))
+        .map(String::as_str)
+        == Some("on");
+    channel_wide && !ignored
 }
 
 impl Lookup for ChatLookup {

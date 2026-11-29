@@ -59,6 +59,9 @@ struct Inner {
     /// Where the last layout put the visible rows: (index, top).
     placed: Vec<(usize, f32)>,
     viewport_height: f32,
+    /// The rows are part of a longer chat that goes on below them: their end isn't the
+    /// bottom, so the list doesn't stick to it or say it is there.
+    more_below: bool,
     reported: Option<Viewport>,
     viewport_tx: async_channel::Sender<Viewport>,
 }
@@ -79,6 +82,7 @@ impl TimelineState {
             scrolled: 0.,
             placed: Vec::new(),
             viewport_height: 0.,
+            more_below: false,
             reported: None,
             viewport_tx,
         })));
@@ -120,6 +124,19 @@ impl TimelineState {
         }
         inner.rows = rows;
         inner.placed.clear();
+    }
+
+    /// Whether the chat goes on below the rows (a part of a long chat is shown).
+    pub fn set_more_below(&self, more_below: bool) {
+        self.0.borrow_mut().more_below = more_below;
+    }
+
+    /// The row the scroll position is kept by (`None`: the bottom).
+    pub fn anchor_key(&self) -> Option<RowKey> {
+        match &self.0.borrow().anchor {
+            Anchor::Row { key, .. } => Some(key.clone()),
+            Anchor::Bottom => None,
+        }
     }
 
     /// Forgets the measured heights (theme, font or zoom changed).
@@ -354,6 +371,8 @@ impl Element for TimelineList {
                 y -= measure(index, &mut inner);
                 placed.insert(0, (index, y));
             }
+        }
+        if at_bottom && !inner.more_below {
             inner.anchor = Anchor::Bottom;
         } else if let Some(&(index, top)) = placed
             .iter()
@@ -391,7 +410,7 @@ impl Element for TimelineList {
             first: placed.first().map_or(0, |(index, _)| *index),
             last: placed.last().map_or(0, |(index, _)| *index),
             rows: count,
-            at_bottom,
+            at_bottom: at_bottom && !inner.more_below,
         };
         inner.placed = placed;
         if inner.reported != Some(viewport) {

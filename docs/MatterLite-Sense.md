@@ -411,8 +411,17 @@ at the segment's first message with the permalink flash.
 - The timeline reports its visible rows' first and last post ids; MapWrap maps them to ranks
   with the chat's `PostId → rank` index (a `HashMap`, 24.5k entries for the long chat).
 - The scroll position of the timeline is an anchor, not a pixel offset (`timeline_list.rs`),
-  so "scroll to rank r" means "show post at rank r" for posts outside the loaded range, and a
-  pixel scroll within it.
+  so "scroll to rank r" means "show post at rank r" for posts outside the timeline's window,
+  and a pixel scroll within it. The window is the part of a long chat the timeline has rows
+  for (MatterLite.md §10.4): a jump to a cached post outside it moves the window there
+  (`ChannelView::show_post`, about a millisecond), and only a post that isn't cached is loaded
+  with `Command::LoadAround`. Dragging the viewport band jumps on every step, so it relies on
+  that cost staying small.
+- Whole-chat models (`MapModel`, the Outline rows, the Calendar's `CalendarModel`, the
+  `PostId → rank` index) are built off the UI thread from a snapshot; the UI thread builds
+  only the window's rows. Sense's own changes (`SenseUpdated`, topic focus, dimming) refresh
+  the open chat only for its channel, and dimming applies when painting, not in the rows'
+  content versions, so a focus change doesn't measure rows again.
 - Mouse state handles (lanes, arrows, gaps) are created once with the view (AGENTS.md).
 
 ---
@@ -708,6 +717,9 @@ messages or 50 new segments (topics). The Ward tree is O(n²) in segments: milli
   and improves when the embedding pass finishes.
 - Results go to the UI as `Event::SenseUpdated { channel }`; the chat's `MapModel`, Outline
   rows and divider set are rebuilt from a snapshot (`Arc<ChatSense>`), never on the UI thread.
+- A job copies what it reads out of the store (the chat's `Arc<Post>`s and timeline keys) and
+  releases the store's read lock before it computes, so new posts aren't held up by an
+  analysis.
 
 ### 11.4 Stable identities
 

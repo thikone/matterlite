@@ -33,7 +33,7 @@ pub use sidebar::{
     DEFAULT_DM_GM_LIMIT, Sidebar, SidebarCategoryView, SidebarChannel, compare_names,
 };
 pub use store::{PageRequest, PendingPost, Store, ThreadCounts};
-pub use timeline::{Key, Page, Range, Timeline};
+pub use timeline::{Entry, Key, Page, Range, Span, Timeline};
 pub use unread::{
     ChannelUnread, JOIN_LEAVE_POST_TYPES, TeamUnread, counts_as_message,
     is_notification_suppressed, is_own_message, is_urgent,

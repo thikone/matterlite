@@ -109,6 +109,7 @@ fn assert_same_view(expected: &Store, actual: &Store) {
     }
     let options = ItemOptions {
         last_viewed_at: Some(1),
+        ..ItemOptions::default()
     };
     for (id, timeline) in &expected.timelines {
         assert_eq!(

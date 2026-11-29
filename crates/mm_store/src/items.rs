@@ -9,9 +9,10 @@ use std::sync::Arc;
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
 use chrono_tz::Tz;
-use mm_model::{ChannelId, Post, User};
+use mm_model::{ChannelId, Post, PostId, User};
 
 use crate::store::Store;
+use crate::timeline::{Entry, Span};
 use crate::unread::{JOIN_LEAVE_POST_TYPES, is_notification_suppressed};
 
 /// Consecutive posts by one user within this window share a header (`POST_COLLAPSE_TIMEOUT`).
@@ -44,8 +45,9 @@ pub enum TimelineItem {
     },
     /// Consecutive join/leave/add/remove messages as one item ("A, B and 3 others joined").
     UserActivity(Vec<Arc<Post>>),
-    /// Missing history between loaded ranges, or older history not loaded yet.
-    Hole,
+    /// Missing history between loaded ranges, or older history not loaded yet; its index among
+    /// the timeline's holes, oldest first ([`crate::Timeline::hole_count`]).
+    Hole(usize),
 }
 
 #[derive(Clone, Debug, Default)]
@@ -53,6 +55,35 @@ pub struct ItemOptions {
     /// The member's `last_viewed_at` captured when the channel was opened (not the updated
     /// one, or the line would vanish at once). `None` shows no line.
     pub last_viewed_at: Option<i64>,
+    /// The part of the timeline wanted (all of it by default). The "New messages" line stays
+    /// where it is in the whole timeline: in the span only if its post is.
+    pub span: Span,
+}
+
+/// What decides whether a post shows in a timeline.
+struct Shown {
+    join_leave: bool,
+    my_username: String,
+}
+
+impl Shown {
+    fn of(store: &Store) -> Self {
+        Self {
+            join_leave: store.show_join_leave(),
+            my_username: store
+                .users
+                .get(&store.me)
+                .map(|me| me.username.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    fn shows(&self, post: &Post) -> bool {
+        post.post_type != "system_ephemeral_add_to_channel"
+            && (self.join_leave
+                || !JOIN_LEAVE_POST_TYPES.contains(&post.post_type.as_str())
+                || is_about(post, &self.my_username))
+    }
 }
 
 impl Store {
@@ -65,32 +96,27 @@ impl Store {
             .users
             .get(&self.me)
             .map_or(Zone::Local, |me| Zone::of(me));
-        let show_join_leave = self.show_join_leave();
-        let my_username = self
-            .users
-            .get(&self.me)
-            .map(|me| me.username.clone())
-            .unwrap_or_default();
+        let shown = Shown::of(self);
+        let new_messages = options
+            .last_viewed_at
+            .and_then(|last_viewed_at| self.new_messages_post(channel, last_viewed_at));
 
         let mut out: Vec<TimelineItem> = Vec::new();
         let mut last_date: Option<NaiveDate> = None;
-        let mut new_messages_added = false;
         // Oldest first, as the webapp builds it.
-        for entry in timeline.items().into_iter().rev() {
-            let Some(post) = entry.and_then(|id| self.posts.get(id)) else {
-                if entry.is_none() {
-                    out.push(TimelineItem::Hole);
+        for entry in timeline.entries(&options.span) {
+            let post = match entry {
+                Entry::Hole(index) => {
+                    out.push(TimelineItem::Hole(index));
                     last_date = None;
+                    continue;
                 }
-                continue;
+                Entry::Post(id) => match self.posts.get(id) {
+                    Some(post) => post,
+                    None => continue,
+                },
             };
-            if post.post_type == "system_ephemeral_add_to_channel" {
-                continue;
-            }
-            if !show_join_leave
-                && JOIN_LEAVE_POST_TYPES.contains(&post.post_type.as_str())
-                && !is_about(post, &my_username)
-            {
+            if !shown.shows(post) {
                 continue;
             }
             let date = zone.date(post.create_at);
@@ -98,15 +124,10 @@ impl Store {
                 out.push(TimelineItem::Date(date));
                 last_date = Some(date);
             }
-            if let Some(last_viewed_at) = options.last_viewed_at
-                && last_viewed_at > 0
-                && !new_messages_added
-                && post.create_at > last_viewed_at
-                && (post.user_id != self.me || from_webhook(post))
-                && !is_notification_suppressed(post)
+            if new_messages.as_ref() == Some(&post.id)
+                && let Some(last_viewed_at) = options.last_viewed_at
             {
                 out.push(TimelineItem::NewMessages { last_viewed_at });
-                new_messages_added = true;
             }
 
             if USER_ACTIVITY_POST_TYPES.contains(&post.post_type.as_str()) {
@@ -130,6 +151,33 @@ impl Store {
         }
         out.reverse();
         out
+    }
+
+    /// The post the "New messages" line goes above: the first shown post after
+    /// `last_viewed_at` that isn't mine (a webhook's counts) or a suppressed notification.
+    pub fn new_messages_post(&self, channel: &ChannelId, last_viewed_at: i64) -> Option<PostId> {
+        if last_viewed_at <= 0 {
+            return None;
+        }
+        let timeline = self.timelines.get(channel)?;
+        let shown = Shown::of(self);
+        let after = Span {
+            from: Some((last_viewed_at + 1, PostId::default())),
+            to: None,
+        };
+        timeline
+            .entries(&after)
+            .filter_map(|entry| match entry {
+                Entry::Post(id) => self.posts.get(id),
+                Entry::Hole(_) => None,
+            })
+            .find(|post| {
+                shown.shows(post)
+                    && post.create_at > last_viewed_at
+                    && (post.user_id != self.me || from_webhook(post))
+                    && !is_notification_suppressed(post)
+            })
+            .map(|post| post.id.clone())
     }
 
     /// `advanced_settings/join_leave`, default from the server's

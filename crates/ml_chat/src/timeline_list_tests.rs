@@ -159,6 +159,37 @@ fn a_page_loaded_at_the_top_goes_above_the_screen() {
 }
 
 #[test]
+fn the_end_of_a_part_of_a_chat_is_not_the_bottom() {
+    App::test((), |mut app| async move {
+        let app = &mut app;
+        let (state, _viewports) = TimelineState::new();
+        state.set_rows(keys(100..120));
+        state.set_more_below(true);
+        let (window_id, _view) = app.add_window(WindowStyle::NotStealFocus, {
+            let state = state.clone();
+            move |_| ListView { state }
+        });
+        // Its last row is in view, but more of the chat comes below it.
+        let viewport = layout(app, window_id, &state);
+        assert_eq!((viewport.first, viewport.last), (14, 19));
+        assert!(!viewport.at_bottom);
+        assert_eq!(state.anchor_key(), Some(key(114)));
+
+        // Newer rows added below go below: the rows on screen keep their place.
+        state.set_rows(keys(100..140));
+        let viewport = layout(app, window_id, &state);
+        assert_eq!((viewport.first, viewport.last), (14, 19));
+
+        // The part reaches the bottom again: the list sticks to it.
+        state.set_more_below(false);
+        state.scroll_to_bottom();
+        let viewport = layout(app, window_id, &state);
+        assert!(viewport.at_bottom);
+        assert_eq!(viewport.last, 39);
+    });
+}
+
+#[test]
 fn clamps_at_both_ends() {
     App::test((), |mut app| async move {
         let app = &mut app;
