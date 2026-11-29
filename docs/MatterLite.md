@@ -388,6 +388,8 @@ matterlite/
     mm_render/               comrak → MessageDoc (styled spans/blocks) incl. mentions, ~channels,
                              emoji, hashtags, code (syntax_tree), system messages
     mm_emoji/                emoji-datasource index + embedded PNG set (rust-embed)
+    mm_sense/                topic segments, topics, titles and corrections of a chat
+                             (MatterLite-Sense.md; M5 progress in M5.md)
     ml_extract/              attachment text extraction (text/PDF/Office/ODF/sheets/archives/
                              ipynb) with limits, timeouts and panic isolation (§8.6)
     ml_themes/               Warp themes (extracted from app/src/themes) + Mattermost themes,
@@ -417,7 +419,7 @@ matterlite/
   .github/workflows/         build-portable.yml (Linux + macOS), presubmit
 ```
 
-`mm_model`, `mm_api`, `mm_ws`, `mm_store`, `mm_sync`, `mm_render` have **no WarpUI
+`mm_model`, `mm_api`, `mm_ws`, `mm_store`, `mm_sync`, `mm_render`, `mm_sense` have **no WarpUI
 dependency** — they can be unit-tested headless and reused for a TUI later.
 
 ---

@@ -20,6 +20,7 @@ members = [
   "crates/mm_emoji",
   "crates/mm_model",
   "crates/mm_render",
+  "crates/mm_sense",
   "crates/mm_store",
   "crates/mm_sync",
   "crates/mm_ws",
@@ -71,6 +72,7 @@ mm_cache = { path = "crates/mm_cache" }
 mm_emoji = { path = "crates/mm_emoji" }
 mm_model = { path = "crates/mm_model" }
 mm_render = { path = "crates/mm_render" }
+mm_sense = { path = "crates/mm_sense" }
 mm_store = { path = "crates/mm_store" }
 mm_sync = { path = "crates/mm_sync" }
 mm_ws = { path = "crates/mm_ws" }

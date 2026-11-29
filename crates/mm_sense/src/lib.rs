@@ -1,0 +1,25 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! Sense: topic segments, topics and titles of a chat (MatterLite-Sense.md).
+//!
+//! A port of the Python prototype in `sense/`, stage by stage: message text and terms
+//! ([`text`]), message vectors ([`vectors`]), segmentation ([`segment`]), the user's
+//! corrections ([`corrections`]), topics and episodes ([`topics`]), titles
+//! ([`keyphrases`]), and the whole run for one chat ([`chat`]). Headless: no UI, no I/O.
+
+pub mod chat;
+pub mod corrections;
+pub mod keyphrases;
+pub mod message;
+pub mod metrics;
+pub mod segment;
+pub mod text;
+pub mod topics;
+pub mod vectors;
+
+pub use chat::{ChatSense, Level, Segment, TitleSource, Topic, analyse, analyse_words};
+pub use corrections::{Corrections, LabelChoice};
+pub use message::Message;
+pub use segment::Params;
+pub use topics::{Episode, Span};
+pub use vectors::Rows;

@@ -1,0 +1,61 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use super::*;
+
+fn messages(n: usize) -> Vec<Message> {
+    (0..n)
+        .map(|i| Message {
+            id: format!("p{i}").into(),
+            at: i as i64 * 1000,
+            user: "Ann".into(),
+            text: "text".into(),
+            root: None,
+        })
+        .collect()
+}
+
+fn starts(b: &[bool]) -> Vec<usize> {
+    (0..b.len()).filter(|&i| b[i]).collect()
+}
+
+#[test]
+fn a_start_drops_automatic_boundaries_next_to_it_and_a_join_wins() {
+    let mut msgs = messages(20);
+    msgs[15].root = Some("p14".into());
+    let mut bounds = vec![false; 20];
+    for i in [0, 6, 10, 14] {
+        bounds[i] = true;
+    }
+    let corrections = Corrections {
+        starts: ["p8".into(), "p15".into()].into(),
+        joins: ["p14".into(), "p0".into()].into(),
+        ..Corrections::default()
+    };
+    let (b, pinned) = apply_boundaries(&bounds, &msgs, &corrections, 4);
+    // 6 and 10 are within 4 of the start at 8; 15 is a reply; 14 is joined; 0 stays.
+    assert_eq!(starts(&b), [0, 8]);
+    assert_eq!(starts(&pinned), [8]);
+}
+
+#[test]
+fn labels_and_titles_follow_their_post() {
+    let msgs = messages(10);
+    let corrections = Corrections {
+        labels: [(
+            "p7".into(),
+            LabelChoice {
+                label: "Work".into(),
+                topic: None,
+            },
+        )]
+        .into(),
+        titles: [("p2".into(), "Lunch".into())].into(),
+        ..Corrections::default()
+    };
+    let labels = segment_labels(&[0, 5], &msgs, &corrections);
+    assert_eq!(labels[&1].label, "Work");
+    assert_eq!(segment_titles(&[0, 5], &msgs, &corrections)[&0], "Lunch");
+    // After a re-segmentation the title moves with its post.
+    assert_eq!(segment_titles(&[0, 1, 3], &msgs, &corrections)[&1], "Lunch");
+    assert_eq!(segment_at(&[0, 5], 4), 0);
+}

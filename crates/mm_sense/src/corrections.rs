@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The user's corrections, keyed by post id, applied after every analysis
+//! (`sense/overrides.py`; MatterLite-Sense.md §5.2).
+
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+
+use mm_model::PostId;
+
+use crate::message::Message;
+
+/// A label and optionally a specific topic inside it, set by the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LabelChoice {
+    pub label: String,
+    pub topic: Option<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Corrections {
+    /// Posts that start a segment ("Start topic here", a dragged boundary).
+    pub starts: BTreeSet<PostId>,
+    /// Posts that never start one ("Merge with previous topic").
+    pub joins: BTreeSet<PostId>,
+    /// The label (and topic) of the segment that contains the post.
+    pub labels: BTreeMap<PostId, LabelChoice>,
+    /// The title of the segment that contains the post.
+    pub titles: BTreeMap<PostId, String>,
+}
+
+impl Corrections {
+    pub fn is_empty(&self) -> bool {
+        self.starts.is_empty()
+            && self.joins.is_empty()
+            && self.labels.is_empty()
+            && self.titles.is_empty()
+    }
+}
+
+/// `bounds` with the forced starts and joins applied, and which boundaries are forced.
+/// Automatic boundaries closer than `min_gap` messages to a forced start are dropped, so a
+/// split never gets an automatic near-duplicate. Starts on replies are ignored: replies never
+/// start a segment.
+pub fn apply_boundaries(
+    bounds: &[bool],
+    messages: &[Message],
+    corrections: &Corrections,
+    min_gap: usize,
+) -> (Vec<bool>, Vec<bool>) {
+    let n = bounds.len();
+    let index = index_of(messages);
+    let mut b = bounds.to_vec();
+    let mut pinned = vec![false; n];
+    for id in &corrections.starts {
+        if let Some(&i) = index.get(id) {
+            pinned[i] = messages[i].root.is_none();
+        }
+    }
+    for i in (0..n).filter(|&i| pinned[i]) {
+        let (lo, hi) = ((i + 1).saturating_sub(min_gap).max(1), (i + min_gap).min(n));
+        b[lo..hi].iter_mut().for_each(|x| *x = false);
+    }
+    for (b, &p) in b.iter_mut().zip(&pinned) {
+        *b |= p;
+    }
+    for id in &corrections.joins {
+        if let Some(&i) = index.get(id)
+            && i > 0
+        {
+            b[i] = false;
+            pinned[i] = false;
+        }
+    }
+    if let Some(first) = b.first_mut() {
+        *first = true;
+    }
+    (b, pinned)
+}
+
+/// The segment (by index into `starts`, the first message of each) that holds message `i`.
+pub fn segment_at(starts: &[usize], i: usize) -> usize {
+    starts.partition_point(|&s| s <= i).saturating_sub(1)
+}
+
+/// The user's labels by segment.
+pub fn segment_labels<'a>(
+    starts: &[usize],
+    messages: &[Message],
+    corrections: &'a Corrections,
+) -> HashMap<usize, &'a LabelChoice> {
+    let index = index_of(messages);
+    corrections
+        .labels
+        .iter()
+        .filter_map(|(id, choice)| index.get(id).map(|&i| (segment_at(starts, i), choice)))
+        .collect()
+}
+
+/// The user's titles by segment.
+pub fn segment_titles<'a>(
+    starts: &[usize],
+    messages: &[Message],
+    corrections: &'a Corrections,
+) -> HashMap<usize, &'a str> {
+    let index = index_of(messages);
+    corrections
+        .titles
+        .iter()
+        .filter_map(|(id, title)| {
+            index
+                .get(id)
+                .map(|&i| (segment_at(starts, i), title.as_str()))
+        })
+        .collect()
+}
+
+fn index_of(messages: &[Message]) -> HashMap<&PostId, usize> {
+    messages
+        .iter()
+        .enumerate()
+        .map(|(i, m)| (&m.id, i))
+        .collect()
+}
+
+#[cfg(test)]
+#[path = "corrections_tests.rs"]
+mod tests;

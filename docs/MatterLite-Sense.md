@@ -124,6 +124,10 @@ Pk and WindowDiff: lower is better. F1: boundaries within ±2 messages.
 - ChatSense marks 40–52% of messages as topic starts and is not worth porting.
 - The no-model method is a usable fallback. The embedding model is more precise on the long
   chat.
+- The no-model numbers depend on the seed of the randomised SVD: over seeds 0–2 the long
+  chat gets Pk 0.26–0.30 and F1 0.57–0.63, the medium one Pk 0.23–0.30 and F1 0.62–0.68;
+  with an exact SVD 0.30 / 0.59 and 0.28 / 0.65. The table shows seed 0. The Rust port
+  matches the exact SVD ([`M5.md`](M5.md)).
 - A strong cloud model segments almost like the annotation; a 9B local model is worse than
   the embedding pipeline. (The medium chat was annotated by a Claude model, which may favour
   Claude's judgement.)
@@ -820,8 +824,9 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
   native to ship) or **`ort`** (ONNX Runtime bindings; faster, but a native library per
   platform, ~15–20 MB). A spike decides: tract if it runs the quantised model, matches the
   Python vectors (cosine > 0.99) and embeds the long chat in acceptable time; else `ort`.
-- `nalgebra` for QR in the randomised SVD; Ward and everything else are plain loops over
-  `Vec<f32>`.
+- No linear-algebra crate: the randomised SVD's orthonormalisation (modified Gram-Schmidt)
+  and the small eigenproblem (Jacobi) are a few dozen lines in `vectors.rs`; Ward and
+  everything else are plain loops (M5 step 1).
 - No Warp code is involved; no PROVENANCE rows. The model's licence (Apache-2.0) goes into
   the third-party notices.
 
@@ -878,12 +883,13 @@ current meaning (mark read, close the right panel).
   (start drops neighbours within 4, join, labels and titles follow their post); Ward against a brute-force
   implementation; episodes; c-TF-IDF and MMR; cluster matching keeps colours; LLM answer
   parsing (content vs `reasoning_content`, text around JSON, truncation).
-- **Parity with the prototype**: a script in `sense/` exports fixtures from a synthetic chat
-  (vectors, timestamps, word counts → expected scores, boundaries, topics) into
-  `crates/mm_sense/tests/fixtures/`; Rust must match to 1e-4. No real chat text is committed.
+- **Parity with the prototype**: `sense/fixtures.py` exports a synthetic chat (made-up
+  words, given vectors) with every stage's result into
+  `crates/mm_sense/tests/fixtures/synthetic.json`; Rust must match to 1e-4
+  (`tests/parity.rs`). No real chat text is committed.
 - **Real-data regression** (ignored by default): with `MATTERLITE_SENSE_DATA` pointing at a
-  cache and `sense/annotations/`, compute Pk, F1 and label accuracy and compare with the
-  numbers in `sense/README.md`.
+  cache, `tests/real_data.rs` computes Pk and F1 against `sense/annotations/` and compares
+  with the prototype's exact-SVD numbers (§2.1); label accuracy follows with step 7.
 - **Performance**: analysing 25k synthetic messages without embeddings < 2 s; incremental
   update per new post < 50 ms; MapWrap paint < 1 ms.
 - **Confidence**: margins for a hand-made similarity matrix (catch-all counts as low),
