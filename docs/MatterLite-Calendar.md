@@ -8,8 +8,9 @@ day shows a chat's messages and topic segments instead of photos:
   grids, **Year** and **All**. Every level scrolls continuously through the chat's history.
 - A day shows how busy it was (heat), how many messages it had, its segments in their topic
   colours, and markers for mentions, files, pinned messages and unread.
-- **Clicking a day** switches to the Outline, selects the day's first segment, shows that
-  segment's first message in the chat, and scrolls everything into view.
+- **Clicking a day** selects it and its first entry, and shows the day's first message in
+  the chat. The pane stays in the Calendar; the Outline has the same selection when the user
+  switches to it.
 - Topic focus, filters, range selection and History search all show on the calendar, so it
   answers "when did we talk about this?".
 
@@ -66,7 +67,8 @@ pane), §11 (themes); [`MatterLite-Sense.md`](MatterLite-Sense.md) §3 (concepts
 | Week level | **Week rows** with ISO week numbers, Mon–Fri wide, the weekend narrow unless it has messages | A week with an hour axis (Outlook-style time grid) |
 | Order | **The chat's order in both modes**: oldest at the top, today at the bottom, opening at the bottom | Newest first, like the M3 date groups (found less usable) |
 | Scrolling | **Continuous** at every level, as in Telegram | Paging by month or year |
-| Click | **Only days and cells with messages**: switch to the Outline, select the day's first segment and its first message in the chat, scroll both into view | Show the day in the chat only; clickable week numbers |
+| Click | **Only days and cells with messages**: select the day and its first entry, show the day's first message in the chat; the mode stays | Switch to the Outline (tried in the prototype: jumping away from the calendar felt wrong); clickable week numbers |
+| Selection and scrolling | **Shared by both modes**; a pane scrolls only when the selection came from elsewhere and is out of view, never on a click inside it | Scroll the Outline to the clicked row (not useful: it is already in view) |
 | Multi-day segments | **A bar across the days** (Week, Month) | The title repeated in every day |
 | Heat | **5 levels from the chat's own quantiles** of messages per day | One scale for all chats |
 | History search | **Local to the active chat**: 💬 messages (as now) and ◆ topics & dates toggles, both on by default; matched messages as children of their segments | Message search moved to the Search tab (it searches everything, M7) |
@@ -271,8 +273,8 @@ Week shows the icons, Month at most two (by the order above), Year a single dot.
 
 | Input | Action |
 |---|---|
-| Click an active day (or month at All) | Switch to the Outline; select the day's first entry (segment or day, §4.2), or with a filter the first entry with a filtered message; show its first message in the chat (`ChannelView::show_post`, with `Command::LoadAround` when not loaded) with the permalink flash; scroll the Outline and MapWrap to it |
-| Click a segment line or bar | The same, for that segment |
+| Click an active day (or month at All) | Select the day and its first entry (segment or day, §4.2), or with a filter the first entry with a filtered message; show the day's first (filtered) message in the chat (`ChannelView::show_post`, with `Command::LoadAround` when not loaded) with the permalink flash. The Calendar stays; MapWrap follows the chat |
+| Click a segment line or bar | Select that segment and show its first message |
 | Click an empty day, a week number, a month header | Nothing |
 | Click a gap day | Show the gap's "not loaded" row in the chat with its **Load** button (Sense §4.5) |
 | Hover a cell | Tooltip (§7.1) |
@@ -340,7 +342,7 @@ Months and episodes with matches open and show counts; the rest hide (Sense §6)
 - **MapWrap search strip**: while 💬 has matches, a **6 px lane at MapWrap's right edge** shows
   one tick per matching message (accent colour, at least 2 px, at the message's height on the
   map's Y axis). A click jumps to the nearest match within 12 px, else the nearest one, and
-  selects it in the Outline; hovering shows its excerpt. The strip replaces Sense §4.1's
+  selects it (in the Outline or the Calendar, whichever is shown); hovering shows its excerpt. The strip replaces Sense §4.1's
   "while a History query is active, its matches" ticks; the new-messages line and mentions
   stay as marks across the lanes.
 
@@ -438,7 +440,7 @@ Key bindings (keymap actions, rebindable), while the Calendar has focus unless n
 | `Ctrl/Cmd+Wheel`, `Ctrl/Cmd+=` / `Ctrl/Cmd+-` | Zoom in / out |
 | `Ctrl/Cmd+0` | Week level |
 | Arrows, `PageUp` / `PageDown`, `Home` | Move the selected day (§8.2) |
-| `Enter` | Open the selected day in the Outline |
+| `Enter` | Open the selected day: its first message in the chat |
 | `Alt+PageUp` / `Alt+PageDown` | Previous / next focused or matching day (Sense's binding) |
 | `Ctrl/Cmd+Shift+G` (History pane and chat) | Go to date… |
 | `Esc` | Clear the range |
@@ -472,7 +474,7 @@ The calendar's look and feel is settled in a Python prototype first, as Sense wa
   the messages in the middle, MapWrap on the right.
   - **Full fidelity**: the Calendar: the four levels, Ctrl+Wheel and keyboard zoom with the
     anchor, continuous scrolling, cells, heat, markers, multi-day bars, the weekend rule,
-    gap days, click → Outline and chat, keyboard, range selection, filters, focus, match
+    gap days, click → selection and chat, keyboard, range selection, filters, focus, match
     badges and dimming, date queries.
   - **Simplified**: the Outline (months → entries, matching messages as children), the
     message list and MapWrap (lanes, band, search strip) reuse `sense/navigator.py`'s
@@ -511,7 +513,7 @@ After Sense step 5 (the Outline, which also brings the day entries and the searc
 2. **Model**: `CalendarModel`, date maths, heat, filters, gaps, live updates.
 3. **View**: the four levels, zoom with the anchor, continuous scrolling and virtualisation,
    cells, bars, tooltips, the `calendar_heat` colours.
-4. **Interaction**: click → Outline and chat, keyboard, Go to date…, range selection
+4. **Interaction**: click → selection and chat, keyboard, Go to date…, range selection
    (Outline and search), filters, topic focus, persistence per tab.
 5. **Search**: the ◆ topics & dates toggle and date queries, match badges and dimming,
    the MapWrap search strip.
@@ -552,8 +554,9 @@ most of them.
 Decided with the user: History modes Outline and Calendar ("By date" goes), both in the
 chat's order (oldest at the top, today at the bottom), a day as the
 segment until segments exist, Sense segments as the groups (after Sense), week rows with
-week numbers, Ctrl+Wheel zoom, clicks only on active days switching to the Outline with the
-first segment and message selected, multi-day bars, heat per chat, filters, range selection
+week numbers, Ctrl+Wheel zoom, clicks only on active days selecting the day's first entry and
+showing its first message while the Calendar stays, one selection shared by both modes with no
+scrolling of the pane that was clicked, multi-day bars, heat per chat, filters, range selection
 for the Outline and search, gap days, user timezone and Monday weeks, keyboard, live updates,
 no all-chats calendar and no deleting in M5; History search local to the chat with 💬
 messages and ◆ topics & dates toggles (both on), matched messages as children of segments,

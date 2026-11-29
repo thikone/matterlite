@@ -1235,8 +1235,8 @@ messages toggle works as below, with matching messages shown under their segment
 - **Modes** (from M5): **◆ outline** / **▦ calendar** in the toggle bar, in place of the date
   groups. The Outline lists month → episode → topic segments, with a topic focus and
   previous/next ([`MatterLite-Sense.md`](MatterLite-Sense.md) §6). The Calendar zooms with
-  Ctrl+Wheel through week rows, months, years and all years; a click on a day selects its
-  first segment in the Outline and its first message in the chat
+  Ctrl+Wheel through week rows, months, years and all years; a click on a day selects it and
+  its first segment and shows its first message in the chat, without leaving the Calendar
   ([`MatterLite-Calendar.md`](MatterLite-Calendar.md)).
 
 ### 10.9 Files explorer pane

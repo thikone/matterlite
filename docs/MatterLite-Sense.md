@@ -332,7 +332,7 @@ It must do everything a scrollbar does, plus navigate by topic:
 | Wheel over MapWrap | Scrolls the map; the timeline stays (§4.2) |
 | Hover a segment | Tooltip: segment title, topic · label (or broad topic), low / medium / high confidence or "set by you", date, message count, ✎ when corrected |
 | Hover a gap | Tooltip: "Messages not loaded", the span ("older history, the chat started Feb 2022", "Mar 2024 – Jun 2024", "newer than Nov 2026"), "click: load them from the server" |
-| Click the search strip | Jump to the nearest match within 12 px, else the nearest one, and select it in the Outline (MatterLite-Calendar.md §9.2) |
+| Click the search strip | Jump to the nearest match within 12 px, else the nearest one, and select it in the History pane (MatterLite-Calendar.md §9.2) |
 | Right-click a segment | Menu: Focus this topic, Focus this label/broad topic, Open in History |
 
 A jump goes through the chat view's existing path for showing a post
