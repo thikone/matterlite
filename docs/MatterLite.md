@@ -1166,9 +1166,10 @@ This section describes the pane as built in M3 and M4. **From M5** the date grou
 to two modes, **◆ Outline** (months → episodes → topic segments,
 [`MatterLite-Sense.md`](MatterLite-Sense.md) §6) and **▦ Calendar** (week, month, year and
 all-years views, [`MatterLite-Calendar.md`](MatterLite-Calendar.md)). A chat without segments
-has one entry per day in both. Search stays local to the chat: the 💬 messages toggle works as
-below, with matching messages shown under their segments, and a new ◆ topics & dates toggle
-matches segment titles, topic names and typed dates.
+has one entry per day in both. Both run in the chat's order, oldest at the top and today at
+the bottom, instead of the date groups' newest first. Search stays local to the chat: the 💬
+messages toggle works as below, with matching messages shown under their segments, and a new
+◆ topics & dates toggle matches segment titles, topic names and typed dates.
 
 ```
 ┌ HISTORY · #dev ─────────────────────────────┐

@@ -478,19 +478,22 @@ chat has no segments (not analysed yet, Sense off, chat excluded), **each day is
 │ [🔍 search messages…        ] (x) | .* Aa       │
 │ 💬 ◆ 📎 | ⏚ filter chat | ◆ outline ▦ calendar  │
 │ Focus: [all topics ▾]   ◀ prev  next ▶   12 seg │
+│ …                                               │
+│ ▸ October 2026 (41)                             │
 │ ▾ November 2026                                 │
 │   24 10:02 ● Build failure on CI ✎              │
 │   24 14:30 ● Bikes                              │
 │              Weekend ride                       │
 │              Chain wear                         │
 │   25 09:15 ● Release plan                       │
-│ ▸ October 2026 (41)                             │
-│ …                                               │
 │ Sense: embedding model · 1,083 segments · ✓     │
 └─────────────────────────────────────────────────┘
 ```
 
-- **Rows**: episodes grouped by month, newest month first, like the date groups. A
+- **Order**: the chat's order, oldest at the top and today at the bottom, as in the
+  `sense` prototype's outline and in the Calendar. The pane opens scrolled to the bottom.
+  The M3 date groups list newest first, which proved less usable.
+- **Rows**: episodes grouped by month. A
   one-segment episode shows the segment's title; a longer one shows its topic name with the
   segment titles below. The dot has the lane colour; ✎ marks corrected segments.
 - **Current**: the row containing the timeline's top visible message is highlighted and kept

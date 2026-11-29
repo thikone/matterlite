@@ -64,6 +64,7 @@ pane), §11 (themes); [`MatterLite-Sense.md`](MatterLite-Sense.md) §3 (concepts
 | Groups of messages | **Sense segments** (implemented after them) | Bursts split at pauses; threads |
 | Zoom | **Ctrl+Wheel** and Ctrl+= / Ctrl+-: Week rows → Month → Year → All; the date under the pointer stays in place | Pinch only; a level dropdown |
 | Week level | **Week rows** with ISO week numbers, Mon–Fri wide, the weekend narrow unless it has messages | A week with an hour axis (Outlook-style time grid) |
+| Order | **The chat's order in both modes**: oldest at the top, today at the bottom, opening at the bottom | Newest first, like the M3 date groups (found less usable) |
 | Scrolling | **Continuous** at every level, as in Telegram | Paging by month or year |
 | Click | **Only days and cells with messages**: switch to the Outline, select the day's first segment and its first message in the chat, scroll both into view | Show the day in the chat only; clickable week numbers |
 | Multi-day segments | **A bar across the days** (Week, Month) | The title repeated in every day |
@@ -141,7 +142,7 @@ when the chat is excluded, and for the part of a chat that analysis hasn't reach
 **each day is one entry**:
 
 - **Outline**: months → day rows, "Mon 9 Nov · 57". With segments, the rows are months →
-  episodes → segments, as in Sense §6.
+  episodes → segments, as in Sense §6. Both run oldest to newest, like the chat.
 - **Calendar**: the day shows heat and count; at Week level a single line "57 messages"
   takes the place of the segment lines.
 - A partly analysed chat mixes both: segments where the analysis is done, days elsewhere.
@@ -151,8 +152,8 @@ when the chat is excluded, and for the part of a chat that analysis hasn't reach
 
 ## 5. Levels and layout
 
-The Calendar runs in calendar order: older weeks above, newer below, and it opens with
-today's week at the bottom (§19, question 1). Columns are the days of the week from the week
+The Calendar runs in the chat's order, like the Outline: older weeks above, newer below, and
+it opens with today's week at the bottom. Columns are the days of the week from the week
 start (§11). **Mon–Fri are wide; Saturday and Sunday are narrow** (a quarter of a weekday)
 unless the visible rows have messages on a weekend day, then that column is as wide as the
 others.
@@ -198,7 +199,7 @@ W47 16  17  ...
 
 ### 5.3 Year
 
-Years stacked, each **12 small months** (3 columns × 4 rows, §19 question 2), a day being a
+Years stacked, each **12 small months** (3 columns × 4 rows, §19 question 1), a day being a
 heat square with no text. Markers become a dot in the square's corner. A hover shows the
 day's tooltip.
 
@@ -221,7 +222,7 @@ active months). A click works on a month cell: the month's first segment.
   each level computes its row positions from the date range alone (no per-row
   measurement), so jumping years is instant.
 - **Ctrl+Wheel over the Outline** does nothing (the Outline has no levels).
-- Pinch on a trackpad is not handled (WarpUI has no gesture event; §19 question 4).
+- Pinch on a trackpad is not handled (WarpUI has no gesture event; §19 question 3).
 
 ---
 
@@ -479,8 +480,8 @@ The calendar's look and feel is settled in a Python prototype first, as Sense wa
     come from what the cache has (mentions by `@username`, files, pinned, the channel's
     last view).
   - **Skipped**: the server pass, corrections, label editing, settings.
-- **What it must answer** (§19): the Week level in a narrow pane, the Year layout, calendar
-  order vs. newest first, the heat thresholds, how many segment lines a day can show, the
+- **What it must answer** (§19): the Week level in a narrow pane, the Year layout, the heat
+  thresholds, how many segment lines a day can show, the
   feel of the zoom steps. The answers come back into this document.
 
 ---
@@ -526,7 +527,7 @@ on all three platforms.
   segment titles. The prototype tries it; the fallbacks are fewer lines with shorter titles,
   or a wider pane while the Calendar is shown.
 - **Sparse chats**: a DM with a few messages a month is mostly empty days at Week level; the
-  user zooms out, but the default level may need to depend on the chat (§19 question 3).
+  user zooms out, but the default level may need to depend on the chat (§19 question 2).
 - **Partly loaded chats**: most of the calendar is hatched until history is loaded; the
   creation date and the hatching make that visible.
 - **Two sources**: counts come from the store and entries from Sense; a recompute in between
@@ -539,18 +540,17 @@ on all three platforms.
 Each has a proposed answer that the design above uses until decided; the prototype settles
 most of them.
 
-1. **Order**: calendar order (older above, opening at today's week at the bottom), while the
-   Outline lists newest first? *Proposed: calendar order, as in Telegram and every calendar.*
-2. **Year layout**: 12 small months in 3 × 4, or a 53 × 7 heat strip per year? *Proposed:
+1. **Year layout**: 12 small months in 3 × 4, or a 53 × 7 heat strip per year? *Proposed:
    12 small months; the strip is too wide for the pane.*
-3. **Default level**: always Week, or chosen by the chat's activity (Month for chats with
+2. **Default level**: always Week, or chosen by the chat's activity (Month for chats with
    under ~3 active days a week)? *Proposed: Week, then the last level used for that chat.*
-4. **Trackpad pinch**: worth a WarpUI gesture event (magnify on macOS, precision touchpad
+3. **Trackpad pinch**: worth a WarpUI gesture event (magnify on macOS, precision touchpad
    on Windows)? *Proposed: not in M5; Ctrl+Wheel with `precise` scroll covers trackpads.*
-5. **Go to date binding**: `Ctrl/Cmd+G` is taken in the editor on macOS; is
+4. **Go to date binding**: `Ctrl/Cmd+G` is taken in the editor on macOS; is
    `Ctrl/Cmd+Shift+G` free everywhere? *Proposed: yes; check the keymap when adding it.*
 
-Decided with the user: History modes Outline and Calendar ("By date" goes), a day as the
+Decided with the user: History modes Outline and Calendar ("By date" goes), both in the
+chat's order (oldest at the top, today at the bottom), a day as the
 segment until segments exist, Sense segments as the groups (after Sense), week rows with
 week numbers, Ctrl+Wheel zoom, clicks only on active days switching to the Outline with the
 first segment and message selected, multi-day bars, heat per chat, filters, range selection
