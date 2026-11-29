@@ -10,8 +10,9 @@ topics or files them under the user's own labels, and shows the result in two pl
   A long chat's map doesn't squeeze below one line per page of the chat: it scrolls, with
   arrow buttons where it continues. History not loaded from the server shows as a hatched
   block.
-- The **Outline** is a "By topic" mode of the History pane: month → episode → segments, with
-  the current segment highlighted, a topic focus, and previous/next within a topic.
+- The **Outline** is a mode of the History pane: month → episode → segments, with the
+  current segment highlighted, a topic focus, and previous/next within a topic. The pane's
+  other mode is the **Calendar** ([`MatterLite-Calendar.md`](MatterLite-Calendar.md)).
 
 The chat itself gets thin **topic divider** rows at segment starts. The user can correct the
 result: split, merge, drag a boundary, and assign a label or topic. Corrections are kept and
@@ -52,7 +53,7 @@ Related: [`MatterLite.md`](MatterLite.md) §8.3 (cache), §8.5 (eager sync), §1
 3. [Concepts](#3-concepts)
 4. [MapWrap](#4-mapwrap)
 5. [Topic dividers and corrections](#5-topic-dividers-and-corrections)
-6. [The Outline: History "By topic"](#6-the-outline-history-by-topic)
+6. [The Outline: a History mode](#6-the-outline-a-history-mode)
 7. [Label sets](#7-label-sets)
 8. [Analysis levels](#8-analysis-levels)
 9. [The pipeline](#9-the-pipeline)
@@ -73,7 +74,7 @@ Related: [`MatterLite.md`](MatterLite.md) §8.3 (cache), §8.5 (eager sync), §1
 | Topic | Decision | Alternatives considered |
 |---|---|---|
 | Scrollbar | **MapWrap replaces the chat timeline's scrollbar**; a setting turns it off (on by default) and brings the plain scrollbar back | Minimap beside the scrollbar; minimap in a tool panel |
-| Outline | **A "By topic" mode of the History pane** (toggle next to "By date") | 7th tool-panel tab (`Alt+7`); a tab next to History |
+| Outline | **A mode of the History pane**, next to the Calendar; "By date" goes, and a chat without segments shows one entry per day | A "By topic" mode next to "By date"; 7th tool-panel tab (`Alt+7`); a tab next to History |
 | Topic markers in the chat | **Thin divider rows** at segment starts (title, label chip, ✎ when corrected), like date separators; can be turned off | Markers only while a topic is focused; none |
 | Labels | **Per chat**: names with descriptions plus a catch-all; chats without a set show discovered topics | One global set; global set with per-chat override |
 | Corrections and label sets | **Local cache only** (SQLite), keyed by post id | Synced through Mattermost preferences |
@@ -295,7 +296,9 @@ A partly loaded chat, which fits:
 - **Gaps** (history not loaded): a hatched block of fixed height (28 px) across the lanes,
   labelled "not loaded" (§4.5).
 - **Marks** (thin ticks across the lanes): the "new messages" line and mentions of me in the
-  accent colour; while a History query is active, its matches.
+  accent colour.
+- **Search strip**: while History's 💬 messages search has matches, a 6 px lane at the right
+  edge with one tick per matching message (MatterLite-Calendar.md §9.2).
 - **Width**: 72 px by default, resizable by dragging its left edge (48–160 px, persisted).
 
 ### 4.2 Scrolling
@@ -329,6 +332,7 @@ It must do everything a scrollbar does, plus navigate by topic:
 | Wheel over MapWrap | Scrolls the map; the timeline stays (§4.2) |
 | Hover a segment | Tooltip: segment title, topic · label (or broad topic), low / medium / high confidence or "set by you", date, message count, ✎ when corrected |
 | Hover a gap | Tooltip: "Messages not loaded", the span ("older history, the chat started Feb 2022", "Mar 2024 – Jun 2024", "newer than Nov 2026"), "click: load them from the server" |
+| Click the search strip | Jump to the nearest match within 12 px, else the nearest one, and select it in the Outline (MatterLite-Calendar.md §9.2) |
 | Right-click a segment | Menu: Focus this topic, Focus this label/broad topic, Open in History |
 
 A jump goes through the chat view's existing path for showing a post
@@ -462,15 +466,17 @@ labeller was wrong.
 
 ---
 
-## 6. The Outline: History "By topic"
+## 6. The Outline: a History mode
 
-The History pane (MatterLite.md §10.8) gets a **By date / By topic** toggle in its toggle bar.
-"By date" is today's pane. "By topic" shows the Outline of the active chat:
+The History pane (MatterLite.md §10.8) gets two modes in its toggle bar: **◆ outline** and
+**▦ calendar** ([`MatterLite-Calendar.md`](MatterLite-Calendar.md)). "By date" goes: where a
+chat has no segments (not analysed yet, Sense off, chat excluded), **each day is one entry**,
+"Mon 9 Nov · 57", so the Outline then lists months → days. The Outline of the active chat:
 
 ```
 ┌ HISTORY · @carol ──────────────────────────────┐
 │ [🔍 search messages…        ] (x) | .* Aa       │
-│ 💬 📎 | ⏚ filter chat | 📅 by date  ◆ by topic  │
+│ 💬 ◆ 📎 | ⏚ filter chat | ◆ outline ▦ calendar  │
 │ Focus: [all topics ▾]   ◀ prev  next ▶   12 seg │
 │ ▾ November 2026                                 │
 │   24 10:02 ● Build failure on CI ✎              │
@@ -495,8 +501,12 @@ The History pane (MatterLite.md §10.8) gets a **By date / By topic** toggle in 
   whose label the user hasn't set. Focus dims everything else in the Outline, the timeline
   and MapWrap, and shows the count ("12 segments, 340 messages"). **Prev / next** move
   between the focused segments.
-- **Search**: the query works as in "By date"; months and episodes with matches open and
-  show counts, others hide. "Filter the chat" works the same.
+- **Search** stays local to the active chat, with two toggles, both on by default
+  (MatterLite-Calendar.md §9): 💬 **messages** (as in MatterLite.md §10.8, with the server
+  pass) and ◆ **topics & dates** (segment titles, topic and label names, typed dates). A
+  segment shows if its title or topic matches or it contains a matching message; the
+  **matching messages are its children**, in the §10.8 row format. Months and episodes with
+  matches open and show counts, others hide. "Filter the chat" works as before.
 - **Footer**: the level that produced the shown results, segment count, and progress while
   analysis runs ("analysing 4,200 of 24,538 messages").
 - Months open and closed are remembered per chat, like days.
@@ -783,7 +793,7 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
   (`Timeline::items` and `Timeline::holes` have the places already).
 - `ml_chat`: `map_wrap.rs` (element, `MapModel`, geometry, scrolling, arrows), the "not
   loaded" row with **Load** for `TimelineItem::Hole`, divider rows in `timeline.rs` and
-  `channel_view.rs`, the topic mode in `history_pane.rs`, `labels_view.rs` (label editor in the
+  `channel_view.rs`, the Outline mode (in place of "By date") in `history_pane.rs`, `labels_view.rs` (label editor in the
   right panel), menu entries in `post_menu.rs`, `settings.rs` (`[sense]`).
 - `ml_themes`: `ChatColors::topics`.
 - Packaging (`script/`): the model files in the archive (§13.4).
@@ -880,14 +890,18 @@ current meaning (mark read, close the right panel).
    loaded" timeline row with **Load**, confidence widths, states, marks, tooltips, and the
    settings.
 4. **Divider rows and corrections**: menus, drag, persistence and export, ✎.
-5. **History "By topic"**: Outline rows, current row, focus, prev/next, search.
-6. **Label sets**: editor, local labellers, relabel on save.
-7. **Embedding model**: runtime spike, integration, `script/fetch-models`, packaging, the
+5. **History Outline**: the mode replaces "By date"; Outline rows and day entries, current
+   row, focus, prev/next; search with the 💬 and ◆ toggles and matching messages as children.
+6. **History Calendar**: the steps in [`MatterLite-Calendar.md`](MatterLite-Calendar.md) §17
+   (prototype, model, view, interaction, search with the MapWrap search strip).
+7. **Label sets**: editor, local labellers, relabel on save.
+8. **Embedding model**: runtime spike, integration, `script/fetch-models`, packaging, the
    `sense.method` switch.
-8. **Language models**: client for both protocols, consent and exclusions, titles, labels
+9. **Language models**: client for both protocols, consent and exclusions, titles, labels
    with descriptions and excerpts, suggestions, segmentation and grouping.
-9. **Acceptance**: parity and real-data regression, the long chat end to end on all three
-   platforms, archive size and first-run time recorded.
+10. **Acceptance**: parity and real-data regression, the long chat end to end on all three
+    platforms, the Calendar on the long chat and a partly loaded chat, archive size and
+    first-run time recorded.
 
 ---
 
@@ -924,7 +938,7 @@ Each has a proposed answer that the design above uses until decided.
    timeline in the channel header, like a sticky header? *Proposed: not in M5; the Outline
    highlights it.*
 2. **Vocabulary pruning** of the bundled model to shrink the archive: worth measuring in
-   step 7? *Proposed: measure; decide by size vs. Pk on the long chat.*
+   step 8? *Proposed: measure; decide by size vs. Pk on the long chat.*
 3. **A strong model on the LAN**: whether a 26–27B model on a 32 GB machine labels as well as
    Haiku is still to be tested (`python run.py label-inputs … --compare
    lmstudio:<model>@<host>:1234`). It decides whether "labels" is offered for local
@@ -942,7 +956,8 @@ Each has a proposed answer that the design above uses until decided.
    would halve that, with an 8 px viewport band. *Proposed: 16 px; revisit with the real
    timeline's row heights.*
 
-Decided with the user: Outline as a History mode, divider rows, per-chat labels, local
+Decided with the user: Outline as a History mode (with the Calendar; "By date" goes, days as
+entries until a chat has segments), divider rows, per-chat labels, local
 storage, the bundled embedding model on by default, open chats first then all, dragging the
 divider row, M5, renaming as a correction, attachment names, English first then German and
 Russian, the key bindings above; strip width as confidence, a map that fits but scrolls
