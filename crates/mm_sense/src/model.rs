@@ -126,13 +126,19 @@ impl ChatModel {
                     })
                     .collect()
             };
+            // By what the analysis gave, so a topic the user made gives no number away.
             remap(
                 &mut specific,
                 &spans,
-                &old(|s| s.specific),
+                &old(|s| s.analysed.specific),
                 previous.specific.len(),
             );
-            remap(&mut broad, &spans, &old(|s| s.broad), previous.broad.len());
+            remap(
+                &mut broad,
+                &spans,
+                &old(|s| s.analysed.broad),
+                previous.broad.len(),
+            );
         }
         let names = name_words(messages.iter().map(|m| m.user.as_str()));
         let corpus = Corpus::of(&terms, &names);

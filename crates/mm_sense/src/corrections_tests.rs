@@ -38,6 +38,22 @@ fn a_start_drops_automatic_boundaries_next_to_it_and_a_join_wins() {
 }
 
 #[test]
+fn without_a_gap_a_start_keeps_its_neighbours() {
+    // A stored result read back applies the starts with `min_gap` 0.
+    let msgs = messages(10);
+    let mut bounds = vec![false; 10];
+    bounds[0] = true;
+    bounds[5] = true;
+    let corrections = Corrections {
+        starts: ["p4".into(), "p9".into()].into(),
+        ..Corrections::default()
+    };
+    let (b, pinned) = apply_boundaries(&bounds, &msgs, &corrections, 0);
+    assert_eq!(starts(&b), [0, 4, 5, 9]);
+    assert_eq!(starts(&pinned), [4, 9]);
+}
+
+#[test]
 fn labels_and_titles_follow_their_post() {
     let msgs = messages(10);
     let corrections = Corrections {

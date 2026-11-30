@@ -156,6 +156,16 @@ impl TimelineState {
         (inner.viewport_height / average.max(1.)).max(1.)
     }
 
+    /// The visible row `y` pixels below the viewport's top: its index, top and height.
+    pub fn row_at(&self, y: f32) -> Option<(usize, f32, f32)> {
+        let inner = self.0.borrow();
+        inner.placed.iter().find_map(|&(index, top)| {
+            let key = &inner.rows.get(index)?.0;
+            let height = inner.heights.get(key).map_or(ESTIMATED_HEIGHT, |h| h.2);
+            (y >= top && y < top + height).then_some((index, top, height))
+        })
+    }
+
     /// The key of row `index`.
     pub fn key_at(&self, index: usize) -> Option<RowKey> {
         self.0.borrow().rows.get(index).map(|(key, _)| key.clone())

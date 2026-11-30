@@ -87,6 +87,10 @@ pub enum PostMenuItem {
     CopyText,
     Edit,
     Delete,
+    /// "Start topic here" (MatterLite-Sense.md §5.2).
+    StartTopic,
+    /// "Merge with previous topic", on a topic's first post.
+    MergeTopic,
 }
 
 /// Where a view shows posts with actions: names its saved positions and wraps
@@ -232,6 +236,8 @@ pub struct PostMenu {
     pub actions: PostActions,
     /// Replies of the post's thread ("Follow thread" or "Follow message").
     pub replies: i64,
+    /// A topic correction the post offers.
+    pub topic: Option<PostMenuItem>,
     mouse_states: Vec<MouseStateHandle>,
 }
 
@@ -249,6 +255,7 @@ impl PostMenu {
             up,
             actions,
             replies,
+            topic: None,
             mouse_states: Vec::new(),
         };
         menu.mouse_states = menu
@@ -258,6 +265,23 @@ impl PostMenu {
             .map(|_| MouseStateHandle::default())
             .collect();
         menu
+    }
+
+    /// With a topic correction (`StartTopic` or `MergeTopic`) in a group of its own.
+    pub fn with_topic(mut self, topic: Option<PostMenuItem>) -> Self {
+        self.topic = topic;
+        self.mouse_states = self
+            .items()
+            .iter()
+            .flatten()
+            .map(|_| MouseStateHandle::default())
+            .collect();
+        self
+    }
+
+    /// Whether it has entries.
+    pub fn any(&self) -> bool {
+        self.items().iter().any(|group| !group.is_empty())
     }
 
     /// The entries in groups, as the webapp orders them, with their labels.
@@ -307,7 +331,14 @@ impl PostMenu {
         if a.delete {
             change.push((PostMenuItem::Delete, "Delete"));
         }
-        [first, copy, change]
+        let topic = match self.topic {
+            Some(PostMenuItem::StartTopic) => vec![(PostMenuItem::StartTopic, "Start topic here")],
+            Some(PostMenuItem::MergeTopic) => {
+                vec![(PostMenuItem::MergeTopic, "Merge with previous topic")]
+            }
+            _ => Vec::new(),
+        };
+        [first, copy, topic, change]
             .into_iter()
             .filter(|group| !group.is_empty())
             .collect()

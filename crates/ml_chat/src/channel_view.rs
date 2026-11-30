@@ -73,6 +73,8 @@ use crate::timeline_list::{TimelineList, TimelineState, Viewport};
 
 #[path = "channel_map.rs"]
 mod map;
+#[path = "channel_topics.rs"]
+mod topics;
 use mm_render::EmojiRef;
 use warpui::text_layout::ClipConfig;
 
@@ -119,6 +121,8 @@ pub enum ChannelAction {
     LoadGap(PostId),
     /// A press on MapWrap.
     Map(crate::map_wrap::MapAction),
+    /// A topic divider, its menu or its drag.
+    Topic(topics::TopicAction),
     JumpToNewest,
     /// `Esc`: mark the chat read now.
     MarkRead,
@@ -213,6 +217,7 @@ enum RowData {
         below: Option<PostId>,
     },
     ReplyCount(usize),
+    Divider(Box<topics::DividerData>),
 }
 
 struct PostData {
@@ -254,6 +259,15 @@ struct Shared {
     chips: Rc<RefCell<HashMap<(PostId, String), MouseStateHandle>>>,
     /// The saved positions and action wrapper of this view's post toolbar and menu.
     posts: PostMenuHost<ChannelAction>,
+    /// The topic dividers' drag and button states.
+    dividers: Rc<topics::DividerStates>,
+}
+
+impl Shared {
+    /// The saved position of the timeline's viewport (a dropped divider's place).
+    fn timeline_position(&self) -> String {
+        format!("{}:timeline", self.posts.prefix)
+    }
 }
 
 /// What rows draw differently from one frame to the next.
@@ -268,6 +282,10 @@ struct RowState {
     /// The post being edited, and the editor that takes its message's place.
     editing: Option<Editing>,
     editor: ViewHandle<EditorView>,
+    /// The divider whose menu is open, and the one being named in place with its field.
+    topic_menu: Option<PostId>,
+    naming: Option<topics::Naming>,
+    name_editor: ViewHandle<EditorView>,
 }
 
 /// A post being edited in place (the webapp's inline edit, `components/edit_post`).
@@ -339,6 +357,11 @@ pub struct ChannelView {
     /// The emoji picker, and the post it is open for (with where it is).
     picker: ViewHandle<EmojiPickerView>,
     picking: Option<(PostId, PickerAnchor, bool)>,
+    /// The topic dividers' states, the open divider menu, and the field naming a segment.
+    dividers: Rc<topics::DividerStates>,
+    topic_menu: Option<topics::TopicMenu>,
+    naming: Option<topics::Naming>,
+    name_editor: ViewHandle<EditorView>,
 }
 
 impl ChannelView {
@@ -425,6 +448,8 @@ impl ChannelView {
             }
             PickerEvent::Closed => me.close_picker(true, ctx),
         });
+        let name_editor = topics::name_editor(ctx);
+        let dividers = Rc::new(topics::DividerStates::default());
         let chips = Rc::new(RefCell::new(HashMap::new()));
         let lookup = Rc::new(ChatLookup::default());
         let docs = Rc::new(RefCell::new(Docs::default()));
@@ -451,6 +476,7 @@ impl ChannelView {
                 toolbar: toolbar.clone(),
                 chips: chips.clone(),
                 posts,
+                dividers: dividers.clone(),
             }),
             title: String::new(),
             icon: None,
@@ -482,6 +508,10 @@ impl ChannelView {
             chips,
             picker,
             picking: None,
+            dividers,
+            topic_menu: None,
+            naming: None,
+            name_editor,
         }
     }
 
@@ -1134,6 +1164,10 @@ impl ChannelView {
         if let Some(ids) = &filter {
             rows = filtered(rows, ids);
         }
+        let (rows, sense) = match &key {
+            ChatKey::Channel(_) => self.with_dividers(rows, ctx),
+            ChatKey::Thread(_) => (rows, None),
+        };
         let BuiltRows {
             data,
             keys,
@@ -1149,6 +1183,7 @@ impl ChannelView {
                 images: &self.images,
                 account_dir: &self.account_dir,
                 in_thread,
+                sense: sense.as_deref(),
             },
         );
         self.update_map(&store, ctx);
@@ -1209,6 +1244,7 @@ impl ChannelView {
             toolbar: self.toolbar.clone(),
             chips: self.chips.clone(),
             posts: self.posts,
+            dividers: self.dividers.clone(),
         });
         self.load_if_near_an_end(ctx);
         if let Some(post) = self.pending_show.clone()
@@ -1573,6 +1609,8 @@ pub(crate) struct RowParams<'a> {
     pub images: &'a HashSet<ImageKey>,
     pub account_dir: &'a Option<PathBuf>,
     pub in_thread: bool,
+    /// The chat's analysis, for its divider rows.
+    pub sense: Option<&'a mm_sense::ChatSense>,
 }
 
 /// The rows' data with their keys and content versions, the images they want and the custom
@@ -1646,6 +1684,17 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
             Row::ReplyCount(count) => {
                 count.hash(&mut hasher);
                 RowData::ReplyCount(*count)
+            }
+            Row::Topic(post) => {
+                let data = params
+                    .sense
+                    .and_then(|sense| topics::divider_data(sense, post))
+                    .unwrap_or_else(|| topics::DividerData {
+                        post: post.clone(),
+                        ..Default::default()
+                    });
+                data.hash(&mut hasher);
+                RowData::Divider(Box::new(data))
             }
             Row::Activity {
                 text, create_at, ..
@@ -1866,6 +1915,7 @@ fn render_row(
                 .finish()
         }
         RowData::Date(label) => separator(label, style.muted, style.border, style),
+        RowData::Divider(data) => topics::render_divider(shared, style, data, state, appearance),
         RowData::ReplyCount(count) => separator(
             &timeline::replies_label(*count),
             style.muted,
@@ -2574,6 +2624,9 @@ impl View for ChannelView {
             thread: self.root().is_some(),
             editing: self.editing.clone(),
             editor: self.edit_editor.clone(),
+            topic_menu: self.topic_menu.as_ref().map(|menu| menu.post().clone()),
+            naming: self.naming.clone(),
+            name_editor: self.name_editor.clone(),
         };
         let list = TimelineList::new(chat.list.clone(), move |index, app| {
             render_row(
@@ -2598,6 +2651,9 @@ impl View for ChannelView {
             warpui::elements::Fill::None,
         )
         .finish();
+        let timeline =
+            warpui::elements::SavePosition::new(timeline, &self.shared.timeline_position())
+                .finish();
         let timeline = Container::new(timeline).with_padding_bottom(10.).finish();
         let mut map_tooltip = None;
         let timeline = match map {
@@ -2662,6 +2718,10 @@ impl View for ChannelView {
         }
         if let Some((tooltip, positioning)) = map_tooltip {
             stack.add_positioned_overlay_child(tooltip, positioning);
+        }
+        if let Some(menu) = &self.topic_menu {
+            let (menu, positioning) = menu.render(self.posts.root_position(), appearance);
+            stack.add_positioned_overlay_child(menu, positioning);
         }
         if let Some(menu) = &self.menu {
             stack.add_positioned_overlay_child(
@@ -2743,6 +2803,7 @@ impl TypedActionView for ChannelView {
                 });
             }
             ChannelAction::Map(action) => self.on_map_action(action, ctx),
+            ChannelAction::Topic(action) => self.on_topic_action(action, ctx),
             ChannelAction::JumpToNewest => {
                 self.jump_to_bottom(ctx);
                 // Opened at the first unread post: the newest page may not be loaded yet.
@@ -2752,8 +2813,11 @@ impl TypedActionView for ChannelView {
                 ctx.notify();
             }
             // `Esc` closes the post menu first.
-            ChannelAction::MarkRead if self.menu.is_some() || self.picking.is_some() => {
+            ChannelAction::MarkRead
+                if self.menu.is_some() || self.picking.is_some() || self.topic_menu.is_some() =>
+            {
                 self.menu = None;
+                self.topic_menu = None;
                 self.close_picker(false, ctx);
                 ctx.notify();
             }
@@ -2821,9 +2885,11 @@ impl ChannelView {
                 let mut actions = store.post_actions(post, now_ms());
                 // In a thread the composer replies.
                 actions.reply &= self.root().is_none();
-                self.menu = actions.any().then(|| {
-                    PostMenu::new(known, *at, *up, actions, thread_replies(&store, known))
-                });
+                let topic = self.post_topic_item(&store, post, ctx);
+                let menu = PostMenu::new(known, *at, *up, actions, thread_replies(&store, known))
+                    .with_topic(topic);
+                self.menu = menu.any().then_some(menu);
+                self.topic_menu = None;
                 ctx.notify();
             }
             PostAction::CloseMenu => {
@@ -2920,6 +2986,10 @@ impl ChannelView {
                         self.picking = Some((post, anchor, menu.up));
                         self.picker.update(ctx, |picker, ctx| picker.open(ctx));
                         ctx.focus(&self.picker);
+                        None
+                    }
+                    PostMenuItem::StartTopic | PostMenuItem::MergeTopic => {
+                        self.on_post_topic(*item, post, ctx);
                         None
                     }
                     PostMenuItem::Delete => {

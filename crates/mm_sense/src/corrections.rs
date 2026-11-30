@@ -173,8 +173,12 @@ pub fn apply_boundaries(
         }
     }
     for i in (0..n).filter(|&i| pinned[i]) {
-        let (lo, hi) = ((i + 1).saturating_sub(min_gap).max(1), (i + min_gap).min(n));
-        b[lo..hi].iter_mut().for_each(|x| *x = false);
+        let lo = (i + 1).saturating_sub(min_gap).max(1);
+        let hi = (i + min_gap).min(n);
+        // With `min_gap` 0 (a stored result read back) nothing is dropped.
+        if lo < hi {
+            b[lo..hi].iter_mut().for_each(|x| *x = false);
+        }
     }
     for (b, &p) in b.iter_mut().zip(&pinned) {
         *b |= p;
@@ -210,6 +214,32 @@ pub fn segment_labels<'a>(
         .iter()
         .filter_map(|(id, choice)| index.get(id).map(|&i| (segment_at(starts, i), choice)))
         .collect()
+}
+
+/// The user's corrections by segment: a start where it pins a segment's first message, a
+/// join, label or title at any message of it (a join's message is then inside it).
+pub fn segment_corrections(
+    starts: &[usize],
+    messages: &[Message],
+    corrections: &Corrections,
+) -> HashMap<usize, Vec<Correction>> {
+    let index = index_of(messages);
+    let mut out: HashMap<usize, Vec<Correction>> = HashMap::new();
+    for correction in corrections.list() {
+        let Some(&i) = index.get(correction.post()) else {
+            continue;
+        };
+        let k = segment_at(starts, i);
+        let applies = match &correction {
+            Correction::Start(_) => starts.get(k) == Some(&i),
+            Correction::Join(_) => i > 0 && starts.get(k) != Some(&i),
+            Correction::Label(..) | Correction::Title(..) => true,
+        };
+        if applies {
+            out.entry(k).or_default().push(correction);
+        }
+    }
+    out
 }
 
 /// The user's titles by segment.

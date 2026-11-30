@@ -318,6 +318,7 @@ impl Engine {
                 self.sense_results.clone(),
                 self.writer.clone(),
                 self.events.clone(),
+                self.account_dir.as_ref().map(|dir| dir.join("sense.json")),
             );
             let (stored, corrections) = sense_load;
             worker.send(sense::Request::Load {

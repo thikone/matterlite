@@ -32,6 +32,14 @@ pub mod sense {
             toml_path: "sense.show_map",
             description: "MapWrap, the chat's topic map, in place of the timeline's scrollbar.",
         },
+        show_dividers: ShowDividers {
+            type: bool,
+            default: true,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.show_dividers",
+            description: "Topic divider rows in the chat, above the first message of each topic.",
+        },
         map_width: MapWidth {
             type: usize,
             default: 72,

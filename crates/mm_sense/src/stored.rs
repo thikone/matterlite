@@ -67,7 +67,7 @@ impl StoredChat {
         let topics = |list: &[chat::Topic]| -> Vec<StoredTopic> {
             list.iter()
                 .enumerate()
-                .filter(|(_, t)| !t.segments.is_empty() || !t.name.is_empty())
+                .filter(|(_, t)| !t.by_user && (!t.segments.is_empty() || !t.name.is_empty()))
                 .map(|(idx, t)| StoredTopic {
                     idx,
                     parent: t.parent,
@@ -91,10 +91,11 @@ impl StoredChat {
                     last_post: s.last_post.clone(),
                     first_at: s.first_at,
                     messages: s.span.len(),
-                    title: s.title.clone(),
-                    title_source: s.title_source,
-                    broad: s.broad,
-                    specific: s.specific,
+                    // What the analysis gave it: corrections are applied when it is read.
+                    title: s.analysed.title.clone(),
+                    title_source: s.analysed.title_source,
+                    broad: s.analysed.broad,
+                    specific: s.analysed.specific,
                     label: None,
                     confidence: s.confidence,
                     provisional: s.provisional,
@@ -130,6 +131,9 @@ impl StoredChat {
         if let Some(first) = bounds.first_mut() {
             *first = true;
         }
+        // Starts and joins made after it was stored apply too (its own boundaries already
+        // have the earlier ones).
+        let (bounds, pinned) = corrections::apply_boundaries(&bounds, messages, corrections, 0);
         let spans = topics::spans(&bounds);
         let mut info = Vec::with_capacity(spans.len());
         let mut confidence = Vec::with_capacity(spans.len());
@@ -157,7 +161,6 @@ impl StoredChat {
                 }
             }
         }
-        let (_, pinned) = corrections::apply_boundaries(&bounds, messages, corrections, 0);
         let names = |topics: &[StoredTopic]| -> Vec<TopicName> {
             let count = topics.iter().map(|t| t.idx + 1).max().unwrap_or(0);
             let mut out = vec![TopicName::default(); count];

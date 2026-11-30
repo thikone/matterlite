@@ -69,6 +69,7 @@ fn describe(rows: &[Row]) -> Vec<String> {
             Row::Activity { text, .. } => format!("activity {text}"),
             Row::Hole(kind) => format!("hole {kind:?}"),
             Row::ReplyCount(count) => replies_label(*count),
+            Row::Topic(post) => format!("topic {post}"),
         })
         .collect()
 }
@@ -455,6 +456,7 @@ fn thread_rows_show_the_root_the_count_and_the_replies() {
                 post, consecutive, ..
             } => format!("{}{}", post.id, if *consecutive { "+" } else { "" }),
             Row::ReplyCount(count) => replies_label(*count),
+            Row::Topic(post) => format!("topic {post}"),
             other => format!("{other:?}"),
         })
         .collect();

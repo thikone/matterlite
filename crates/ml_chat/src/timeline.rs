@@ -35,6 +35,8 @@ pub enum Row {
     Hole(HoleKind),
     /// In a thread, between the root post and the replies: "3 replies".
     ReplyCount(usize),
+    /// A topic divider above the first post of a segment (MatterLite-Sense.md §5.1).
+    Topic(PostId),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -67,6 +69,7 @@ pub enum RowKey {
     /// By the post right below it (`None`: at the bottom).
     Hole(Option<PostId>),
     ReplyCount,
+    Topic(PostId),
 }
 
 impl RowKey {
@@ -90,13 +93,14 @@ impl Row {
             Self::Activity { first, .. } => RowKey::Activity(first.clone()),
             Self::Hole(_) => RowKey::Hole(next.and_then(Row::post_id).cloned()),
             Self::ReplyCount(_) => RowKey::ReplyCount,
+            Self::Topic(post) => RowKey::Topic(post.clone()),
         }
     }
 
     fn post_id(&self) -> Option<&PostId> {
         match self {
             Self::Post { post, .. } => Some(&post.id),
-            Self::Activity { first, .. } => Some(first),
+            Self::Activity { first, .. } | Self::Topic(first) => Some(first),
             _ => None,
         }
     }

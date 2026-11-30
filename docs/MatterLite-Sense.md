@@ -456,6 +456,11 @@ of each confirmed segment,
 - Not shown for segments in the provisional tail (§11.1), so the newest dividers don't
   flicker while a conversation goes on.
 - A setting turns dividers off; MapWrap and the Outline stay.
+- As built (M5 step 4): `timeline::Row::Topic`, added by the chat view from the open chat's
+  analysis (not by `timeline::rows_in`); not on the first segment unless the rows reach the
+  chat's start, nor in a chat with one segment, a filtered chat or a thread. The chip names
+  the specific topic (else the broad one); the edit icon stands for ✎, which the UI font
+  lacks; "merged by you" is shown too. A menu button and a right-click open the menu.
 
 ### 5.2 Corrections
 
@@ -483,6 +488,15 @@ Rules (as in `sense/overrides.py`, `apply_boundaries` and `segment_labels`):
 
 Corrections are expected to be rare: a split where two subjects got merged, a label where the
 labeller was wrong.
+
+As built (M5 step 4): without a label set, a `label` correction's `label` names a broad topic
+and its `topic` a specific one; the segment goes into the specific topic of that name, else
+into a new one (`Topic::by_user`, not stored) in the named broad topic or its own. "Set
+label…" waits for label sets (step 7). "Remove my correction" removes every correction of the
+segment, joins included. Rename and New topic edit in place of the divider's title. A drag
+snaps to the row gap nearest the divider's middle and can't pass a neighbouring divider.
+Segments carry their corrections and the analysis's own title and topics
+(`Segment::corrections`, `Segment::analysed`); the cache stores the latter.
 
 ---
 
@@ -816,7 +830,10 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
 - Corrections and label sets are the only user data here; everything else is rebuildable.
   The cache's "rename aside on corruption" rule (MatterLite.md §8.3) loses them too, so they
   are also exported to `sense-<server_id>.json` in the state directory after each change and
-  restored from it into a fresh cache (with step 4, when the UI makes corrections).
+  restored from it into a fresh cache (with step 4, when the UI makes corrections). As built:
+  `sense.json` in the account's directory (per server and user, next to `cache.sqlite`);
+  restored when the cache has no corrections. A stored result read back applies starts and
+  joins newer than it, and such a chat is analysed again.
 - As built (migration `2026-11-30-000000_sense`): `title_source` is also `user`;
   `sense_chats.json` holds the incremental counters (`since_full`, `segments_at_full`);
   the score statistics aren't stored, since a restore fits the vectors again and computes

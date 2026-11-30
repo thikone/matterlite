@@ -8,8 +8,14 @@
 //! After a restart the stored results are shown at once; a chat whose messages changed
 //! meanwhile is brought up to date from its stored result ([`ChatModel::restore`]) and from
 //! then on updated in place ([`ChatModel::update`]).
+//!
+//! The user's corrections are the only user data among the results; besides the cache they
+//! go to `sense.json` in the account's directory after each change, and a cache that has
+//! none (a fresh one after the old one was moved aside) gets them back from it
+//! (MatterLite-Sense.md §12).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
@@ -19,9 +25,11 @@ use async_channel::Sender as EventSender;
 use mm_cache::{Op, Writer};
 use mm_model::{ChannelId, PostId};
 use mm_sense::{
-    ChatModel, ChatSense, Correction, CorrectionKind, Corrections, Message, Params, StoredChat,
+    ChatModel, ChatSense, Correction, CorrectionKind, Corrections, LabelChoice, Message, Params,
+    StoredChat,
 };
 use mm_store::Store;
+use serde_json::{Value, json};
 
 use crate::{Event, SharedStore};
 
@@ -76,6 +84,7 @@ impl SenseWorker {
         results: SharedSense,
         writer: Option<Writer>,
         events: EventSender<Event>,
+        export: Option<PathBuf>,
     ) -> SenseWorker {
         let (requests, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -86,6 +95,7 @@ impl SenseWorker {
                     results,
                     writer,
                     events,
+                    export,
                     params: Params::default(),
                     models: HashMap::new(),
                     stored: HashMap::new(),
@@ -119,6 +129,8 @@ struct Worker {
     results: SharedSense,
     writer: Option<Writer>,
     events: EventSender<Event>,
+    /// `sense.json`: the corrections' copy outside the cache.
+    export: Option<PathBuf>,
     params: Params,
     models: HashMap<ChannelId, ChatModel>,
     /// Stored results of chats without a model yet.
@@ -235,6 +247,7 @@ impl Worker {
                     }
                 }
                 self.write(ops);
+                self.export();
                 self.due.insert(channel, now);
             }
             Request::Stop => {}
@@ -256,8 +269,29 @@ impl Worker {
     fn load(
         &mut self,
         stored: HashMap<ChannelId, StoredChat>,
-        corrections: HashMap<ChannelId, Corrections>,
+        mut corrections: HashMap<ChannelId, Corrections>,
     ) {
+        if corrections.values().all(Corrections::is_empty)
+            && let Some(path) = &self.export
+            && let Some(saved) = read_export(path)
+        {
+            log::info!("sense: corrections of {} chats restored", saved.len());
+            let created_at = crate::engine::now_ms();
+            let ops = saved
+                .iter()
+                .flat_map(|(channel, list)| {
+                    list.list()
+                        .into_iter()
+                        .map(move |correction| Op::PutSenseCorrection {
+                            channel: channel.clone(),
+                            correction,
+                            created_at,
+                        })
+                })
+                .collect();
+            self.write(ops);
+            corrections = saved;
+        }
         self.corrections = corrections;
         let now = Instant::now();
         let chats = {
@@ -276,9 +310,17 @@ impl Worker {
                         crate::engine::now_ms(),
                     );
                     let analysed: usize = chat.segments.iter().map(|s| s.messages).sum();
+                    // A correction stored after the result (its analysis didn't finish)
+                    // moved a boundary.
+                    let same_bounds = sense
+                        .segments
+                        .iter()
+                        .map(|s| &s.first_post)
+                        .eq(chat.segments.iter().map(|s| &s.first_post));
                     let current = chat.params_version == Params::VERSION
                         && chat.analysed_to.as_ref() == messages.last().map(|m| &m.id)
-                        && analysed == messages.len();
+                        && analysed == messages.len()
+                        && same_bounds;
                     if !current {
                         self.due.insert(channel.clone(), now);
                     }
@@ -374,6 +416,17 @@ impl Worker {
         });
     }
 
+    /// All chats' corrections to `sense.json` (written aside, then moved in place).
+    fn export(&self) {
+        let Some(path) = &self.export else { return };
+        let text = export_text(&self.corrections);
+        let temp = path.with_extension("json.tmp");
+        let result = std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path));
+        if let Err(error) = result {
+            log::error!("sense: writing {}: {error}", path.display());
+        }
+    }
+
     fn write(&self, ops: Vec<Op>) {
         if let Some(writer) = &self.writer
             && let Err(error) = writer.send(ops)
@@ -381,6 +434,87 @@ impl Worker {
             log::error!("cache: {error}");
         }
     }
+}
+
+/// The corrections as `sense.json` keeps them: chats by id, each a list of
+/// `{"post", "kind", …}`.
+pub(crate) fn export_text(corrections: &HashMap<ChannelId, Corrections>) -> String {
+    let chats: BTreeMap<String, Vec<Value>> = corrections
+        .iter()
+        .filter(|(_, c)| !c.is_empty())
+        .map(|(channel, c)| {
+            let list = c
+                .list()
+                .into_iter()
+                .map(|correction| {
+                    let mut entry = json!({
+                        "post": correction.post().as_str(),
+                        "kind": correction.kind().as_str(),
+                    });
+                    match &correction {
+                        Correction::Label(_, choice) => {
+                            entry["label"] = json!(choice.label);
+                            entry["topic"] = json!(choice.topic);
+                        }
+                        Correction::Title(_, title) => entry["title"] = json!(title),
+                        Correction::Start(_) | Correction::Join(_) => {}
+                    }
+                    entry
+                })
+                .collect();
+            (channel.to_string(), list)
+        })
+        .collect();
+    let value = json!({ "version": 1, "corrections": chats });
+    serde_json::to_string_pretty(&value).unwrap_or_default()
+}
+
+/// The corrections in `sense.json` text; entries it doesn't understand are skipped.
+pub(crate) fn parse_export(text: &str) -> Option<HashMap<ChannelId, Corrections>> {
+    let value: Value = serde_json::from_str(text).ok()?;
+    let chats = value.get("corrections")?.as_object()?;
+    let mut out = HashMap::new();
+    for (channel, list) in chats {
+        let mut corrections = Corrections::default();
+        for entry in list.as_array().into_iter().flatten() {
+            let text = |key: &str| entry.get(key).and_then(Value::as_str);
+            let (Some(post), Some(kind)) =
+                (text("post"), text("kind").and_then(CorrectionKind::parse))
+            else {
+                continue;
+            };
+            let post = PostId::from(post);
+            let correction = match kind {
+                CorrectionKind::Start => Correction::Start(post),
+                CorrectionKind::Join => Correction::Join(post),
+                CorrectionKind::Label => Correction::Label(
+                    post,
+                    LabelChoice {
+                        label: text("label").unwrap_or_default().to_owned(),
+                        topic: text("topic").map(str::to_owned),
+                    },
+                ),
+                CorrectionKind::Title => match text("title") {
+                    Some(title) => Correction::Title(post, title.to_owned()),
+                    None => continue,
+                },
+            };
+            corrections.set(correction);
+        }
+        if !corrections.is_empty() {
+            out.insert(ChannelId::from(channel.as_str()), corrections);
+        }
+    }
+    Some(out)
+}
+
+fn read_export(path: &Path) -> Option<HashMap<ChannelId, Corrections>> {
+    let text = std::fs::read_to_string(path).ok()?;
+    let saved = parse_export(&text);
+    if saved.is_none() {
+        log::warn!("sense: {} isn't readable", path.display());
+    }
+    saved.filter(|saved| !saved.is_empty())
 }
 
 /// The name Sense keeps out of titles: full name and username.

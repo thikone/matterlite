@@ -78,6 +78,7 @@ fn tab_switch_timings() {
                     images: &images,
                     account_dir: &account_dir,
                     in_thread: false,
+                    sense: None,
                 },
             )
         });
@@ -102,6 +103,7 @@ fn tab_switch_timings() {
                     images: &images,
                     account_dir: &account_dir,
                     in_thread: false,
+                    sense: None,
                 },
             );
             built.len()

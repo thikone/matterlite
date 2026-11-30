@@ -64,6 +64,14 @@ const TOPICS: [u32; 16] = [
 ];
 
 /// Lane colour `index`, for a light or dark background.
+/// Whether the theme is dark (its background's luminance), for [`topic_color`].
+pub fn is_dark(appearance: &warp_core::ui::appearance::Appearance) -> bool {
+    let background = appearance.theme().background().into_solid();
+    let luminance =
+        0.299 * background.r as f32 + 0.587 * background.g as f32 + 0.114 * background.b as f32;
+    luminance < 128.
+}
+
 pub fn topic_color(index: usize, dark: bool) -> ColorU {
     let rgb = TOPICS[index % TOPICS.len()];
     let channel = |shift: u32| ((rgb >> shift) & 0xFF) as f32;
@@ -1116,10 +1124,14 @@ pub fn tooltip(model: &MapModel, state: &MapState, width: f32) -> Option<Vec<Str
                 .map(|t| t.name.clone())
                 .filter(|name| !name.is_empty())
                 .unwrap_or_else(|| "Topic".to_owned());
-            let confidence = ["low confidence", "medium confidence", "high confidence"]
-                [usize::from(s.third.min(2))];
-            let corrected = if s.split_by_user || s.title_source == mm_sense::TitleSource::User {
-                " · ✎"
+            let confidence = if s.topic_by_user {
+                "set by you"
+            } else {
+                ["low confidence", "medium confidence", "high confidence"]
+                    [usize::from(s.third.min(2))]
+            };
+            let corrected = if s.corrected() && !s.topic_by_user {
+                " · corrected by you"
             } else {
                 ""
             };

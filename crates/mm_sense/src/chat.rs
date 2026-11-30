@@ -8,7 +8,7 @@ use std::collections::HashMap;
 
 use mm_model::PostId;
 
-use crate::corrections::{self, Corrections};
+use crate::corrections::{self, Correction, Corrections, LabelChoice};
 use crate::message::Message;
 use crate::model::ChatModel;
 use crate::segment::Params;
@@ -93,6 +93,20 @@ pub struct Segment {
     pub provisional: bool,
     /// Started by the user's correction.
     pub split_by_user: bool,
+    /// Its topic was set by the user ("Set topic…").
+    pub topic_by_user: bool,
+    /// The user's corrections that apply to it: a start at its first post, joins, a title
+    /// or a topic at one of its posts.
+    pub corrections: Vec<Correction>,
+    /// What the analysis gave it, before the user's title and topic (what the cache keeps).
+    pub analysed: SegmentInfo,
+}
+
+impl Segment {
+    /// Whether the user corrected it (✎).
+    pub fn corrected(&self) -> bool {
+        !self.corrections.is_empty()
+    }
 }
 
 /// A discovered topic. Numbers stay across analyses (MatterLite-Sense.md §11.4), so a number
@@ -106,6 +120,8 @@ pub struct Topic {
     /// Its segments, in chat order.
     pub segments: Vec<usize>,
     pub messages: usize,
+    /// Made by the user ("New topic…"): not a discovered topic, so not stored.
+    pub by_user: bool,
 }
 
 /// One chat's analysis: what MapWrap, the divider rows and the Outline are built from.
@@ -145,9 +161,9 @@ pub(crate) struct TopicName {
     pub keywords: Vec<String>,
 }
 
-/// What a segment keeps while its messages don't change.
+/// What the analysis gives a segment, kept while its messages don't change.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct SegmentInfo {
+pub struct SegmentInfo {
     /// The generated title (a user's title is applied on top).
     pub title: String,
     pub title_source: TitleSource,
@@ -200,7 +216,8 @@ pub(crate) fn build(parts: Parts<'_>) -> ChatSense {
     };
     let starts: Vec<usize> = spans.iter().map(|s| s.start).collect();
     let user_titles = corrections::segment_titles(&starts, messages, corrections);
-    let segments: Vec<Segment> = spans
+    let mut by_segment = corrections::segment_corrections(&starts, messages, corrections);
+    let mut segments: Vec<Segment> = spans
         .iter()
         .zip(info)
         .enumerate()
@@ -227,11 +244,37 @@ pub(crate) fn build(parts: Parts<'_>) -> ChatSense {
                     && span.start > 0
                     && ((now - messages[n - 1].at) as f64 / 1000.0) < p.t_hi,
                 split_by_user: pinned.get(span.start).copied().unwrap_or(false),
+                topic_by_user: false,
+                corrections: by_segment.remove(&k).unwrap_or_default(),
+                analysed: info.clone(),
             }
         })
         .collect();
 
-    let topic_list = |names: &[TopicName], id: fn(&Segment) -> usize, parents: Option<&[usize]>| {
+    // The user's topics (§5.2): into a topic of that name, or a new one.
+    let mut specific_names = specific_names.to_vec();
+    let mut parent = parent.to_vec();
+    let mut made = vec![false; specific_names.len()];
+    let mut choices: Vec<(usize, &LabelChoice)> =
+        corrections::segment_labels(&starts, messages, corrections)
+            .into_iter()
+            .collect();
+    choices.sort_by_key(|(k, _)| *k);
+    for (k, choice) in choices {
+        user_topic(
+            &mut segments[k],
+            choice,
+            broad_names,
+            &mut specific_names,
+            &mut parent,
+            &mut made,
+        );
+    }
+
+    let topic_list = |names: &[TopicName],
+                      id: fn(&Segment) -> usize,
+                      parents: Option<&[usize]>,
+                      made: &[bool]| {
         let count = segments
             .iter()
             .map(|s| id(s) + 1)
@@ -245,6 +288,7 @@ pub(crate) fn build(parts: Parts<'_>) -> ChatSense {
                     name: name.name,
                     keywords: name.keywords,
                     parent: parents.and_then(|parents| parents.get(t).copied()),
+                    by_user: made.get(t).copied().unwrap_or(false),
                     ..Topic::default()
                 }
             })
@@ -256,8 +300,8 @@ pub(crate) fn build(parts: Parts<'_>) -> ChatSense {
         }
         list
     };
-    let broad = topic_list(broad_names, |s| s.broad, None);
-    let specific = topic_list(specific_names, |s| s.specific, Some(parent));
+    let broad = topic_list(broad_names, |s| s.broad, None, &[]);
+    let specific = topic_list(&specific_names, |s| s.specific, Some(&parent), &made);
 
     let sizes: Vec<usize> = spans.iter().map(Span::len).collect();
     let pause_before: Vec<f64> = spans
@@ -302,6 +346,52 @@ pub(crate) fn build(parts: Parts<'_>) -> ChatSense {
         member,
         index,
     }
+}
+
+/// Puts a segment into the user's topic: the specific topic of that name (its broad topic
+/// with it), else a new one, in the broad topic named by the choice's label (else the
+/// segment's own). A choice without a topic moves it to the broad topic of that name.
+fn user_topic(
+    segment: &mut Segment,
+    choice: &LabelChoice,
+    broad_names: &[TopicName],
+    specific_names: &mut Vec<TopicName>,
+    parent: &mut Vec<usize>,
+    made: &mut Vec<bool>,
+) {
+    let broad_named = broad_names
+        .iter()
+        .position(|t| !t.name.is_empty() && t.name == choice.label);
+    match &choice.topic {
+        Some(name) if !name.is_empty() => {
+            match specific_names.iter().position(|t| t.name == *name) {
+                Some(t) => {
+                    segment.specific = t;
+                    segment.broad = parent.get(t).copied().unwrap_or(segment.broad);
+                }
+                None => {
+                    let t = specific_names.len().max(parent.len());
+                    let broad = broad_named.unwrap_or(segment.broad);
+                    specific_names.resize(t + 1, TopicName::default());
+                    specific_names[t].name = name.clone();
+                    parent.resize(t + 1, 0);
+                    parent[t] = broad;
+                    made.resize(t + 1, false);
+                    made[t] = true;
+                    segment.specific = t;
+                    segment.broad = broad;
+                }
+            }
+        }
+        _ => {
+            if let Some(broad) = broad_named {
+                segment.broad = broad;
+            }
+        }
+    }
+    segment.topic_by_user = true;
+    // Set by the user: nothing to be unsure about.
+    segment.third = 2;
 }
 
 /// The no-model analysis of `messages` (in chat order). `now` (ms) decides which segments are

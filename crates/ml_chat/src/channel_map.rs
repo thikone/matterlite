@@ -92,20 +92,12 @@ impl ChannelView {
         });
     }
 
-    /// A chat's analysis changed: its map again, if it is on screen.
+    /// A chat's analysis changed: its rows (dividers) and map again, if it is on screen.
     pub(super) fn on_sense_updated(&mut self, channel: &ChannelId, ctx: &mut ViewContext<Self>) {
         if self.key != Some(ChatKey::Channel(channel.clone())) {
             return;
         }
-        let Some(store) = Session::as_ref(ctx).store().cloned() else {
-            return;
-        };
-        let Ok(store) = store.read() else {
-            return;
-        };
-        self.update_map(&store, ctx);
-        drop(store);
-        ctx.notify();
+        self.refresh(ctx);
     }
 
     /// The map beside the timeline and its tooltip, when the chat shows one: a channel's chat
@@ -153,10 +145,8 @@ impl ChannelView {
         };
         let appearance = Appearance::as_ref(app);
         let background = appearance.theme().background().into_solid();
-        let luminance =
-            0.299 * background.r as f32 + 0.587 * background.g as f32 + 0.114 * background.b as f32;
         let colors = MapColors {
-            dark: luminance < 128.,
+            dark: map_wrap::is_dark(appearance),
             text: style.text,
             muted: style.muted,
             background,

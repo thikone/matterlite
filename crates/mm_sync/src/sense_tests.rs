@@ -64,12 +64,16 @@ struct Setup {
 }
 
 fn setup(conversations: usize) -> Setup {
+    setup_with(conversations, None)
+}
+
+fn setup_with(conversations: usize, export: Option<PathBuf>) -> Setup {
     let mut store = store();
     add_posts(&mut store, 0, conversations);
     let store = SharedStore::new(RwLock::new(store));
     let results = SharedSense::default();
     let (events_tx, events) = async_channel::unbounded();
-    let worker = SenseWorker::start(store.clone(), results.clone(), None, events_tx);
+    let worker = SenseWorker::start(store.clone(), results.clone(), None, events_tx, export);
     Setup {
         store,
         results,
@@ -163,4 +167,123 @@ fn stored_results_show_at_once_and_carry_on() {
     updated(&s.events);
     assert_eq!(sense(&s.results).segments.len(), 7);
     s.worker.stop();
+}
+
+#[test]
+fn corrections_are_exported_and_restored_into_an_empty_cache() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sense.json");
+    let s = setup_with(6, Some(path.clone()));
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    assert_eq!(sense(&s.results).segments.len(), 6);
+    s.worker.send(Request::Correct {
+        channel: "c".into(),
+        change: SenseChange::Set(Correction::Start("p0015".into())),
+    });
+    s.worker.send(Request::Correct {
+        channel: "c".into(),
+        change: SenseChange::Set(Correction::Title("p0016".into(), "Valves".into())),
+    });
+    updated(&s.events);
+    s.worker.stop();
+    let saved = parse_export(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved[&ChannelId::from("c")].list().len(), 2);
+
+    // A fresh cache (no corrections): they come back from the file.
+    let s = setup_with(6, Some(path));
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    let restored = sense(&s.results);
+    s.worker.stop();
+    assert_eq!(restored.segments.len(), 7);
+    assert!(restored.segments[2].split_by_user);
+    assert_eq!(restored.segments[2].title, "Valves");
+}
+
+#[test]
+fn the_export_reads_back_what_it_wrote() {
+    let mut c = Corrections::default();
+    c.set(Correction::Start("a".into()));
+    c.set(Correction::Join("b".into()));
+    c.set(Correction::Title("a".into(), "Q3 \"plans\"".into()));
+    c.set(Correction::Label(
+        "d".into(),
+        LabelChoice {
+            label: "Work".into(),
+            topic: Some("CI".into()),
+        },
+    ));
+    let chats: HashMap<ChannelId, Corrections> =
+        [("c".into(), c), ("empty".into(), Corrections::default())].into();
+    let text = export_text(&chats);
+    let back = parse_export(&text).unwrap();
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[&ChannelId::from("c")], chats[&ChannelId::from("c")]);
+    assert!(parse_export("not json").is_none());
+}
+
+#[test]
+fn a_split_of_a_stored_result_restores_it_first() {
+    let s = setup(6);
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    let stored = {
+        let sense = sense(&s.results);
+        StoredChat::of(&sense, 0, sense.segments.len(), 0)
+    };
+    s.worker.stop();
+
+    // After a restart the chat is current, so the split is the first thing that analyses it:
+    // the stored result is restored with the new start applied.
+    let s = setup(6);
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, [("c".into(), stored)].into());
+    updated(&s.events);
+    s.worker.send(Request::Correct {
+        channel: "c".into(),
+        change: SenseChange::Set(Correction::Start("p0015".into())),
+    });
+    updated(&s.events);
+    let split = sense(&s.results);
+    s.worker.stop();
+    assert_eq!(split.segments.len(), 7);
+    assert!(split.segments[2].split_by_user);
+}
+
+#[test]
+fn a_correction_newer_than_the_stored_result_is_applied_at_load() {
+    let s = setup(6);
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    let stored = {
+        let sense = sense(&s.results);
+        StoredChat::of(&sense, 0, sense.segments.len(), 0)
+    };
+    s.worker.stop();
+
+    // The split was stored, but the app stopped before its analysis was.
+    let s = setup(6);
+    s.worker.send(Request::Active(Some("c".into())));
+    s.worker.send(Request::Load {
+        stored: [("c".into(), stored)].into(),
+        corrections: [(
+            "c".into(),
+            Corrections {
+                starts: ["p0015".into()].into(),
+                ..Corrections::default()
+            },
+        )]
+        .into(),
+    });
+    updated(&s.events);
+    // Shown at once with the split, then analysed again.
+    assert_eq!(sense(&s.results).segments.len(), 7);
+    updated(&s.events);
+    let split = sense(&s.results);
+    s.worker.stop();
+    assert_eq!(split.segments.len(), 7);
+    assert!(split.segments[2].split_by_user);
 }

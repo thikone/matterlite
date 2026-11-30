@@ -19,7 +19,9 @@ pub mod text;
 pub mod topics;
 pub mod vectors;
 
-pub use chat::{ChatSense, Level, Segment, TitleSource, Topic, analyse, analyse_words};
+pub use chat::{
+    ChatSense, Level, Segment, SegmentInfo, TitleSource, Topic, analyse, analyse_words,
+};
 pub use corrections::{Correction, CorrectionKind, Corrections, LabelChoice};
 pub use message::Message;
 pub use model::ChatModel;

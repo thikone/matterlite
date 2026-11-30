@@ -96,6 +96,79 @@ fn corrections_split_and_rename() {
 }
 
 #[test]
+fn segments_list_their_corrections_and_keep_what_was_analysed() {
+    let corrections = Corrections {
+        starts: ["p18".into()].into(),
+        joins: ["p24".into()].into(),
+        titles: [("p20".into(), "Cheese".into())].into(),
+        ..Corrections::default()
+    };
+    let sense = run(&corrections, i64::MAX);
+    let s = &sense.segments;
+    assert_eq!(s[2].span.start, 18);
+    // The join merged the next conversation into the split-off part.
+    assert_eq!(s[3].span.start, 36);
+    assert!(!s[1].corrected());
+    assert_eq!(
+        s[2].corrections,
+        vec![
+            Correction::Start("p18".into()),
+            Correction::Join("p24".into()),
+            Correction::Title("p20".into(), "Cheese".into()),
+        ]
+    );
+    assert_eq!(s[2].title, "Cheese");
+    assert_ne!(s[2].analysed.title, "Cheese");
+    assert_eq!(s[2].analysed.title_source, TitleSource::Keyphrases);
+}
+
+#[test]
+fn a_user_topic_moves_the_segment_or_makes_a_topic() {
+    let plain = run(&Corrections::default(), i64::MAX);
+    let pump = plain.segments[0].specific;
+    let pump_name = plain.specific[pump].name.clone();
+    let corrections = Corrections {
+        labels: [
+            (
+                "p13".into(),
+                LabelChoice {
+                    label: String::new(),
+                    topic: Some(pump_name),
+                },
+            ),
+            (
+                "p26".into(),
+                LabelChoice {
+                    label: plain.broad[plain.segments[0].broad].name.clone(),
+                    topic: Some("Hedges".into()),
+                },
+            ),
+        ]
+        .into(),
+        ..Corrections::default()
+    };
+    let sense = run(&corrections, i64::MAX);
+    let s = &sense.segments;
+    // Into an existing topic, with its lane.
+    assert_eq!(s[1].specific, pump);
+    assert_eq!(s[1].broad, s[0].broad);
+    assert!(s[1].topic_by_user);
+    assert_eq!(s[1].third, 2);
+    assert_eq!(s[1].analysed.specific, plain.segments[1].specific);
+    // A new topic in the named lane.
+    let hedges = s[2].specific;
+    assert_eq!(sense.specific[hedges].name, "Hedges");
+    assert!(sense.specific[hedges].by_user);
+    assert_eq!(sense.specific[hedges].parent, Some(s[0].broad));
+    assert_eq!(s[2].broad, s[0].broad);
+    assert_eq!(sense.specific[hedges].segments, vec![2]);
+    // The cache keeps the analysis, not the user's topic.
+    let stored = crate::StoredChat::of(&sense, 0, 0, 0);
+    assert_eq!(stored.segments[2].specific, plain.segments[2].specific);
+    assert!(stored.specific.iter().all(|t| t.name != "Hedges"));
+}
+
+#[test]
 fn the_newest_messages_of_a_live_chat_are_provisional() {
     let (messages, _) = chat();
     let last = messages.last().unwrap().at;
