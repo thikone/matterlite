@@ -107,5 +107,33 @@ fn tab_switch_timings() {
             built.len()
         });
         println!("  windowed: {window_rows} rows in {window_time:?}");
+        // MapWrap's model, before and with the analysis.
+        let (plain_time, plain) = time(3, || {
+            crate::map_wrap::MapModel::build(&store, channel, None, None).len()
+        });
+        let mut posts: Vec<_> = store
+            .posts
+            .values()
+            .filter(|p| &p.channel_id == channel)
+            .collect();
+        posts.sort_by(|a, b| (a.create_at, &a.id).cmp(&(b.create_at, &b.id)));
+        let messages: Vec<mm_sense::Message> = posts
+            .into_iter()
+            .filter_map(|p| mm_sense::Message::of(p, ""))
+            .collect();
+        let sense = std::sync::Arc::new(mm_sense::analyse_words(
+            &messages,
+            &mm_sense::Corrections::default(),
+            &mm_sense::Params::default(),
+            i64::MAX,
+        ));
+        let (map_time, segments) = time(3, || {
+            crate::map_wrap::MapModel::build(&store, channel, Some(sense.clone()), None)
+                .segments
+                .len()
+        });
+        println!(
+            "  map: {plain} messages in {plain_time:?} without analysis; {segments} segments in {map_time:?}"
+        );
     }
 }

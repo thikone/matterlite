@@ -17,3 +17,38 @@ define_settings_group!(ChatSettings, settings: [
         description: "How many unpinned chat tabs stay open; opening another closes the least recently used one.",
     },
 ]);
+
+/// Sense settings (`[sense]`, MatterLite-Sense.md §14).
+pub mod sense {
+    use settings::SupportedPlatforms;
+    use settings::macros::define_settings_group;
+
+    define_settings_group!(SenseSettings, settings: [
+        show_map: ShowMap {
+            type: bool,
+            default: true,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.show_map",
+            description: "MapWrap, the chat's topic map, in place of the timeline's scrollbar.",
+        },
+        map_width: MapWidth {
+            type: usize,
+            default: 72,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.map_width",
+            description: "MapWrap's width in pixels (48 to 160).",
+        },
+        show_confidence: ShowConfidence {
+            type: bool,
+            default: true,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.show_confidence",
+            description: "A segment's strip is narrower the less sure the analysis is; off draws every strip full width.",
+        },
+    ]);
+}
+
+pub use sense::SenseSettings;

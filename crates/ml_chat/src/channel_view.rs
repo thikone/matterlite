@@ -70,6 +70,9 @@ use crate::session::{Session, SessionEvent};
 use crate::tabs::ChatKey;
 use crate::timeline::{self, Author, ChatLookup, Clock, HoleKind, Pending, ReactionChip, Row};
 use crate::timeline_list::{TimelineList, TimelineState, Viewport};
+
+#[path = "channel_map.rs"]
+mod map;
 use mm_render::EmojiRef;
 use warpui::text_layout::ClipConfig;
 
@@ -112,6 +115,10 @@ const SCROLLBAR: warpui::elements::ScrollbarWidth = warpui::elements::ScrollbarW
 pub enum ChannelAction {
     Click(Target),
     Load(HoleKind),
+    /// "Load" in a gap between loaded stretches: the posts before the one below it.
+    LoadGap(PostId),
+    /// A press on MapWrap.
+    Map(crate::map_wrap::MapAction),
     JumpToNewest,
     /// `Esc`: mark the chat read now.
     MarkRead,
@@ -181,16 +188,30 @@ struct Chat {
     /// The part of a channel the rows are built for; `None`: the newest posts, worked out at
     /// the next refresh.
     span: Option<Span>,
+    /// MapWrap's model (a channel's chat) and state.
+    map: Option<map::ChatMap>,
+    map_state: crate::map_wrap::MapState,
 }
 
 /// A row ready to draw.
 enum RowData {
-    Start { title: String, subtitle: String },
+    Start {
+        title: String,
+        subtitle: String,
+    },
     Date(String),
     NewMessages,
     Post(Box<PostData>),
-    Activity { text: String, time: String },
-    Hole(HoleKind),
+    Activity {
+        text: String,
+        time: String,
+    },
+    Hole {
+        kind: HoleKind,
+        label: String,
+        /// The post right below it.
+        below: Option<PostId>,
+    },
     ReplyCount(usize),
 }
 
@@ -374,6 +395,7 @@ impl ChannelView {
             }
             SessionEvent::ImageReady(key) => me.on_image_ready(key.clone(), ctx),
             SessionEvent::TypingChanged => ctx.notify(),
+            SessionEvent::SenseUpdated(channel) => me.on_sense_updated(channel, ctx),
             _ => {}
         });
         let account_dir = Session::as_ref(ctx)
@@ -677,6 +699,8 @@ impl ChannelView {
                     loading_older: None,
                     loading_newer: None,
                     span: None,
+                    map: None,
+                    map_state: Default::default(),
                 },
             );
         }
@@ -931,7 +955,7 @@ impl ChannelView {
         let near = |kind: HoleKind| {
             rows[first..=last]
                 .iter()
-                .any(|row| matches!(row, RowData::Hole(hole) if *hole == kind))
+                .any(|row| matches!(row, RowData::Hole { kind: hole, .. } if *hole == kind))
         };
         let due = |since: Option<Instant>| since.is_none_or(|at| at.elapsed() > LOAD_RETRY);
         let session = Session::as_ref(ctx);
@@ -1127,6 +1151,7 @@ impl ChannelView {
                 in_thread,
             },
         );
+        self.update_map(&store, ctx);
         drop(store);
         self.request_images(wanted, ctx);
         self.custom_emoji = Rc::new(custom_emoji);
@@ -1594,7 +1619,30 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
             }
             Row::Date(date) => RowData::Date(timeline::date_label(*date, today)),
             Row::NewMessages => RowData::NewMessages,
-            Row::Hole(kind) => RowData::Hole(*kind),
+            Row::Hole(kind) => {
+                let time = |row: &Row| match row {
+                    Row::Post { post, .. } => Some(post.create_at),
+                    Row::Activity { create_at, .. } => Some(*create_at),
+                    _ => None,
+                };
+                let before = rows[..index].iter().rev().find_map(time);
+                let after = rows[index + 1..].iter().find_map(time);
+                let below = rows[index + 1..].iter().find_map(|row| match row {
+                    Row::Post { post, .. } => Some(post.id.clone()),
+                    _ => None,
+                });
+                let created = channel
+                    .as_ref()
+                    .and_then(|channel| store.channels.get(channel))
+                    .map(|channel| channel.create_at);
+                let label = map::hole_label(*kind, before, after, created, clock.zone);
+                label.hash(&mut hasher);
+                RowData::Hole {
+                    kind: *kind,
+                    label,
+                    below,
+                }
+            }
             Row::ReplyCount(count) => {
                 count.hash(&mut hasher);
                 RowData::ReplyCount(*count)
@@ -1830,26 +1878,59 @@ fn render_row(
             style.chat.new_message_separator,
             style,
         ),
-        RowData::Hole(kind) => {
-            let (label, action) = match kind {
-                HoleKind::Older => ("Load older messages", Some(ChannelAction::Load(*kind))),
-                HoleKind::Newer => ("Load newer messages", Some(ChannelAction::Load(*kind))),
-                HoleKind::Gap => ("Loading missing messages…", None),
-                HoleKind::Replies => ("Loading replies…", None),
+        RowData::Hole { kind, label, below } => {
+            let action = match kind {
+                HoleKind::Older | HoleKind::Newer => Some(ChannelAction::Load(*kind)),
+                HoleKind::Gap => below.clone().map(ChannelAction::LoadGap),
+                HoleKind::Replies => None,
             };
-            let length = label.chars().count();
-            let mut text = Text::new_inline(label, style.font, style.size - 1.);
-            text = match action {
-                Some(action) => text
-                    .with_color(style.palette.link)
-                    .with_clickable_char_range(0..length, move |_, ctx, _| {
-                        ctx.dispatch_typed_action(action.clone())
-                    }),
-                None => text.with_color(style.muted),
+            let mut row = Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Shrinkable::new(
+                        1.,
+                        Text::new(label.clone(), style.font, style.size - 1.)
+                            .with_color(style.muted)
+                            .finish(),
+                    )
+                    .finish(),
+                );
+            if let Some(action) = action {
+                let text = "Load";
+                row.add_child(
+                    Container::new(
+                        Text::new_inline(text, style.font, style.size - 1.)
+                            .with_color(style.palette.link)
+                            .with_style(Properties::default().weight(Weight::Bold))
+                            .with_clickable_char_range(0..text.len(), move |_, ctx, _| {
+                                ctx.dispatch_typed_action(action.clone())
+                            })
+                            .finish(),
+                    )
+                    .with_padding_left(12.)
+                    .finish(),
+                );
+            }
+            let dashed = Border {
+                dash: Some(warpui::scene::Dash {
+                    dash_length: 4.,
+                    gap_length: 3.,
+                    force_consistent_gap_length: true,
+                }),
+                ..Border::all(1.).with_border_color(fade(style.muted, 0.6))
             };
-            Container::new(Align::new(text.finish()).finish())
-                .with_vertical_padding(10.)
-                .finish()
+            Container::new(
+                Container::new(row.finish())
+                    .with_horizontal_padding(12.)
+                    .with_vertical_padding(10.)
+                    .with_background_color(fade(style.muted, 0.06))
+                    .with_border(dashed)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+                    .finish(),
+            )
+            .with_horizontal_padding(SIDE_PADDING)
+            .with_vertical_padding(8.)
+            .finish()
         }
         RowData::Activity { text, time } => {
             let doc = activity_doc(shared, text);
@@ -2503,16 +2584,34 @@ impl View for ChannelView {
                 Appearance::as_ref(app),
             )
         });
+        let map = self.render_map(chat, &style, app);
         let timeline = Scrollable::vertical(
             self.scroll_state.clone(),
             list.finish_scrollable(),
-            SCROLLBAR,
+            if map.is_some() {
+                warpui::elements::ScrollbarWidth::None
+            } else {
+                SCROLLBAR
+            },
             fade(style.text, 0.25).into(),
             fade(style.text, 0.45).into(),
             warpui::elements::Fill::None,
         )
         .finish();
         let timeline = Container::new(timeline).with_padding_bottom(10.).finish();
+        let mut map_tooltip = None;
+        let timeline = match map {
+            Some((map, tooltip)) => {
+                map_tooltip = tooltip;
+                Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_child(Shrinkable::new(1., timeline).finish())
+                    .with_child(map)
+                    .finish()
+            }
+            None => timeline,
+        };
         let timeline = match self.active_filter() {
             Some(filter) => Flex::column()
                 .with_main_axis_size(MainAxisSize::Max)
@@ -2560,6 +2659,9 @@ impl View for ChannelView {
                     warpui::elements::ChildAnchor::BottomMiddle,
                 ),
             );
+        }
+        if let Some((tooltip, positioning)) = map_tooltip {
+            stack.add_positioned_overlay_child(tooltip, positioning);
         }
         if let Some(menu) = &self.menu {
             stack.add_positioned_overlay_child(
@@ -2633,6 +2735,14 @@ impl TypedActionView for ChannelView {
                 };
                 Session::as_ref(ctx).send(command);
             }
+            ChannelAction::LoadGap(post) => {
+                let Some(channel) = channel else { return };
+                Session::as_ref(ctx).send(Command::LoadAround {
+                    channel,
+                    post: post.clone(),
+                });
+            }
+            ChannelAction::Map(action) => self.on_map_action(action, ctx),
             ChannelAction::JumpToNewest => {
                 self.jump_to_bottom(ctx);
                 // Opened at the first unread post: the newest page may not be loaded yet.

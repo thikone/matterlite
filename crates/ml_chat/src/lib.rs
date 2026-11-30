@@ -19,6 +19,7 @@ mod format;
 pub mod history;
 mod history_pane;
 mod login_view;
+mod map_wrap;
 mod message;
 #[cfg(test)]
 mod perf_tests;
@@ -40,6 +41,7 @@ pub use session::{Session, SessionEvent, SessionState};
 /// Registers the session model and the keybindings. Secure storage must be registered first.
 pub fn init(app: &mut warpui::AppContext) {
     settings::ChatSettings::register(app);
+    settings::SenseSettings::register(app);
     app.add_singleton_model(|_| Session::new(warp_core::paths::servers_dir()));
     app.add_singleton_model(account_theme::AccountThemeFollower::new);
     root_view::init(app);

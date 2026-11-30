@@ -139,6 +139,28 @@ impl TimelineState {
         }
     }
 
+    /// About how many rows a page shows: the viewport over the measured rows' average height.
+    pub fn page_rows(&self) -> f32 {
+        let inner = self.0.borrow();
+        let (sum, count) = inner
+            .heights
+            .values()
+            .fold((0., 0), |(sum, count), (_, _, height)| {
+                (sum + height, count + 1)
+            });
+        let average = if count == 0 {
+            ESTIMATED_HEIGHT
+        } else {
+            sum / count as f32
+        };
+        (inner.viewport_height / average.max(1.)).max(1.)
+    }
+
+    /// The key of row `index`.
+    pub fn key_at(&self, index: usize) -> Option<RowKey> {
+        self.0.borrow().rows.get(index).map(|(key, _)| key.clone())
+    }
+
     /// Forgets the measured heights (theme, font or zoom changed).
     pub fn clear_heights(&self) {
         self.0.borrow_mut().heights.clear();

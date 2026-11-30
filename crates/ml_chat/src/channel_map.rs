@@ -1,0 +1,336 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+//! The chat view's MapWrap (MatterLite-Sense.md §4): keeping a chat's [`MapModel`] current,
+//! drawing the map beside the timeline, and moving the chat when the map is used.
+
+use std::rc::Rc;
+use std::time::Duration;
+
+use mm_model::{ChannelId, PostId};
+use mm_store::{Key, Store};
+use warp_core::ui::appearance::Appearance;
+use warpui::elements::{
+    ChildAnchor, ConstrainedBox, Element, OffsetPositioning, ParentAnchor, ParentOffsetBounds,
+};
+use warpui::ui_components::components::UiComponent as _;
+use warpui::{AppContext, SingletonEntity as _, ViewContext};
+
+use super::{ChannelAction, ChannelView, Chat, RowData, RowStyle};
+use crate::map_wrap::{self, GapKind, MapAction, MapColors, MapModel, MapWrap};
+use crate::session::Session;
+use crate::settings::SenseSettings;
+use crate::tabs::ChatKey;
+use crate::timeline::{self, RowKey};
+use settings::Setting as _;
+
+/// Holding an arrow: the first repeat after this, then one per [`ARROW_REPEAT`] (§4.2).
+const ARROW_DELAY: Duration = Duration::from_millis(400);
+const ARROW_REPEAT: Duration = Duration::from_millis(120);
+/// A gap's "not loaded" row is shown this far below the top.
+const HOLE_OFFSET: f32 = 40.;
+
+/// A tooltip and where it goes.
+pub(super) type Tooltip = (Box<dyn Element>, OffsetPositioning);
+
+/// What a chat's map was built from; it is built again when this changes.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct MapKey {
+    sense: usize,
+    posts: usize,
+    ranges: Vec<(Key, Key, bool, bool)>,
+    last_viewed_at: Option<i64>,
+}
+
+/// A chat's map and what it was built from.
+pub(super) struct ChatMap {
+    pub(super) key: MapKey,
+    pub(super) model: Rc<MapModel>,
+}
+
+impl ChannelView {
+    /// Builds the open channel's map again if its analysis, loaded history or "New messages"
+    /// line changed.
+    pub(super) fn update_map(&mut self, store: &Store, ctx: &mut ViewContext<Self>) {
+        let Some(ChatKey::Channel(channel)) = self.key.clone() else {
+            return;
+        };
+        let sense = Session::as_ref(ctx)
+            .sense()
+            .and_then(|sense| sense.read().ok()?.get(&channel).cloned());
+        let Some(chat) = self.chats.get_mut(&ChatKey::Channel(channel.clone())) else {
+            return;
+        };
+        let timeline = store.timelines.get(&channel);
+        let key = MapKey {
+            sense: sense
+                .as_ref()
+                .map_or(0, |sense| std::sync::Arc::as_ptr(sense) as usize),
+            posts: timeline.map_or(0, |t| t.len()),
+            ranges: timeline.map_or_else(Vec::new, |t| {
+                t.ranges()
+                    .iter()
+                    .map(|r| (r.oldest.clone(), r.newest.clone(), r.recent, r.start))
+                    .collect()
+            }),
+            last_viewed_at: chat.last_viewed_at,
+        };
+        if chat.map.as_ref().is_some_and(|map| map.key == key) {
+            return;
+        }
+        let started = std::time::Instant::now();
+        let model = MapModel::build(store, &channel, sense, chat.last_viewed_at);
+        log::debug!(
+            "map of {channel}: {} messages, {} segments, {} gaps in {:.1} ms",
+            model.len(),
+            model.segments.len(),
+            model.gaps.len(),
+            started.elapsed().as_secs_f64() * 1000.
+        );
+        chat.map = Some(ChatMap {
+            key,
+            model: Rc::new(model),
+        });
+    }
+
+    /// A chat's analysis changed: its map again, if it is on screen.
+    pub(super) fn on_sense_updated(&mut self, channel: &ChannelId, ctx: &mut ViewContext<Self>) {
+        if self.key != Some(ChatKey::Channel(channel.clone())) {
+            return;
+        }
+        let Some(store) = Session::as_ref(ctx).store().cloned() else {
+            return;
+        };
+        let Ok(store) = store.read() else {
+            return;
+        };
+        self.update_map(&store, ctx);
+        drop(store);
+        ctx.notify();
+    }
+
+    /// The map beside the timeline and its tooltip, when the chat shows one: a channel's chat
+    /// that doesn't fit on the screen or misses history (§4.6), with MapWrap on.
+    pub(super) fn render_map(
+        &self,
+        chat: &Chat,
+        style: &RowStyle,
+        app: &AppContext,
+    ) -> Option<(Box<dyn Element>, Option<Tooltip>)> {
+        if !matches!(self.key, Some(ChatKey::Channel(_))) {
+            return None;
+        }
+        let settings = SenseSettings::as_ref(app);
+        if !*settings.show_map.value() {
+            return None;
+        }
+        let model = chat.map.as_ref()?.model.clone();
+        if model.is_empty() && model.gaps.is_empty() {
+            return None;
+        }
+        // The posts on screen: the band, and how many a page holds.
+        let rows = &self.shared.rows;
+        let visible = rows
+            .get(chat.viewport.first..=chat.viewport.last.min(rows.len().saturating_sub(1)))
+            .unwrap_or(&[]);
+        let times: Vec<i64> = visible
+            .iter()
+            .filter_map(|row| match row {
+                RowData::Post(data) => Some(data.post.create_at),
+                _ => None,
+            })
+            .collect();
+        let per_page = chat.list.page_rows();
+        let partial = chat
+            .span
+            .as_ref()
+            .is_some_and(|s| s.from.is_some() || s.to.is_some());
+        if model.gaps.is_empty() && !partial && (model.len() as f32) < 1.5 * per_page {
+            return None;
+        }
+        let band = match (times.first(), times.last()) {
+            (Some(&first), Some(&last)) => model.ranks_between(first, last),
+            _ => None,
+        };
+        let appearance = Appearance::as_ref(app);
+        let background = appearance.theme().background().into_solid();
+        let luminance =
+            0.299 * background.r as f32 + 0.587 * background.g as f32 + 0.114 * background.b as f32;
+        let colors = MapColors {
+            dark: luminance < 128.,
+            text: style.text,
+            muted: style.muted,
+            background,
+            mark: style.chat.new_message_separator,
+        };
+        let width = (*settings.map_width.value()).clamp(48, 160) as f32;
+        let map = MapWrap::new(
+            model.clone(),
+            chat.map_state.clone(),
+            colors,
+            style.font,
+            style.size - 3.,
+            band,
+            per_page,
+            *settings.show_confidence.value(),
+            |action, ctx| ctx.dispatch_typed_action(ChannelAction::Map(action)),
+        )
+        .finish();
+        let map = ConstrainedBox::new(map).with_width(width).finish();
+        let tooltip = map_wrap::tooltip(&model, &chat.map_state, width).map(|lines| {
+            let hover = chat.map_state.hover().unwrap_or_default();
+            let element = appearance
+                .ui_builder()
+                .tool_tip(lines.join("\n"))
+                .build()
+                .finish();
+            let positioning = OffsetPositioning::offset_from_parent(
+                pathfinder_geometry::vector::vec2f(
+                    -width - 8.,
+                    hover.y() - chat.map_state.offset(),
+                ),
+                ParentOffsetBounds::WindowByPosition,
+                ParentAnchor::TopRight,
+                ChildAnchor::TopRight,
+            );
+            (element, positioning)
+        });
+        Some((map, tooltip))
+    }
+
+    pub(super) fn on_map_action(&mut self, action: &MapAction, ctx: &mut ViewContext<Self>) {
+        match action {
+            MapAction::Jump(post) => {
+                self.show_post(post, ctx);
+            }
+            MapAction::Scrub(at) => self.scroll_to_time(*at, ctx),
+            MapAction::Gap(index) => self.show_gap(*index, ctx),
+            MapAction::ArrowHeld => self.repeat_arrow(ARROW_DELAY, ctx),
+        }
+    }
+
+    /// Keeps scrolling the map while an arrow is held.
+    fn repeat_arrow(&mut self, delay: Duration, ctx: &mut ViewContext<Self>) {
+        let _ = ctx.spawn(
+            async move { warpui::r#async::Timer::after(delay).await },
+            |me, _, ctx| {
+                let Some(chat) = me.chat() else { return };
+                let Some(up) = chat.map_state.arrow_held() else {
+                    return;
+                };
+                let step = 0.4 * chat.map_state.height();
+                chat.map_state.scroll_by(if up { -step } else { step });
+                ctx.notify();
+                me.repeat_arrow(ARROW_REPEAT, ctx);
+            },
+        );
+    }
+
+    /// The first post at or after `at` at the top of the timeline, without a flash
+    /// (dragging the band, scrubbing). The rows move there if they hold another part of the
+    /// chat.
+    fn scroll_to_time(&mut self, at: i64, ctx: &mut ViewContext<Self>) {
+        let Some(post) = self.post_at(at, ctx) else {
+            return;
+        };
+        let in_rows = |me: &Self| {
+            me.shared
+                .rows
+                .iter()
+                .any(|row| matches!(row, RowData::Post(data) if data.post.id == post))
+        };
+        if !in_rows(self) && self.bring_into_rows(&post, ctx) {
+            self.refresh(ctx);
+        }
+        let Some(chat) = self.key.clone().and_then(|key| self.chats.get_mut(&key)) else {
+            return;
+        };
+        chat.list.scroll_to(RowKey::Post(post), 0.);
+        chat.jump_to_new = false;
+        ctx.notify();
+    }
+
+    /// The channel's first loaded post at or after `at` (else its newest).
+    fn post_at(&self, at: i64, ctx: &ViewContext<Self>) -> Option<PostId> {
+        let Some(ChatKey::Channel(channel)) = &self.key else {
+            return None;
+        };
+        let store = Session::as_ref(ctx).store()?.read().ok()?;
+        let timeline = store.timelines.get(channel)?;
+        timeline
+            .keys_after(&(at, PostId::default()))
+            .next()
+            .or(timeline.newest())
+            .map(|key| key.1.clone())
+    }
+
+    /// A gap's "not loaded" row in view (§4.5): the rows move to the part of the chat next
+    /// to it, and the list to the row.
+    fn show_gap(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        let Some(chat) = self.chat() else { return };
+        let Some(map) = &chat.map else { return };
+        let Some(gap) = map.model.gaps.get(index).cloned() else {
+            return;
+        };
+        if gap.kind == GapKind::Newer || gap.rank >= map.model.len() {
+            self.jump_to_bottom(ctx);
+            return;
+        }
+        let at = map.model.times[gap.rank];
+        self.scroll_to_time(at, ctx);
+        let Some(post) = self.post_at(at, ctx) else {
+            return;
+        };
+        let rows = &self.shared.rows;
+        let Some(row) = rows
+            .iter()
+            .position(|row| matches!(row, RowData::Post(data) if data.post.id == post))
+        else {
+            return;
+        };
+        let Some(hole) = (row.saturating_sub(3)..row)
+            .rev()
+            .find(|&i| matches!(rows[i], RowData::Hole { .. }))
+        else {
+            return;
+        };
+        let Some(chat) = self.key.clone().and_then(|key| self.chats.get_mut(&key)) else {
+            return;
+        };
+        if let Some(key) = chat.list.key_at(hole) {
+            chat.list.scroll_to(key, HOLE_OFFSET);
+        }
+        ctx.notify();
+    }
+}
+
+/// A "not loaded" row's text (§4.5).
+pub(super) fn hole_label(
+    kind: timeline::HoleKind,
+    before: Option<i64>,
+    after: Option<i64>,
+    created: Option<i64>,
+    zone: mm_store::Zone,
+) -> String {
+    let month = |at: i64| zone.date(at).format("%B %Y").to_string();
+    match kind {
+        timeline::HoleKind::Older => match created.filter(|&at| at > 0) {
+            Some(at) => format!("Older history not loaded (the chat started {})", month(at)),
+            None => "Older history not loaded".to_owned(),
+        },
+        timeline::HoleKind::Newer => "Newer messages not loaded".to_owned(),
+        timeline::HoleKind::Gap => match (before, after) {
+            (Some(a), Some(b)) if month(a) == month(b) => {
+                format!("Messages not loaded in {}", month(a))
+            }
+            (Some(a), Some(b)) => {
+                format!("Messages not loaded between {} and {}", month(a), month(b))
+            }
+            _ => "Messages not loaded".to_owned(),
+        },
+        timeline::HoleKind::Replies => "Loading replies…".to_owned(),
+    }
+}
+
+#[cfg(test)]
+#[path = "channel_map_tests.rs"]
+mod tests;

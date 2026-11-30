@@ -421,6 +421,13 @@ at the segment's first message with the permalink flash.
   (`ChannelView::show_post`, about a millisecond), and only a post that isn't cached is loaded
   with `Command::LoadAround`. Dragging the viewport band jumps on every step, so it relies on
   that cost staying small.
+- As built (M5 step 3): `MapModel` is built on the UI thread, since it takes 1.2 ms for the
+  long chat (0.6 ms before its analysis) and is rebuilt only when the chat's analysis,
+  loaded ranges, post count or "New messages" line change; ranks come from message times
+  (the timeline's band from its visible posts' times), so no `PostId → rank` map is
+  needed. The lane palette is `map_wrap::topic_color` (16 colours, lightened on dark
+  themes), not a `ChatColors` field. Messages per page are the viewport over the measured
+  rows' average height.
 - Whole-chat models (`MapModel`, the Outline rows, the Calendar's `CalendarModel`, the
   `PostId → rank` index) are built off the UI thread from a snapshot; the UI thread builds
   only the window's rows. Sense's own changes (`SenseUpdated`, topic focus, dimming) refresh

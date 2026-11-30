@@ -4539,6 +4539,7 @@ dependencies = [
  "mm_emoji",
  "mm_model",
  "mm_render",
+ "mm_sense",
  "mm_store",
  "mm_sync",
  "pathfinder_geometry",
