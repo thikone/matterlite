@@ -261,8 +261,9 @@ impl ChannelView {
         let Some(chat) = self.key.clone().and_then(|key| self.chats.get_mut(&key)) else {
             return;
         };
-        chat.list.scroll_to(RowKey::Post(post), 0.);
+        chat.list.scroll_to(RowKey::Post(post.clone()), 0.);
         chat.jump_to_new = false;
+        self.shown = Some(post);
         ctx.notify();
     }
 

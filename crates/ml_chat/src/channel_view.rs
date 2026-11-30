@@ -382,8 +382,11 @@ pub struct ChannelView {
     topic_menu: Option<topics::TopicMenu>,
     naming: Option<topics::Naming>,
     name_editor: ViewHandle<EditorView>,
-    /// The first post on screen, as last reported (`ChannelEvent::TopPost`).
+    /// The message being read, as last reported (`ChannelEvent::TopPost`).
     top_post: Option<PostId>,
+    /// The post last shown by a jump (History, MapWrap, a link, scrubbing): it is the one
+    /// being read while it stays on screen.
+    shown: Option<PostId>,
 }
 
 impl ChannelView {
@@ -540,6 +543,7 @@ impl ChannelView {
             naming: None,
             name_editor,
             top_post: None,
+            shown: None,
         }
     }
 
@@ -641,6 +645,9 @@ impl ChannelView {
         chat.list.scroll_to(key, SHOW_POST_OFFSET);
         // Showing a post replaces the jump to the "New messages" line.
         chat.jump_to_new = false;
+        self.shown = Some(post.clone());
+        // Already on screen, the list may not move: report it now.
+        self.report_top(ctx);
         self.flash = Some(post.clone());
         self.flashes += 1;
         let flashes = self.flashes;
@@ -990,15 +997,24 @@ impl ChannelView {
         if self.key.as_ref() == Some(key) {
             self.load_if_near_an_end(ctx);
             self.fit_rows(ctx);
-            // The Outline's current row follows the chat's top message.
-            if self.mode == ChatMode::Tab
-                && matches!(key, ChatKey::Channel(_))
-                && let Some(top) = self.top_post()
-                && self.top_post.as_ref() != Some(&top)
-            {
-                self.top_post = Some(top.clone());
-                ctx.emit(ChannelEvent::TopPost(top));
+            // A shown post scrolled away no longer stands for what is being read.
+            if let Some(shown) = &self.shown {
+                let rows = &self.shared.rows;
+                let on_screen = self.chat().is_some_and(|chat| {
+                    rows.get(
+                        chat.viewport.first..=chat.viewport.last.min(rows.len().saturating_sub(1)),
+                    )
+                    .is_some_and(|rows| {
+                        rows.iter()
+                            .any(|row| matches!(row, RowData::Post(data) if data.post.id == *shown))
+                    })
+                });
+                if !on_screen {
+                    self.shown = None;
+                }
             }
+            // The Outline's current row follows the message being read.
+            self.report_top(ctx);
             if at_bottom_changed {
                 ctx.notify();
             }

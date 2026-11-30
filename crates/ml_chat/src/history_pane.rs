@@ -99,7 +99,11 @@ pub enum HistoryEvent {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HistoryAction {
     ToggleMonth(Month),
-    Show(PostId),
+    /// A click on line `line`: shows its post in the chat, and the line is the current one.
+    Show {
+        post: PostId,
+        line: usize,
+    },
     LoadOlder,
     SearchServer,
     /// The focus menu.
@@ -216,6 +220,9 @@ pub struct HistoryPane {
     /// The timeline's top message, and the line holding it.
     current_post: Option<PostId>,
     current: Option<usize>,
+    /// The line clicked for `current_post`: it stays the current line (a topic's heading and
+    /// its first segment, or a matching message, share their post with other lines).
+    chosen: Option<usize>,
     /// The chat's analysis, focus and what the focus bar says.
     sense: Option<Arc<ChatSense>>,
     focus: Option<TopicFocus>,
@@ -331,6 +338,7 @@ impl HistoryPane {
             selected: None,
             current_post: None,
             current: None,
+            chosen: None,
             sense: None,
             focus: None,
             focus_summary: String::new(),
@@ -375,6 +383,7 @@ impl HistoryPane {
             return;
         }
         self.current_post = Some(post);
+        self.chosen = None;
         let before = self.current;
         self.update_current(ctx);
         if (reveal || self.current != before)
@@ -518,6 +527,13 @@ impl HistoryPane {
 
     /// The line holding the timeline's top message.
     fn update_current(&mut self, ctx: &ViewContext<Self>) {
+        if let Some(line) = self.chosen
+            && self.lines.get(line).and_then(Line::post) == self.current_post.as_ref()
+        {
+            self.current = Some(line);
+            return;
+        }
+        self.chosen = None;
         self.current = None;
         let Some(post) = &self.current_post else {
             return;
@@ -847,6 +863,7 @@ impl HistoryPane {
                     &lines[index],
                     mouse_states[index].clone(),
                     LineState {
+                        index,
                         selected: selected.as_ref(),
                         current: current == Some(index),
                         dim: dim.get(index).copied().unwrap_or(false),
@@ -1151,6 +1168,7 @@ fn dot(color: warpui::color::ColorU) -> Box<dyn Element> {
 /// How a line is drawn beyond its content.
 #[derive(Clone, Copy)]
 struct LineState<'a> {
+    index: usize,
     selected: Option<&'a PostId>,
     /// Holds the timeline's top message.
     current: bool,
@@ -1168,6 +1186,7 @@ fn render_line(
 ) -> Box<dyn Element> {
     let font = palette.font;
     let size = palette.size - 2.;
+    let index = state.index;
     let faint = |color: warpui::color::ColorU| {
         if state.dim { fade(color, 0.35) } else { color }
     };
@@ -1286,7 +1305,12 @@ fn render_line(
                 container.finish()
             })
             .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Show(post.clone())))
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(HistoryAction::Show {
+                    post: post.clone(),
+                    line: index,
+                })
+            })
             .finish()
         }
         Line::Day {
@@ -1318,7 +1342,12 @@ fn render_line(
                 container.finish()
             })
             .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Show(post.clone())))
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(HistoryAction::Show {
+                    post: post.clone(),
+                    line: index,
+                })
+            })
             .finish()
         }
         Line::Post(post) => {
@@ -1408,7 +1437,12 @@ fn render_line(
                 container.finish()
             })
             .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Show(id.clone())))
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(HistoryAction::Show {
+                    post: id.clone(),
+                    line: index,
+                })
+            })
             .finish()
         }
         Line::LoadOlder => Hoverable::new(mouse_state, {
@@ -1608,8 +1642,11 @@ impl TypedActionView for HistoryPane {
                 self.save_open(&channel, open, ctx);
                 self.refresh(ctx);
             }
-            HistoryAction::Show(post) => {
+            HistoryAction::Show { post, line } => {
                 self.selected = Some(post.clone());
+                self.current_post = Some(post.clone());
+                self.chosen = Some(*line);
+                self.current = Some(*line);
                 ctx.emit(HistoryEvent::ShowPost(post.clone()));
                 ctx.notify();
             }

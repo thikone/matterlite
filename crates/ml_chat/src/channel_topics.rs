@@ -735,16 +735,44 @@ impl ChannelView {
     }
 
     /// The first post on screen.
+    /// The message being read: the post just shown (from History, MapWrap, a jump) while it
+    /// is on screen, else the first post at or below the reading line, where shown posts land
+    /// (`SHOW_POST_OFFSET` from the top; the posts above it are context, often the previous
+    /// topic's end).
     pub(super) fn top_post(&self) -> Option<PostId> {
         let chat = self.chat()?;
-        self.shared
-            .rows
-            .get(chat.viewport.first..)?
-            .iter()
-            .find_map(|row| match row {
-                RowData::Post(data) => Some(data.post.id.clone()),
-                _ => None,
-            })
+        let rows = &self.shared.rows;
+        let post = |row: &RowData| match row {
+            RowData::Post(data) => Some(data.post.id.clone()),
+            _ => None,
+        };
+        let last = chat.viewport.last.min(rows.len().checked_sub(1)?);
+        let visible = rows.get(chat.viewport.first..=last)?;
+        if let Some(shown) = &self.shown
+            && visible.iter().filter_map(post).any(|id| id == *shown)
+        {
+            return Some(shown.clone());
+        }
+        let from = chat
+            .list
+            .row_at(super::SHOW_POST_OFFSET)
+            .map_or(chat.viewport.first, |(index, _, _)| index);
+        rows.get(from..=last)
+            .and_then(|rows| rows.iter().find_map(post))
+            .or_else(|| visible.iter().find_map(post))
+    }
+
+    /// Tells the Outline the message being read, when it changed (tab chats of channels).
+    pub(super) fn report_top(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.mode != super::ChatMode::Tab || !matches!(self.key, Some(ChatKey::Channel(_))) {
+            return;
+        }
+        if let Some(top) = self.top_post()
+            && self.top_post.as_ref() != Some(&top)
+        {
+            self.top_post = Some(top.clone());
+            ctx.emit(super::ChannelEvent::TopPost(top));
+        }
     }
 
     /// Alt+PageUp/PageDown: the previous or next segment (of the focus, when there is one),

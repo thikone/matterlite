@@ -454,8 +454,9 @@ pub fn newest_month(entries: &[Entry]) -> Option<Month> {
     })
 }
 
-/// The line holding `post` (the timeline's top message): its segment's line (a segment row
-/// before its episode's heading), its day, or its month when that is closed.
+/// The line holding `post` (the message being read): its own line when it is a matching
+/// message, else its segment's line (a segment row before its episode's heading), its day,
+/// or its episode's month when that is closed.
 pub fn current_line(
     entries: &[Entry],
     sense: Option<&ChatSense>,
@@ -463,6 +464,12 @@ pub fn current_line(
     at: i64,
     clock: &Clock,
 ) -> Option<usize> {
+    if let Some(index) = entries
+        .iter()
+        .position(|entry| matches!(entry, Entry::Message { post: p, .. } if p == post))
+    {
+        return Some(index);
+    }
     let date = clock.zone.date(at);
     let segment = sense.and_then(|sense| sense.segment_of(post));
     // A closed month stands for its episodes: the month of the episode holding the post.

@@ -254,6 +254,17 @@ fn the_current_line_is_the_top_message_s_segment() {
         current_line(&lines, Some(&sense), &"p5".into(), at(5), &clock),
         Some(0)
     );
+    // Searching: a matching message is its own current line; its neighbours, their segment's.
+    let matches: HashSet<PostId> = ["p12", "p27", "p31"].into_iter().map(PostId::from).collect();
+    let found = build(Some(&sense), Some(&matches), None, &OpenMonths::default());
+    assert_eq!(
+        current_line(&found, Some(&sense), &"p27".into(), at(27), &clock),
+        Some(6)
+    );
+    assert_eq!(
+        current_line(&found, Some(&sense), &"p28".into(), at(28), &clock),
+        Some(5)
+    );
     let days = build(None, None, None, &OpenMonths::default());
     assert_eq!(
         current_line(&days, None, &"p35".into(), at(35), &clock),
