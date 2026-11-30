@@ -2,37 +2,48 @@
 // Layout modelled on warp-terminal `app/src/workspace/view/session_history.rs` @ 5bb7bcc6a
 // (search field and toggle bar over date groups of one-line rows); the code is new.
 
-//! The tool panel's History tab (MatterLite.md §10.8): the active chat's loaded messages,
-//! one line each, grouped by day (Today and Yesterday open, older days closed, what the user
-//! opens or closes kept per chat). The search field matches message text, file names and
-//! authors: plain queries through the cache's word index plus a literal scan, regex and
-//! case-sensitive ones by scanning. Days with matches open and show their count, the others
-//! hide. A click (or Enter on the selection) shows the message in the chat; "Filter the chat"
-//! makes the chat show only the matches. The footer says what part of the history is here.
-//! "Search older on server" (or Enter with no local match while older history isn't here)
-//! runs the query on the server, in the chat; its matches join their days, marked "server".
-//! Regex and case-sensitive queries can't (the server's search is word-based).
+//! The tool panel's History tab (MatterLite.md §10.8, MatterLite-Sense.md §6): the active
+//! chat's **Outline**, oldest at the top: its episodes grouped by month (a one-segment episode
+//! by its title, a longer one by its topic with its segments below), or, before the chat is
+//! analysed, its days. The newest month is open; what the user opens or closes is kept per
+//! chat. The row holding the timeline's top message is highlighted and kept in view; a click
+//! shows a row's first message in the chat.
+//!
+//! The search field matches messages (💬: text, file names and authors; plain queries through
+//! the cache's word index plus a literal scan, regex and case-sensitive ones by scanning) and
+//! topics and dates (◆: segment titles, topic names, typed dates). Topics and days with
+//! matches show, with the matching messages as their children; "Filter the chat" makes the
+//! chat show only the matching messages. "Search older on server" (or Enter with no local
+//! match while older history isn't here) runs the query on the server, in the chat; its
+//! matches join the Outline, marked "server". Regex and case-sensitive queries can't (the
+//! server's search is word-based).
+//!
+//! The focus bar picks a topic focus (shared with the timeline and MapWrap through the
+//! session) and steps through its segments; the footer says what part of the history is here
+//! and what the analysis is.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::NaiveDate;
+use chrono::Datelike as _;
 use diesel::sqlite::SqliteConnection;
 use ml_editor::NavigationKey;
 use ml_workspace::{
     Matcher, SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec,
 };
 use mm_model::{ChannelId, PostId};
+use mm_sense::ChatSense;
 use mm_store::StoreDelta;
 use mm_sync::Command;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warpui::elements::{
-    ChildView, ConstrainedBox, Container, CrossAxisAlignment, Empty, Flex, Hoverable, MainAxisSize,
-    MouseStateHandle, ParentElement, ScrollStateHandle, Scrollable, ScrollableElement as _,
-    Shrinkable, Text, UniformList, UniformListState,
+    ChildAnchor, ChildView, ConstrainedBox, Container, CrossAxisAlignment, Dismiss, Empty,
+    Expanded, Flex, Hoverable, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentElement,
+    PositionedElementAnchor, PositionedElementOffsetBounds, Rect, SavePosition, ScrollStateHandle,
+    Scrollable, ScrollableElement as _, Shrinkable, Stack, Text, UniformList, UniformListState,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
@@ -43,19 +54,31 @@ use warpui::{
 };
 
 use crate::chats_view::{fade, icon};
-use crate::history::{self, OpenDays};
+use crate::history;
+use crate::map_wrap::{is_dark, topic_color};
 use crate::message::Palette;
+use crate::outline::{self, Entry, Month, OpenMonths, TopicFocus};
 use crate::session::{Session, SessionEvent};
 use crate::timeline::{ChatLookup, Clock};
 
 const LINE_HEIGHT: f32 = 26.;
 const TIME_WIDTH: f32 = 64.;
 const AUTHOR_WIDTH: f32 = 84.;
+/// A topic row's day and time: "24 10:02".
+const WHEN_WIDTH: f32 = 72.;
+/// A segment row's title under its episode's: past the dot and a little more.
+const TOPIC_INDENT: f32 = 26.;
 /// Characters kept of a message for its line.
 const EXCERPT_CHARS: usize = 200;
 /// Word-index hits read per query.
 const FTS_LIMIT: i64 = 2000;
+const MESSAGES_TOGGLE: &str = "messages";
+const TOPICS_TOGGLE: &str = "topics";
 const FILTER_TOGGLE: &str = "filter_chat";
+/// The saved position of the focus button (the focus menu opens under it).
+const FOCUS_POSITION: &str = "ml_chat:history:focus";
+const FOCUS_MENU_WIDTH: f32 = 300.;
+const FOCUS_MENU_HEIGHT: f32 = 360.;
 
 /// What the chat shows while "Filter the chat" is on.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,10 +98,19 @@ pub enum HistoryEvent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum HistoryAction {
-    ToggleDay(NaiveDate),
+    ToggleMonth(Month),
     Show(PostId),
     LoadOlder,
     SearchServer,
+    /// The focus menu.
+    ToggleFocusMenu,
+    CloseFocusMenu,
+    SetFocus(Option<TopicFocus>),
+    /// The previous or next segment of the focus.
+    Step {
+        forward: bool,
+    },
+    Reanalyse,
 }
 
 /// Where the server pass of a query stands.
@@ -96,18 +128,35 @@ enum Server {
 
 #[derive(Clone, Debug)]
 enum Line {
-    Day {
-        date: NaiveDate,
-        label: String,
+    Month {
+        month: Month,
         count: usize,
-        /// Matches of the query in the day.
         matches: Option<usize>,
         open: bool,
+    },
+    Topic(Box<TopicLine>),
+    Day {
+        post: PostId,
+        label: String,
+        count: usize,
+        matches: Option<usize>,
     },
     Post(Box<PostLine>),
     LoadOlder,
     Note(String),
     Server(Server),
+}
+
+#[derive(Clone, Debug)]
+struct TopicLine {
+    post: PostId,
+    /// "24 10:02".
+    when: String,
+    title: String,
+    colour: usize,
+    corrected: bool,
+    child: bool,
+    matches: Option<usize>,
 }
 
 #[derive(Clone, Debug)]
@@ -121,19 +170,60 @@ struct PostLine {
     system: bool,
     /// Found by the server search, not in the loaded history.
     from_server: bool,
+    /// Under a topic or day (1) or a segment of a longer episode (2).
+    depth: u8,
+}
+
+impl Line {
+    /// The post a click on the line shows.
+    fn post(&self) -> Option<&PostId> {
+        match self {
+            Line::Topic(topic) => Some(&topic.post),
+            Line::Day { post, .. } => Some(post),
+            Line::Post(post) => Some(&post.id),
+            _ => None,
+        }
+    }
+}
+
+/// An entry of the focus menu: the focus it sets and how it reads.
+#[derive(Clone, Debug)]
+struct FocusItem {
+    focus: Option<TopicFocus>,
+    label: String,
+    /// Indented under its broad topic.
+    child: bool,
+    colour: Option<usize>,
 }
 
 pub struct HistoryPane {
     search: ViewHandle<SearchBarView>,
     channel: Option<ChannelId>,
     lines: Rc<Vec<Line>>,
+    /// Each line's Outline entry (a placeholder for the other lines).
+    entries: Vec<Entry>,
+    /// Lines outside the topic focus, drawn faint.
+    dim: Rc<Vec<bool>>,
     footer: String,
-    open: HashMap<ChannelId, OpenDays>,
-    /// Matches of the current query in the current chat; `None` without a query.
+    /// "Sense: no model · 37 segments".
+    sense_footer: String,
+    open: HashMap<ChannelId, OpenMonths>,
+    /// Matches of the current message query in the current chat; `None` without one.
     matches: Option<Arc<HashSet<PostId>>>,
     /// Messages loaded in the current chat.
     total: usize,
     selected: Option<PostId>,
+    /// The timeline's top message, and the line holding it.
+    current_post: Option<PostId>,
+    current: Option<usize>,
+    /// The chat's analysis, focus and what the focus bar says.
+    sense: Option<Arc<ChatSense>>,
+    focus: Option<TopicFocus>,
+    focus_summary: String,
+    focus_items: Rc<Vec<FocusItem>>,
+    focus_menu: bool,
+    /// Scroll to the end at the next refresh (a chat just opened).
+    to_bottom: bool,
     excerpts: RefCell<HashMap<PostId, (i64, String)>>,
     reader: Option<SqliteConnection>,
     sent_filter: Option<ChatFilter>,
@@ -142,6 +232,10 @@ pub struct HistoryPane {
     list_state: UniformListState,
     scroll_state: ScrollStateHandle,
     mouse_states: Vec<MouseStateHandle>,
+    focus_list_state: UniformListState,
+    focus_scroll_state: ScrollStateHandle,
+    focus_states: Vec<MouseStateHandle>,
+    bar_states: [MouseStateHandle; 4],
 }
 
 impl HistoryPane {
@@ -149,16 +243,24 @@ impl HistoryPane {
         let search = ctx.add_typed_action_view(|ctx| {
             SearchBarView::new(
                 SearchBarOptions {
-                    placeholder: "Search messages".into(),
+                    placeholder: "Search messages, topics and dates".into(),
                     query_options: true,
                     toggle_groups: vec![
                         ToggleGroup {
-                            toggles: vec![ToggleSpec {
-                                id: "messages",
-                                icon: Icon::MessageChatSquare,
-                                tooltip: "Match message text, authors and file names",
-                                on: true,
-                            }],
+                            toggles: vec![
+                                ToggleSpec {
+                                    id: MESSAGES_TOGGLE,
+                                    icon: Icon::MessageChatSquare,
+                                    tooltip: "Match message text, authors and file names",
+                                    on: true,
+                                },
+                                ToggleSpec {
+                                    id: TOPICS_TOGGLE,
+                                    icon: Icon::Hash,
+                                    tooltip: "Match topic titles, topic names and dates",
+                                    on: true,
+                                },
+                            ],
                             keep_one_on: true,
                         },
                         ToggleGroup {
@@ -196,8 +298,8 @@ impl HistoryPane {
                     None => {}
                 }
             }
-            SearchBarEvent::Navigate(NavigationKey::Up) => me.step(-1, ctx),
-            SearchBarEvent::Navigate(NavigationKey::Down) => me.step(1, ctx),
+            SearchBarEvent::Navigate(NavigationKey::Up) => me.step_selection(-1, ctx),
+            SearchBarEvent::Navigate(NavigationKey::Down) => me.step_selection(1, ctx),
             _ => {}
         });
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
@@ -208,17 +310,33 @@ impl HistoryPane {
                 }
             }
             SessionEvent::Reloaded => me.refresh(ctx),
+            SessionEvent::SenseUpdated(channel) | SessionEvent::FocusChanged(channel)
+                if me.channel.as_ref() == Some(channel) =>
+            {
+                me.refresh(ctx)
+            }
             _ => {}
         });
         Self {
             search,
             channel: None,
             lines: Rc::default(),
+            entries: Vec::new(),
+            dim: Rc::default(),
             footer: String::new(),
+            sense_footer: String::new(),
             open: HashMap::new(),
             matches: None,
             total: 0,
             selected: None,
+            current_post: None,
+            current: None,
+            sense: None,
+            focus: None,
+            focus_summary: String::new(),
+            focus_items: Rc::default(),
+            focus_menu: false,
+            to_bottom: false,
             excerpts: RefCell::default(),
             reader: None,
             sent_filter: None,
@@ -226,6 +344,10 @@ impl HistoryPane {
             list_state: UniformListState::new(),
             scroll_state: ScrollStateHandle::default(),
             mouse_states: Vec::new(),
+            focus_list_state: UniformListState::new(),
+            focus_scroll_state: ScrollStateHandle::default(),
+            focus_states: Vec::new(),
+            bar_states: Default::default(),
         }
     }
 
@@ -233,9 +355,34 @@ impl HistoryPane {
         if channel != self.channel {
             self.channel = channel;
             self.selected = None;
+            self.current_post = None;
+            self.current = None;
+            self.focus_menu = false;
             self.list_state = UniformListState::new();
+            // The Outline opens at its end: the newest messages.
+            self.to_bottom = true;
             self.refresh(ctx);
         }
+    }
+
+    /// The timeline's top message (`reveal`: "Open in History", which also opens its month
+    /// and shows its row).
+    pub fn set_current(&mut self, post: PostId, reveal: bool, ctx: &mut ViewContext<Self>) {
+        if reveal {
+            self.open_month_of(&post, ctx);
+        }
+        if self.current_post.as_ref() == Some(&post) && !reveal {
+            return;
+        }
+        self.current_post = Some(post);
+        let before = self.current;
+        self.update_current(ctx);
+        if (reveal || self.current != before)
+            && let Some(line) = self.current
+        {
+            self.list_state.scroll_to(line);
+        }
+        ctx.notify();
     }
 
     /// "Show all" in the chat's filter banner.
@@ -261,22 +408,16 @@ impl HistoryPane {
     }
 
     fn first_post(&self) -> Option<PostId> {
-        self.lines.iter().find_map(|line| match line {
-            Line::Post(post) => Some(post.id.clone()),
-            _ => None,
-        })
+        self.lines.iter().find_map(|line| line.post().cloned())
     }
 
-    /// Up/Down in the search field move the selection through the message lines.
-    fn step(&mut self, delta: isize, ctx: &mut ViewContext<Self>) {
+    /// Up/Down in the search field move the selection through the lines that show a post.
+    fn step_selection(&mut self, delta: isize, ctx: &mut ViewContext<Self>) {
         let posts: Vec<(usize, &PostId)> = self
             .lines
             .iter()
             .enumerate()
-            .filter_map(|(index, line)| match line {
-                Line::Post(post) => Some((index, &post.id)),
-                _ => None,
-            })
+            .filter_map(|(index, line)| line.post().map(|post| (index, post)))
             .collect();
         if posts.is_empty() {
             return;
@@ -333,26 +474,92 @@ impl HistoryPane {
         found
     }
 
+    fn open_months(&mut self, channel: &ChannelId, ctx: &ViewContext<Self>) -> OpenMonths {
+        if !self.open.contains_key(channel) {
+            let saved = Session::as_ref(ctx)
+                .active()
+                .and_then(|active| active.ui_state(&open_key(channel)))
+                .map(OpenMonths::from_json)
+                .unwrap_or_default();
+            self.open.insert(channel.clone(), saved);
+        }
+        self.open[channel].clone()
+    }
+
+    fn save_open(&mut self, channel: &ChannelId, open: OpenMonths, ctx: &mut ViewContext<Self>) {
+        let json = open.to_json();
+        self.open.insert(channel.clone(), open);
+        let key = open_key(channel);
+        Session::handle(ctx).update(ctx, |session, _| session.set_ui_state(&key, Some(json)));
+    }
+
+    /// Opens the month of `post` if it is closed ("Open in History").
+    fn open_month_of(&mut self, post: &PostId, ctx: &mut ViewContext<Self>) {
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        let Some(month) = self.month_of(post, ctx) else {
+            return;
+        };
+        let mut open = self.open_months(&channel, ctx);
+        let newest = outline::newest_month(&self.entries);
+        if !open.is_open(month, newest) {
+            open.toggle(month, newest);
+            self.save_open(&channel, open, ctx);
+            self.refresh(ctx);
+        }
+    }
+
+    fn month_of(&self, post: &PostId, ctx: &ViewContext<Self>) -> Option<Month> {
+        let store = Session::as_ref(ctx).store()?.read().ok()?;
+        let at = store.posts.get(post)?.create_at;
+        Some(Month::of(Clock::of(&store).zone.date(at)))
+    }
+
+    /// The line holding the timeline's top message.
+    fn update_current(&mut self, ctx: &ViewContext<Self>) {
+        self.current = None;
+        let Some(post) = &self.current_post else {
+            return;
+        };
+        let Some(store) = Session::as_ref(ctx)
+            .store()
+            .and_then(|store| store.read().ok())
+        else {
+            return;
+        };
+        let Some(at) = store.posts.get(post).map(|post| post.create_at) else {
+            return;
+        };
+        let clock = Clock::of(&store);
+        drop(store);
+        self.current =
+            outline::current_line(&self.entries, self.sense.as_deref(), post, at, &clock);
+    }
+
     fn refresh(&mut self, ctx: &mut ViewContext<Self>) {
         let Some(channel) = self.channel.clone() else {
             self.lines = Rc::default();
+            self.entries.clear();
+            self.dim = Rc::default();
             self.footer.clear();
+            self.sense_footer.clear();
+            self.sense = None;
             self.update_filter(ctx);
             ctx.notify();
             return;
         };
+        let open = self.open_months(&channel, ctx);
         let session = Session::as_ref(ctx);
         let dir = session
             .active()
             .map(|active| active.account_dir().to_owned());
-        if !self.open.contains_key(&channel) {
-            let saved = session
-                .active()
-                .and_then(|active| active.ui_state(&open_key(&channel)))
-                .map(OpenDays::from_json)
-                .unwrap_or_default();
-            self.open.insert(channel.clone(), saved);
-        }
+        let sense = session
+            .sense()
+            .and_then(|sense| sense.read().ok()?.get(&channel).cloned());
+        let focus = session
+            .focus(&channel)
+            .filter(|focus| sense.as_deref().is_some_and(|sense| focus.exists(sense)));
         let Some(shared) = session.store().cloned() else {
             return;
         };
@@ -362,16 +569,21 @@ impl HistoryPane {
         let search = self.search.as_ref(ctx);
         let matcher = search.matcher(ctx);
         let query = search.query(ctx);
+        let messages_on = search.is_toggle_on(MESSAGES_TOGGLE);
+        let topics_on = search.is_toggle_on(TOPICS_TOGGLE);
         let mut posts = history::messages(&store, &channel);
         self.total = posts.len();
-        self.matches = matcher
-            .as_ref()
-            .map(|matcher| Arc::new(self.find(&store, &channel, &posts, matcher, &query, dir)));
-        // The server pass: its matches join the local ones (and their days).
+        self.matches = match &matcher {
+            Some(matcher) if messages_on => Some(Arc::new(
+                self.find(&store, &channel, &posts, matcher, &query, dir),
+            )),
+            _ => None,
+        };
+        // The server pass: its matches join the local ones.
         let query_key = (channel.clone(), query.trim().to_owned());
         let plain = matches!(matcher, Some(Matcher::LiteralInsensitive(_)));
         let mut from_server: HashSet<PostId> = HashSet::new();
-        let server = match (&matcher, store.server_search.get(&query_key)) {
+        let server = match (&self.matches, store.server_search.get(&query_key)) {
             (None, _) => None,
             (Some(_), _) if !plain => Some(Server::Unavailable),
             (Some(_), Some(Ok(ids))) => {
@@ -403,87 +615,136 @@ impl HistoryPane {
             }
             (Some(_), None) => Some(Server::Offer),
         };
-        if !from_server.is_empty() {
-            posts.sort_by_key(|post| std::cmp::Reverse(post.create_at));
-        }
+        // Oldest first.
+        posts.sort_by_key(|post| (post.create_at, post.id.clone()));
         let clock = Clock::of(&store);
-        let today = clock.today(now_ms());
-        let days = history::days(&posts, &clock, today);
+        let topic_fn;
+        let topic_match: Option<&dyn Fn(&str) -> bool> = match &matcher {
+            Some(matcher) if topics_on => {
+                topic_fn = move |text: &str| matcher.is_match(text);
+                Some(&topic_fn)
+            }
+            _ => None,
+        };
+        let entries = outline::outline(&outline::Input {
+            posts: &posts,
+            sense: sense.as_deref(),
+            clock: &clock,
+            matches: self.matches.as_deref(),
+            topic_match,
+            open: &open,
+        });
+        let by_id: HashMap<&PostId, &Arc<mm_model::Post>> =
+            posts.iter().map(|post| (&post.id, post)).collect();
         let lookup = ChatLookup::new(&store, &channel, None);
-        let open = self.open.get(&channel).cloned().unwrap_or_default();
-        let mut lines = Vec::new();
-        for day in &days {
-            let matches = self.matches.as_ref().map(|ids| {
-                day.posts
-                    .iter()
-                    .filter(|post| ids.contains(&post.id))
-                    .count()
-            });
-            if matches == Some(0) {
-                continue;
-            }
-            let is_open = matches.is_some() || open.is_open(day.date, today);
-            lines.push(Line::Day {
-                date: day.date,
-                label: day.label.clone(),
-                count: day.posts.len(),
-                matches,
-                open: is_open,
-            });
-            if !is_open {
-                continue;
-            }
-            for post in &day.posts {
-                if let Some(ids) = &self.matches
-                    && !ids.contains(&post.id)
-                {
-                    continue;
-                }
-                let excerpt = {
-                    let mut excerpts = self.excerpts.borrow_mut();
-                    match excerpts.get(&post.id) {
-                        Some((update_at, text)) if *update_at == post.update_at => text.clone(),
-                        _ => {
-                            let text = history::excerpt(
-                                &mm_render::render_post(post, &lookup.context()).plain_text(),
-                                EXCERPT_CHARS,
-                            );
-                            excerpts.insert(post.id.clone(), (post.update_at, text.clone()));
-                            text
-                        }
-                    }
-                };
-                lines.push(Line::Post(Box::new(PostLine {
-                    id: post.id.clone(),
-                    time: clock.time(post.create_at),
-                    author: crate::timeline::author(&store, post).name,
-                    excerpt,
-                    files: post
-                        .metadata
-                        .as_ref()
-                        .map_or(0, |metadata| metadata.files.len()),
-                    pinned: post.is_pinned,
-                    system: post.is_system(),
-                    from_server: from_server.contains(&post.id),
-                })));
-            }
-        }
+        let mut lines = Vec::with_capacity(entries.len() + 3);
+        let mut line_entries = Vec::with_capacity(entries.len() + 3);
+        let placeholder = || Entry::Message {
+            post: PostId::default(),
+            depth: 0,
+        };
         let timeline = store.timelines.get(&channel);
-        if lines.is_empty() {
-            lines.push(Line::Note(match (&self.matches, timeline) {
-                (Some(_), _) => "No matches in the local history.".to_owned(),
-                (None, None) => "Loading…".to_owned(),
-                (None, Some(_)) => "No messages yet.".to_owned(),
-            }));
+        let more_older = timeline.is_some_and(|timeline| {
+            !timeline.is_known_empty()
+                && !timeline.ranges().first().is_some_and(|range| range.start)
+        });
+        // Older history first: the Outline runs oldest to newest.
+        if more_older {
+            lines.push(Line::LoadOlder);
+            line_entries.push(placeholder());
         }
         if let Some(server) = server {
             lines.push(Line::Server(server));
+            line_entries.push(placeholder());
         }
-        if timeline.is_some_and(|timeline| {
-            !timeline.is_known_empty()
-                && !timeline.ranges().first().is_some_and(|range| range.start)
-        }) {
-            lines.push(Line::LoadOlder);
+        let searching = matcher.is_some();
+        for entry in entries {
+            let kept = entry.clone();
+            lines.push(match entry {
+                Entry::Month {
+                    month,
+                    count,
+                    matches,
+                    open,
+                } => Line::Month {
+                    month,
+                    count,
+                    matches,
+                    open,
+                },
+                Entry::Topic {
+                    post,
+                    at,
+                    title,
+                    colour,
+                    corrected,
+                    child,
+                    matches,
+                    ..
+                } => Line::Topic(Box::new(TopicLine {
+                    post,
+                    when: format!("{} {}", clock.zone.date(at).day(), clock.time(at)),
+                    title,
+                    colour,
+                    corrected,
+                    child,
+                    matches,
+                })),
+                Entry::Day {
+                    post,
+                    label,
+                    count,
+                    matches,
+                    ..
+                } => Line::Day {
+                    post,
+                    label,
+                    count,
+                    matches,
+                },
+                Entry::Message { post, depth } => {
+                    let Some(post) = by_id.get(&post) else {
+                        continue;
+                    };
+                    let excerpt = {
+                        let mut excerpts = self.excerpts.borrow_mut();
+                        match excerpts.get(&post.id) {
+                            Some((update_at, text)) if *update_at == post.update_at => text.clone(),
+                            _ => {
+                                let text = history::excerpt(
+                                    &mm_render::render_post(post, &lookup.context()).plain_text(),
+                                    EXCERPT_CHARS,
+                                );
+                                excerpts.insert(post.id.clone(), (post.update_at, text.clone()));
+                                text
+                            }
+                        }
+                    };
+                    Line::Post(Box::new(PostLine {
+                        id: post.id.clone(),
+                        time: clock.time(post.create_at),
+                        author: crate::timeline::author(&store, post).name,
+                        excerpt,
+                        files: post
+                            .metadata
+                            .as_ref()
+                            .map_or(0, |metadata| metadata.files.len()),
+                        pinned: post.is_pinned,
+                        system: post.is_system(),
+                        from_server: from_server.contains(&post.id),
+                        depth,
+                    }))
+                }
+            });
+            line_entries.push(kept);
+        }
+        if !lines.iter().any(|line| line.post().is_some()) {
+            line_entries.push(placeholder());
+            lines.push(Line::Note(match (searching, timeline) {
+                (true, _) => "No matches in the local history.".to_owned(),
+                (false, None) => "Loading…".to_owned(),
+                (false, Some(_)) => "No messages yet.".to_owned(),
+            }));
         }
         let mut footer = history::coverage(&store, &channel, &clock).unwrap_or_default();
         match &self.matches {
@@ -494,16 +755,56 @@ impl HistoryPane {
             )),
             None => footer.push_str(&format!(
                 " · {} message{}",
-                posts.len(),
-                if posts.len() == 1 { "" } else { "s" }
+                self.total,
+                if self.total == 1 { "" } else { "s" }
             )),
         }
         drop(store);
+        self.sense_footer = match &sense {
+            Some(sense) => format!(
+                "Sense: {} · {} segment{}",
+                level_name(sense.level),
+                sense.segments.len(),
+                if sense.segments.len() == 1 { "" } else { "s" }
+            ),
+            None if self.total > 0 => "Sense: not analysed yet".to_owned(),
+            None => String::new(),
+        };
+        // Faint: rows outside the focus.
+        let dim: Vec<bool> = lines
+            .iter()
+            .map(|line| match (line, &sense, focus) {
+                (Line::Topic(topic), Some(sense), Some(focus)) => sense
+                    .segment_of(&topic.post)
+                    .is_some_and(|k| !focus_holds(sense, focus, k, topic.child)),
+                (Line::Post(post), Some(sense), Some(focus)) => sense
+                    .segment_of(&post.id)
+                    .is_some_and(|k| !focus.contains(sense, k)),
+                _ => false,
+            })
+            .collect();
+        self.focus_summary = sense
+            .as_deref()
+            .map(|sense| outline::summary(sense, focus))
+            .unwrap_or_default();
+        self.focus_items = Rc::new(sense.as_deref().map(focus_items).unwrap_or_default());
+        while self.focus_states.len() < self.focus_items.len() {
+            self.focus_states.push(MouseStateHandle::default());
+        }
+        self.sense = sense;
+        self.focus = focus;
         self.footer = footer;
         while self.mouse_states.len() < lines.len() {
             self.mouse_states.push(MouseStateHandle::default());
         }
         self.lines = Rc::new(lines);
+        self.entries = line_entries;
+        self.dim = Rc::new(dim);
+        self.update_current(ctx);
+        if std::mem::take(&mut self.to_bottom) {
+            self.list_state
+                .scroll_to(self.current.unwrap_or(self.lines.len().saturating_sub(1)));
+        }
         self.update_filter(ctx);
         ctx.notify();
     }
@@ -528,12 +829,16 @@ impl HistoryPane {
 
     fn render_list(&self, appearance: &Appearance) -> Box<dyn Element> {
         let lines = self.lines.clone();
+        let dim = self.dim.clone();
         let mouse_states = self.mouse_states.clone();
         let selected = self.selected.clone();
+        let current = self.current;
         let palette = Palette::of(appearance);
         let accent = appearance.theme().accent().into_solid();
+        let dark = is_dark(appearance);
         let list = UniformList::new(self.list_state.clone(), lines.len(), move |range, _| {
             let lines = lines.clone();
+            let dim = dim.clone();
             let mouse_states = mouse_states.clone();
             let selected = selected.clone();
             let palette = palette.clone();
@@ -541,7 +846,12 @@ impl HistoryPane {
                 render_line(
                     &lines[index],
                     mouse_states[index].clone(),
-                    selected.as_ref(),
+                    LineState {
+                        selected: selected.as_ref(),
+                        current: current == Some(index),
+                        dim: dim.get(index).copied().unwrap_or(false),
+                        dark,
+                    },
                     &palette,
                     accent,
                 )
@@ -560,44 +870,325 @@ impl HistoryPane {
         )
         .finish()
     }
+
+    /// "Focus: All topics ▾   ◀ ▶   12 segments, 340 messages", for an analysed chat.
+    fn render_focus_bar(&self, palette: &Palette) -> Option<Box<dyn Element>> {
+        let sense = self.sense.as_deref()?;
+        if sense.segments.is_empty() {
+            return None;
+        }
+        let font = palette.font;
+        let size = palette.size - 2.;
+        let name = self
+            .focus
+            .map_or_else(|| "All topics".to_owned(), |focus| focus.name(sense));
+        let button = |state: &MouseStateHandle, text: String, action: HistoryAction| {
+            let palette = palette.clone();
+            Hoverable::new(state.clone(), move |mouse| {
+                let mut container = Container::new(
+                    Text::new_inline(text.clone(), font, size)
+                        .with_color(palette.text)
+                        .with_clip(ClipConfig::ellipsis())
+                        .finish(),
+                )
+                .with_horizontal_padding(6.)
+                .with_vertical_padding(2.)
+                .with_corner_radius(warpui::elements::CornerRadius::with_all(
+                    warpui::elements::Radius::Pixels(4.),
+                ));
+                if mouse.is_hovered() {
+                    container = container.with_background_color(fade(palette.text, 0.08));
+                }
+                container.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+            .finish()
+        };
+        let row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                Text::new_inline("Focus:", font, size)
+                    .with_color(palette.muted)
+                    .finish(),
+            )
+            .with_child(
+                Shrinkable::new(
+                    1.,
+                    SavePosition::new(
+                        button(
+                            &self.bar_states[0],
+                            format!("{} ▾", shorten(&name, 36)),
+                            HistoryAction::ToggleFocusMenu,
+                        ),
+                        FOCUS_POSITION,
+                    )
+                    .finish(),
+                )
+                .finish(),
+            )
+            .with_child(button(
+                &self.bar_states[1],
+                "◀".to_owned(),
+                HistoryAction::Step { forward: false },
+            ))
+            .with_child(button(
+                &self.bar_states[2],
+                "▶".to_owned(),
+                HistoryAction::Step { forward: true },
+            ))
+            .with_child(
+                Expanded::new(
+                    1.,
+                    Text::new_inline(self.focus_summary.clone(), font, size - 1.)
+                        .with_color(palette.muted)
+                        .with_clip(ClipConfig::ellipsis())
+                        .finish(),
+                )
+                .finish(),
+            )
+            .finish();
+        Some(
+            Container::new(row)
+                .with_horizontal_padding(10.)
+                .with_vertical_padding(3.)
+                .with_border(warpui::elements::Border::bottom(1.).with_border_color(palette.border))
+                .finish(),
+        )
+    }
+
+    /// The focus menu: all topics, low confidence, each broad topic with its topics.
+    fn render_focus_menu(&self, appearance: &Appearance) -> Box<dyn Element> {
+        let items = self.focus_items.clone();
+        let states = self.focus_states.clone();
+        let current = self.focus;
+        let palette = Palette::of(appearance);
+        let dark = is_dark(appearance);
+        let count = items.len();
+        let list = UniformList::new(self.focus_list_state.clone(), count, move |range, _| {
+            let items = items.clone();
+            let states = states.clone();
+            let palette = palette.clone();
+            range.map(move |index| {
+                let item = items[index].clone();
+                let palette = palette.clone();
+                let chosen = item.focus == current;
+                Hoverable::new(states[index].clone(), move |mouse| {
+                    let font = palette.font;
+                    let size = palette.size - 2.;
+                    let mut row = Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(6.);
+                    if let Some(colour) = item.colour {
+                        row.add_child(dot(topic_color(colour, dark)));
+                    }
+                    row.add_child(
+                        Shrinkable::new(
+                            1.,
+                            Text::new_inline(item.label.clone(), font, size)
+                                .with_color(palette.text)
+                                .with_style(if item.child || item.focus.is_none() {
+                                    Properties::default()
+                                } else {
+                                    Properties::default().weight(Weight::Semibold)
+                                })
+                                .with_clip(ClipConfig::ellipsis())
+                                .finish(),
+                        )
+                        .finish(),
+                    );
+                    let mut container = Container::new(row.finish())
+                        .with_padding_left(if item.child { 28. } else { 10. })
+                        .with_padding_right(10.)
+                        .with_vertical_padding(4.);
+                    if mouse.is_hovered() {
+                        container = container.with_background_color(fade(palette.text, 0.08));
+                    } else if chosen {
+                        container = container.with_background_color(fade(palette.text, 0.05));
+                    }
+                    ConstrainedBox::new(container.finish())
+                        .with_height(LINE_HEIGHT)
+                        .finish()
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(HistoryAction::SetFocus(item.focus))
+                })
+                .finish()
+            })
+        });
+        let theme = appearance.theme();
+        let height = (count as f32 * LINE_HEIGHT).min(FOCUS_MENU_HEIGHT);
+        let text = theme.main_text_color(theme.surface_1()).into_solid();
+        let menu = Container::new(
+            ConstrainedBox::new(
+                Scrollable::vertical(
+                    self.focus_scroll_state.clone(),
+                    list.finish_scrollable(),
+                    warpui::elements::ScrollbarWidth::Auto,
+                    fade(text, 0.25).into(),
+                    fade(text, 0.45).into(),
+                    warpui::elements::Fill::None,
+                )
+                .finish(),
+            )
+            .with_width(FOCUS_MENU_WIDTH)
+            .with_height(height)
+            .finish(),
+        )
+        .with_vertical_padding(4.)
+        .with_background(theme.surface_1())
+        .with_border(warpui::elements::Border::all(1.).with_border_fill(theme.surface_3()))
+        .with_corner_radius(warpui::elements::CornerRadius::with_all(
+            warpui::elements::Radius::Pixels(6.),
+        ))
+        .finish();
+        Dismiss::new(menu)
+            .on_dismiss(|ctx, _| ctx.dispatch_typed_action(HistoryAction::CloseFocusMenu))
+            .finish()
+    }
+}
+
+/// Whether a topic line is in the focus: a segment row by its segment, a longer episode's
+/// heading when any of its segments is.
+fn focus_holds(sense: &ChatSense, focus: TopicFocus, k: usize, child: bool) -> bool {
+    if child {
+        return focus.contains(sense, k);
+    }
+    let episode = sense.episodes.iter().find(|e| e.first == k);
+    match episode {
+        Some(e) => (e.first..=e.last).any(|k| focus.contains(sense, k)),
+        None => focus.contains(sense, k),
+    }
+}
+
+/// The focus menu's entries: all topics, the low third (with lanes), then each broad topic
+/// with segments, largest first, with its specific topics.
+fn focus_items(sense: &ChatSense) -> Vec<FocusItem> {
+    let mut items = vec![FocusItem {
+        focus: None,
+        label: "All topics".to_owned(),
+        child: false,
+        colour: None,
+    }];
+    if sense.has_lanes() {
+        items.push(FocusItem {
+            focus: Some(TopicFocus::LowConfidence),
+            label: TopicFocus::LowConfidence.name(sense),
+            child: false,
+            colour: None,
+        });
+    }
+    let mut broad: Vec<usize> = (0..sense.broad.len())
+        .filter(|&b| !sense.broad[b].segments.is_empty())
+        .collect();
+    broad.sort_by_key(|&b| std::cmp::Reverse(sense.broad[b].messages));
+    for b in broad {
+        let focus = TopicFocus::Broad(b);
+        items.push(FocusItem {
+            focus: Some(focus),
+            label: format!("{} ({})", focus.name(sense), sense.broad[b].segments.len()),
+            child: false,
+            colour: Some(b),
+        });
+        let mut specific: Vec<usize> = (0..sense.specific.len())
+            .filter(|&t| {
+                !sense.specific[t].segments.is_empty() && sense.specific[t].parent == Some(b)
+            })
+            .collect();
+        specific.sort_by_key(|&t| std::cmp::Reverse(sense.specific[t].messages));
+        for t in specific {
+            let focus = TopicFocus::Specific(t);
+            items.push(FocusItem {
+                focus: Some(focus),
+                label: format!(
+                    "{} ({})",
+                    focus.name(sense),
+                    sense.specific[t].segments.len()
+                ),
+                child: true,
+                colour: None,
+            });
+        }
+    }
+    items
+}
+
+fn level_name(level: mm_sense::Level) -> &'static str {
+    match level {
+        mm_sense::Level::Words => "no model",
+        mm_sense::Level::Embedding => "embedding model",
+    }
+}
+
+fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max {
+        return text.to_owned();
+    }
+    let cut: String = text.chars().take(max - 1).collect();
+    format!("{}…", cut.trim_end())
 }
 
 fn open_key(channel: &ChannelId) -> String {
-    format!("history_open.{channel}")
+    format!("outline_open.{channel}")
 }
 
-fn now_ms() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+/// A lane-coloured dot.
+fn dot(color: warpui::color::ColorU) -> Box<dyn Element> {
+    Container::new(
+        ConstrainedBox::new(Rect::new().with_background_color(color).finish())
+            .with_width(8.)
+            .with_height(8.)
+            .finish(),
+    )
+    .with_corner_radius(warpui::elements::CornerRadius::with_all(
+        warpui::elements::Radius::Pixels(4.),
+    ))
+    .finish()
+}
+
+/// How a line is drawn beyond its content.
+#[derive(Clone, Copy)]
+struct LineState<'a> {
+    selected: Option<&'a PostId>,
+    /// Holds the timeline's top message.
+    current: bool,
+    /// Outside the topic focus.
+    dim: bool,
+    dark: bool,
 }
 
 fn render_line(
     line: &Line,
     mouse_state: MouseStateHandle,
-    selected: Option<&PostId>,
+    state: LineState,
     palette: &Palette,
     accent: warpui::color::ColorU,
 ) -> Box<dyn Element> {
     let font = palette.font;
     let size = palette.size - 2.;
+    let faint = |color: warpui::color::ColorU| {
+        if state.dim { fade(color, 0.35) } else { color }
+    };
+    let current = state.current;
+    let count_text = |count: usize, matches: Option<usize>| match matches {
+        Some(matches) => format!(" ({matches})"),
+        None if count > 0 => format!(" ({count})"),
+        None => String::new(),
+    };
     let element: Box<dyn Element> = match line {
-        Line::Day {
-            date,
-            label,
+        Line::Month {
+            month,
             count,
             matches,
             open,
         } => {
-            let date = *date;
-            let mut title = label.clone();
-            match matches {
-                Some(matches) => title.push_str(&format!(" ({matches} of {count})")),
-                None => title.push_str(&format!(" ({count})")),
-            }
+            let month = *month;
+            let title = format!("{}{}", month.label(), count_text(*count, *matches));
             let open = *open;
             let palette = palette.clone();
-            Hoverable::new(mouse_state, move |state| {
+            Hoverable::new(mouse_state, move |mouse| {
                 let chevron = if open { "▾" } else { "▸" };
                 let mut container = Container::new(
                     Flex::row()
@@ -618,25 +1209,135 @@ fn render_line(
                 )
                 .with_horizontal_padding(12.)
                 .with_vertical_padding(4.);
-                if state.is_hovered() {
+                if current {
+                    container = container.with_background_color(fade(accent, 0.18));
+                } else if mouse.is_hovered() {
                     container = container.with_background_color(fade(palette.text, 0.05));
                 }
                 container.finish()
             })
             .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(HistoryAction::ToggleDay(date)))
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(HistoryAction::ToggleMonth(month)))
+            .finish()
+        }
+        Line::Topic(topic) => {
+            let topic = topic.clone();
+            let palette = palette.clone();
+            let colour = faint(topic_color(topic.colour, state.dark));
+            let post = topic.post.clone();
+            let text_color = faint(palette.text);
+            let muted = faint(palette.muted);
+            Hoverable::new(mouse_state, move |mouse| {
+                let mut row = Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center);
+                row.add_child(fixed(
+                    WHEN_WIDTH,
+                    Text::new_inline(topic.when.clone(), font, size - 1.)
+                        .with_color(muted)
+                        .finish(),
+                ));
+                // A segment of a longer episode is indented under its topic's title.
+                if topic.child {
+                    row.add_child(
+                        ConstrainedBox::new(Empty::new().finish())
+                            .with_width(TOPIC_INDENT)
+                            .finish(),
+                    );
+                } else {
+                    row.add_child(Container::new(dot(colour)).with_margin_right(6.).finish());
+                }
+                let mut title = topic.title.clone();
+                if let Some(matches) = topic.matches.filter(|&m| m > 0) {
+                    title.push_str(&format!(" ({matches})"));
+                }
+                row.add_child(
+                    Shrinkable::new(
+                        1.,
+                        Text::new_inline(title, font, size)
+                            .with_color(text_color)
+                            .with_style(if topic.child {
+                                Properties::default()
+                            } else {
+                                Properties::default().weight(Weight::Semibold)
+                            })
+                            .with_clip(ClipConfig::ellipsis())
+                            .finish(),
+                    )
+                    .finish(),
+                );
+                if topic.corrected {
+                    // ✎: the edit icon (the font may lack the glyph).
+                    row.add_child(
+                        Container::new(icon(Icon::PaintBrush, muted, size - 2.))
+                            .with_margin_left(4.)
+                            .finish(),
+                    );
+                }
+                let mut container = Container::new(row.finish())
+                    .with_padding_left(12.)
+                    .with_padding_right(12.)
+                    .with_vertical_padding(4.);
+                if current {
+                    container = container.with_background_color(fade(accent, 0.18));
+                } else if mouse.is_hovered() {
+                    container = container.with_background_color(fade(palette.text, 0.05));
+                }
+                container.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Show(post.clone())))
+            .finish()
+        }
+        Line::Day {
+            post,
+            label,
+            count,
+            matches,
+        } => {
+            let palette = palette.clone();
+            let title = format!(
+                "{label} · {}",
+                matches.map_or_else(|| count.to_string(), |m| m.to_string())
+            );
+            let post = post.clone();
+            Hoverable::new(mouse_state, move |mouse| {
+                let mut container = Container::new(
+                    Text::new_inline(title.clone(), font, size)
+                        .with_color(palette.text)
+                        .finish(),
+                )
+                .with_padding_left(24.)
+                .with_padding_right(12.)
+                .with_vertical_padding(4.);
+                if current {
+                    container = container.with_background_color(fade(accent, 0.18));
+                } else if mouse.is_hovered() {
+                    container = container.with_background_color(fade(palette.text, 0.05));
+                }
+                container.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Show(post.clone())))
             .finish()
         }
         Line::Post(post) => {
-            let is_selected = selected == Some(&post.id);
+            let is_selected = state.selected == Some(&post.id);
             let post = post.clone();
             let palette = palette.clone();
             let id = post.id.clone();
-            Hoverable::new(mouse_state, move |state| {
-                let text_color = if post.system {
+            let dim = state.dim;
+            Hoverable::new(mouse_state, move |mouse| {
+                let base = if post.system {
                     palette.muted
                 } else {
                     palette.text
+                };
+                let text_color = if dim { fade(base, 0.35) } else { base };
+                let muted = if dim {
+                    fade(palette.muted, 0.35)
+                } else {
+                    palette.muted
                 };
                 let mut row = Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
@@ -644,7 +1345,7 @@ fn render_line(
                     .with_child(fixed(
                         TIME_WIDTH,
                         Text::new_inline(post.time.clone(), font, size - 1.)
-                            .with_color(palette.muted)
+                            .with_color(muted)
                             .finish(),
                     ))
                     .with_child(fixed(
@@ -667,14 +1368,14 @@ fn render_line(
                     );
                 if post.files > 0 {
                     row.add_child(
-                        Container::new(icon(Icon::Paperclip, palette.muted, size))
+                        Container::new(icon(Icon::Paperclip, muted, size))
                             .with_margin_left(4.)
                             .finish(),
                     );
                 }
                 if post.pinned {
                     row.add_child(
-                        Container::new(icon(Icon::Pin, palette.muted, size))
+                        Container::new(icon(Icon::Pin, muted, size))
                             .with_margin_left(4.)
                             .finish(),
                     );
@@ -696,12 +1397,12 @@ fn render_line(
                     );
                 }
                 let mut container = Container::new(row.finish())
-                    .with_padding_left(24.)
+                    .with_padding_left(12. + 14. * f32::from(post.depth))
                     .with_padding_right(12.)
                     .with_vertical_padding(4.);
                 if is_selected {
                     container = container.with_background_color(fade(accent, 0.18));
-                } else if state.is_hovered() {
+                } else if mouse.is_hovered() {
                     container = container.with_background_color(fade(palette.text, 0.05));
                 }
                 container.finish()
@@ -819,10 +1520,40 @@ impl View for HistoryPane {
         let footer = if self.footer.is_empty() {
             Empty::new().finish()
         } else {
-            Container::new(
-                Text::new_inline(self.footer.clone(), palette.font, palette.size - 3.)
+            let line = |text: &str| {
+                Text::new_inline(text.to_owned(), palette.font, palette.size - 3.)
                     .with_color(palette.muted)
                     .with_clip(ClipConfig::ellipsis())
+                    .finish()
+            };
+            let mut row = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(Expanded::new(1., line(&self.sense_footer)).finish());
+            if self.total > 0 {
+                let link = palette.link;
+                let (font, size) = (palette.font, palette.size - 3.);
+                row.add_child(
+                    Hoverable::new(self.bar_states[3].clone(), move |_| {
+                        Container::new(
+                            Text::new_inline("Re-analyse", font, size)
+                                .with_color(link)
+                                .finish(),
+                        )
+                        .with_margin_left(8.)
+                        .finish()
+                    })
+                    .with_cursor(Cursor::PointingHand)
+                    .on_click(|ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Reanalyse))
+                    .finish(),
+                );
+            }
+            Container::new(
+                Flex::column()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_spacing(3.)
+                    .with_child(line(&self.footer))
+                    .with_child(row.finish())
                     .finish(),
             )
             .with_horizontal_padding(12.)
@@ -830,13 +1561,31 @@ impl View for HistoryPane {
             .with_border(warpui::elements::Border::top(1.).with_border_color(palette.border))
             .finish()
         };
-        Flex::column()
+        let mut column = Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(ChildView::new(&self.search).finish())
-            .with_child(Shrinkable::new(1., body).finish())
-            .with_child(footer)
-            .finish()
+            .with_child(ChildView::new(&self.search).finish());
+        if self.channel.is_some()
+            && let Some(bar) = self.render_focus_bar(&palette)
+        {
+            column.add_child(bar);
+        }
+        column.add_child(Shrinkable::new(1., body).finish());
+        column.add_child(footer);
+        let mut stack = Stack::new().with_child(column.finish());
+        if self.focus_menu && self.sense.is_some() {
+            stack.add_positioned_overlay_child(
+                self.render_focus_menu(appearance),
+                OffsetPositioning::offset_from_save_position_element(
+                    FOCUS_POSITION,
+                    pathfinder_geometry::vector::vec2f(0., 4.),
+                    PositionedElementOffsetBounds::WindowByPosition,
+                    PositionedElementAnchor::BottomLeft,
+                    ChildAnchor::TopLeft,
+                ),
+            );
+        }
+        stack.finish()
     }
 }
 
@@ -848,24 +1597,15 @@ impl TypedActionView for HistoryPane {
             return;
         };
         match action {
-            HistoryAction::ToggleDay(date) => {
-                let today = Session::as_ref(ctx)
-                    .store()
-                    .and_then(|store| store.read().ok().map(|store| Clock::of(&store)))
-                    .map(|clock| clock.today(now_ms()));
-                let Some(today) = today else {
-                    return;
-                };
-                if self.matches.is_some() {
-                    // While searching, days open by their matches.
+            HistoryAction::ToggleMonth(month) => {
+                if self.search.as_ref(ctx).matcher(ctx).is_some() {
+                    // While searching, months open by their matches.
                     return;
                 }
-                let open = self.open.entry(channel.clone()).or_default();
-                open.toggle(*date, today);
-                let json = open.to_json();
-                Session::handle(ctx).update(ctx, |session, _| {
-                    session.set_ui_state(&open_key(&channel), Some(json))
-                });
+                let mut open = self.open_months(&channel, ctx);
+                let newest = outline::newest_month(&self.entries);
+                open.toggle(*month, newest);
+                self.save_open(&channel, open, ctx);
                 self.refresh(ctx);
             }
             HistoryAction::Show(post) => {
@@ -882,6 +1622,36 @@ impl TypedActionView for HistoryPane {
                 self.searching = Some((channel.clone(), query.clone()));
                 Session::as_ref(ctx).send(Command::SearchChannel { channel, query });
                 self.refresh(ctx);
+            }
+            HistoryAction::ToggleFocusMenu => {
+                self.focus_menu = !self.focus_menu;
+                ctx.notify();
+            }
+            HistoryAction::CloseFocusMenu => {
+                self.focus_menu = false;
+                ctx.notify();
+            }
+            HistoryAction::SetFocus(focus) => {
+                self.focus_menu = false;
+                let focus = *focus;
+                Session::handle(ctx)
+                    .update(ctx, |session, ctx| session.set_focus(&channel, focus, ctx));
+                ctx.notify();
+            }
+            HistoryAction::Step { forward } => {
+                let Some(sense) = self.sense.clone() else {
+                    return;
+                };
+                let from = self
+                    .current_post
+                    .as_ref()
+                    .and_then(|post| sense.segment_of(post));
+                if let Some(k) = outline::step(&sense, self.focus, from, *forward) {
+                    ctx.emit(HistoryEvent::ShowPost(sense.segments[k].first_post.clone()));
+                }
+            }
+            HistoryAction::Reanalyse => {
+                Session::as_ref(ctx).send(Command::SenseReanalyse(channel));
             }
         }
     }

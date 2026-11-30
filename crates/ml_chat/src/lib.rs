@@ -21,6 +21,7 @@ mod history_pane;
 mod login_view;
 mod map_wrap;
 mod message;
+pub mod outline;
 #[cfg(test)]
 mod perf_tests;
 mod post_menu;

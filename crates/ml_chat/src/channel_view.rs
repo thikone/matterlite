@@ -134,6 +134,10 @@ pub enum ChannelAction {
     Discard(String),
     PageUp,
     PageDown,
+    /// Alt+PageUp/PageDown: the previous or next segment (of the topic focus).
+    Segment {
+        forward: bool,
+    },
     /// The post toolbar and menu.
     Post(PostAction),
     /// The thread header's Follow/Unfollow.
@@ -162,6 +166,10 @@ pub enum ChannelEvent {
     OpenInTab(PostId),
     /// "(edited)" on my post: show its edit history in the right panel.
     ShowEditHistory(PostId),
+    /// The first post on screen in a channel's chat changed (the Outline's current row).
+    TopPost(PostId),
+    /// "Open in History" in MapWrap's menu: the segment starting at the post in the Outline.
+    OpenHistory(PostId),
 }
 
 pub(crate) fn init(app: &mut AppContext) {
@@ -170,6 +178,16 @@ pub(crate) fn init(app: &mut AppContext) {
         FixedBinding::new("escape", ChannelAction::MarkRead, id!("ChannelView")),
         FixedBinding::new("pageup", ChannelAction::PageUp, id!("ChannelView")),
         FixedBinding::new("pagedown", ChannelAction::PageDown, id!("ChannelView")),
+        FixedBinding::new(
+            "alt-pageup",
+            ChannelAction::Segment { forward: false },
+            id!("ChannelView"),
+        ),
+        FixedBinding::new(
+            "alt-pagedown",
+            ChannelAction::Segment { forward: true },
+            id!("ChannelView"),
+        ),
         FixedBinding::new(
             "cmdorctrl-end",
             ChannelAction::JumpToNewest,
@@ -286,6 +304,8 @@ struct RowState {
     topic_menu: Option<PostId>,
     naming: Option<topics::Naming>,
     name_editor: ViewHandle<EditorView>,
+    /// The chat's topic focus: rows outside it are veiled.
+    focus: Option<(Arc<mm_sense::ChatSense>, crate::outline::TopicFocus)>,
 }
 
 /// A post being edited in place (the webapp's inline edit, `components/edit_post`).
@@ -362,6 +382,8 @@ pub struct ChannelView {
     topic_menu: Option<topics::TopicMenu>,
     naming: Option<topics::Naming>,
     name_editor: ViewHandle<EditorView>,
+    /// The first post on screen, as last reported (`ChannelEvent::TopPost`).
+    top_post: Option<PostId>,
 }
 
 impl ChannelView {
@@ -419,6 +441,11 @@ impl ChannelView {
             SessionEvent::ImageReady(key) => me.on_image_ready(key.clone(), ctx),
             SessionEvent::TypingChanged => ctx.notify(),
             SessionEvent::SenseUpdated(channel) => me.on_sense_updated(channel, ctx),
+            SessionEvent::FocusChanged(channel)
+                if me.key == Some(ChatKey::Channel(channel.clone())) =>
+            {
+                ctx.notify()
+            }
             _ => {}
         });
         let account_dir = Session::as_ref(ctx)
@@ -512,6 +539,7 @@ impl ChannelView {
             topic_menu: None,
             naming: None,
             name_editor,
+            top_post: None,
         }
     }
 
@@ -962,6 +990,15 @@ impl ChannelView {
         if self.key.as_ref() == Some(key) {
             self.load_if_near_an_end(ctx);
             self.fit_rows(ctx);
+            // The Outline's current row follows the chat's top message.
+            if self.mode == ChatMode::Tab
+                && matches!(key, ChatKey::Channel(_))
+                && let Some(top) = self.top_post()
+                && self.top_post.as_ref() != Some(&top)
+            {
+                self.top_post = Some(top.clone());
+                ctx.emit(ChannelEvent::TopPost(top));
+            }
             if at_bottom_changed {
                 ctx.notify();
             }
@@ -1890,6 +1927,21 @@ fn render_row(
     state: &RowState,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
+    let element = render_row_content(shared, style, index, state, appearance);
+    if topics::dimmed(shared.rows.get(index), state.focus.as_ref()) {
+        let veil = fade(appearance.theme().background().into_solid(), 0.7);
+        return topics::Veil::new(element, veil).finish();
+    }
+    element
+}
+
+fn render_row_content(
+    shared: &Shared,
+    style: &RowStyle,
+    index: usize,
+    state: &RowState,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
     let Some(row) = shared.rows.get(index) else {
         return Empty::new().finish();
     };
@@ -2627,6 +2679,7 @@ impl View for ChannelView {
             topic_menu: self.topic_menu.as_ref().map(|menu| menu.post().clone()),
             naming: self.naming.clone(),
             name_editor: self.name_editor.clone(),
+            focus: self.focus_state(app),
         };
         let list = TimelineList::new(chat.list.clone(), move |index, app| {
             render_row(
@@ -2855,6 +2908,7 @@ impl TypedActionView for ChannelView {
             ChannelAction::Discard(pending) => {
                 Session::as_ref(ctx).send(Command::DiscardPost(pending.clone()))
             }
+            ChannelAction::Segment { forward } => self.step_segment(*forward, ctx),
             ChannelAction::PageUp | ChannelAction::PageDown => {
                 if let Some(chat) = self.chat() {
                     chat.list.scroll_page(*action == ChannelAction::PageUp);

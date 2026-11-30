@@ -523,6 +523,13 @@ pub enum MapAction {
     Gap(usize),
     /// An arrow is held: keep scrolling the map while it is.
     ArrowHeld,
+    /// A right-click on segment `segment` (its index in the analysis), at `at` (window
+    /// coordinates from the map; the chat view makes them its own).
+    Menu {
+        segment: usize,
+        at: Vector2F,
+        up: bool,
+    },
 }
 
 /// The map's colours.
@@ -553,6 +560,8 @@ pub struct MapWrap {
     band: Option<(usize, usize)>,
     per_page: f32,
     show_confidence: bool,
+    /// The chat's topic focus: other segments are faint.
+    focus: Option<crate::outline::TopicFocus>,
     on_action: OnAction,
     geometry: Option<Geometry>,
     labels: Vec<(Vector2F, Box<dyn Element>)>,
@@ -571,6 +580,7 @@ impl MapWrap {
         band: Option<(usize, usize)>,
         per_page: f32,
         show_confidence: bool,
+        focus: Option<crate::outline::TopicFocus>,
         on_action: impl Fn(MapAction, &mut EventContext) + 'static,
     ) -> Self {
         Self {
@@ -582,6 +592,7 @@ impl MapWrap {
             band,
             per_page,
             show_confidence,
+            focus,
             on_action: Rc::new(on_action),
             geometry: None,
             labels: Vec::new(),
@@ -631,37 +642,47 @@ impl MapWrap {
     fn target(&self, geometry: &Geometry, p: Vector2F, width: f32) -> Option<MapAction> {
         match geometry.at(p.y())? {
             Hit::Gap(index) => Some(MapAction::Gap(index)),
-            Hit::Rank(rank) => {
-                if p.x() >= GUTTER && self.model.ready() {
-                    let lane = ((p.x() - GUTTER) / self.lane_width(width)) as usize;
-                    let near = self
-                        .model
-                        .segments
-                        .iter()
-                        .filter(|s| s.lane == lane)
-                        .map(|s| {
-                            let (top, bottom) = (geometry.y_start(s.first), geometry.y_end(s.last));
-                            let distance = if p.y() < top {
-                                top - p.y()
-                            } else if p.y() > bottom {
-                                p.y() - bottom
-                            } else {
-                                0.
-                            };
-                            (distance, s)
-                        })
-                        .filter(|(distance, _)| *distance <= LANE_REACH)
-                        .min_by(|a, b| a.0.total_cmp(&b.0));
-                    if let Some((_, segment)) = near {
-                        return Some(MapAction::Jump(segment.first_post.clone()));
-                    }
-                }
-                match self.model.segment_at(rank) {
-                    Some(segment) => Some(MapAction::Jump(segment.first_post.clone())),
-                    None => Some(MapAction::Scrub(self.model.times[rank])),
-                }
+            Hit::Rank(rank) => match self.segment_hit(geometry, p, width, rank) {
+                Some(segment) => Some(MapAction::Jump(segment.first_post.clone())),
+                None => Some(MapAction::Scrub(self.model.times[rank])),
+            },
+        }
+    }
+
+    /// The segment a click at `p` (on message `rank`'s height) goes to: the nearest of its
+    /// lane within reach, else the one at that height.
+    fn segment_hit(
+        &self,
+        geometry: &Geometry,
+        p: Vector2F,
+        width: f32,
+        rank: usize,
+    ) -> Option<&MapSegment> {
+        if p.x() >= GUTTER && self.model.ready() {
+            let lane = ((p.x() - GUTTER) / self.lane_width(width)) as usize;
+            let near = self
+                .model
+                .segments
+                .iter()
+                .filter(|s| s.lane == lane)
+                .map(|s| {
+                    let (top, bottom) = (geometry.y_start(s.first), geometry.y_end(s.last));
+                    let distance = if p.y() < top {
+                        top - p.y()
+                    } else if p.y() > bottom {
+                        p.y() - bottom
+                    } else {
+                        0.
+                    };
+                    (distance, s)
+                })
+                .filter(|(distance, _)| *distance <= LANE_REACH)
+                .min_by(|a, b| a.0.total_cmp(&b.0));
+            if let Some((_, segment)) = near {
+                return Some(segment);
             }
         }
+        self.model.segment_at(rank)
     }
 
     /// Scrubbing: the messages at map height `y` go to the timeline's top.
@@ -835,7 +856,12 @@ impl Element for MapWrap {
                     at(x, top),
                     vec2f(strip.max(1.), bottom - top),
                 ))
-                .with_background(topic_color(segment.colour, colors.dark));
+                .with_background(match (self.focus, &self.model.sense) {
+                    (Some(focus), Some(sense)) if !focus.contains(sense, segment.index) => {
+                        alpha(topic_color(segment.colour, colors.dark), 0.2)
+                    }
+                    _ => topic_color(segment.colour, colors.dark),
+                });
         }
         // Month ticks.
         for month in &self.model.months {
@@ -994,6 +1020,26 @@ impl Element for MapWrap {
                     (self.on_action)(MapAction::ArrowHeld, ctx);
                 }
                 ctx.notify();
+                true
+            }
+            Event::RightMouseDown { position, .. } if bounds.contains_point(*position) => {
+                let p = local(*position);
+                let segment = match geometry.at(p.y()) {
+                    Some(Hit::Rank(rank)) => self
+                        .segment_hit(&geometry, p, size.x(), rank)
+                        .map(|s| s.index),
+                    _ => None,
+                };
+                if let Some(segment) = segment {
+                    (self.on_action)(
+                        MapAction::Menu {
+                            segment,
+                            at: *position,
+                            up: false,
+                        },
+                        ctx,
+                    );
+                }
                 true
             }
             Event::LeftMouseDragged { position, .. } => {

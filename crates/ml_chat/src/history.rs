@@ -1,26 +1,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! What the History pane shows, independent of the view (MatterLite.md §10.8): the active
-//! chat's loaded messages grouped by day (newest first), which groups are open, matching a
-//! query against message text, file names and authors, and the covered range.
+//! What the History pane shows besides the Outline ([`crate::outline`]), independent of the
+//! view (MatterLite.md §10.8): the active chat's loaded messages, matching a query against
+//! message text, file names and authors, excerpts, and the covered range.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
-use chrono::NaiveDate;
 use ml_workspace::Matcher;
 use mm_model::{ChannelId, Post, PostId};
 use mm_store::{JOIN_LEAVE_POST_TYPES, Store};
 
-use crate::timeline::{Clock, date_label};
-
-/// One day of messages, newest first.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Day {
-    pub date: NaiveDate,
-    pub label: String,
-    pub posts: Vec<Arc<Post>>,
-}
+use crate::timeline::Clock;
 
 /// The loaded messages of a chat, newest first: what the timeline shows, without ephemeral
 /// posts and, unless the chat shows them, join/leave messages.
@@ -36,77 +27,6 @@ pub fn messages(store: &Store, channel: &ChannelId) -> Vec<Arc<Post>> {
         .filter(|post| show_join_leave || !JOIN_LEAVE_POST_TYPES.contains(&post.post_type.as_str()))
         .cloned()
         .collect()
-}
-
-/// Groups messages (newest first) by day in the user's timezone, newest day first.
-pub fn days(posts: &[Arc<Post>], clock: &Clock, today: NaiveDate) -> Vec<Day> {
-    let mut days: Vec<Day> = Vec::new();
-    for post in posts {
-        let date = clock.zone.date(post.create_at);
-        match days.last_mut() {
-            Some(day) if day.date == date => day.posts.push(post.clone()),
-            _ => days.push(Day {
-                date,
-                label: day_label(date, today),
-                posts: vec![post.clone()],
-            }),
-        }
-    }
-    days
-}
-
-/// "Today", "Yesterday", else the weekday and date ("Mon 9 Nov 2026").
-pub fn day_label(date: NaiveDate, today: NaiveDate) -> String {
-    match date_label(date, today).as_str() {
-        label @ ("Today" | "Yesterday") => label.to_owned(),
-        _ => date.format("%a %-d %b %Y").to_string(),
-    }
-}
-
-/// Which day groups are open: Today and Yesterday by default, older days closed; what the
-/// user changed is kept per chat (as JSON in the UI state).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct OpenDays {
-    changed: BTreeMap<NaiveDate, bool>,
-}
-
-impl OpenDays {
-    pub fn is_open(&self, date: NaiveDate, today: NaiveDate) -> bool {
-        self.changed
-            .get(&date)
-            .copied()
-            .unwrap_or(date == today || Some(date) == today.pred_opt())
-    }
-
-    pub fn toggle(&mut self, date: NaiveDate, today: NaiveDate) {
-        let open = !self.is_open(date, today);
-        let default = date == today || Some(date) == today.pred_opt();
-        if open == default {
-            self.changed.remove(&date);
-        } else {
-            self.changed.insert(date, open);
-        }
-    }
-
-    pub fn to_json(&self) -> String {
-        let map: serde_json::Map<String, serde_json::Value> = self
-            .changed
-            .iter()
-            .map(|(date, open)| (date.to_string(), (*open).into()))
-            .collect();
-        serde_json::Value::Object(map).to_string()
-    }
-
-    pub fn from_json(json: &str) -> Self {
-        let map: serde_json::Map<String, serde_json::Value> =
-            serde_json::from_str(json).unwrap_or_default();
-        Self {
-            changed: map
-                .into_iter()
-                .filter_map(|(date, open)| Some((date.parse().ok()?, open.as_bool()?)))
-                .collect(),
-        }
-    }
 }
 
 /// Whether a post matches: its message, its file names or its author's name.

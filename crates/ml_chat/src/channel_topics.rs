@@ -3,7 +3,9 @@
 //! Topic dividers and the user's corrections in a channel's chat (MatterLite-Sense.md §5): a
 //! divider row above the first post of each confirmed segment, its menu (rename, set topic,
 //! merge, remove my correction), renaming in place, dragging a divider to move the boundary,
-//! and the post menu's "Start topic here" and "Merge with previous topic".
+//! and the post menu's "Start topic here" and "Merge with previous topic". Also the topic
+//! focus in the chat (§6): rows outside it are veiled, the divider's chip and MapWrap's menu
+//! set it, and Alt+PageUp/PageDown step through its segments.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -14,14 +16,21 @@ use mm_model::PostId;
 use mm_sense::{ChatSense, Correction, CorrectionKind, LabelChoice, Segment};
 use mm_store::Store;
 use mm_sync::{Command, SenseChange};
+use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warpui::ClipBounds;
+use warpui::color::ColorU;
+use warpui::elements::{
+    AfterLayoutContext, EventContext, LayoutContext, PaintContext, Point, SizeConstraint,
+};
 use warpui::elements::{
     Border, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss,
     DragAxis, Draggable, DraggableState, Expanded, Flex, Hoverable, MainAxisSize, MouseStateHandle,
     ParentElement, Radius, Rect, Shrinkable, Text,
 };
+use warpui::event::DispatchedEvent;
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
@@ -30,6 +39,7 @@ use warpui::{AppContext, Element, SingletonEntity as _, ViewContext, ViewHandle}
 use super::{ChannelAction, ChannelView, RowData, RowState, RowStyle, SIDE_PADDING, Shared};
 use crate::chats_view::{fade, icon};
 use crate::map_wrap::topic_color;
+use crate::outline::{self, TopicFocus};
 use crate::post_menu::PostMenuItem;
 use crate::session::Session;
 use crate::settings::SenseSettings;
@@ -55,6 +65,8 @@ pub enum TopicAction {
     },
     CloseMenu,
     Choose(TopicItem),
+    /// Sets the chat's topic focus, or clears it when it is that one already.
+    Focus(TopicFocus),
     /// The divider above `post` was dropped with its middle `y` pixels below the
     /// timeline's top.
     Drop {
@@ -73,6 +85,12 @@ pub enum TopicItem {
     NewTopic,
     Merge,
     Remove,
+    /// MapWrap's menu (Sense §4.3): focus a specific topic, a broad topic, none.
+    FocusTopic(usize),
+    FocusBroad(usize),
+    ClearFocus,
+    /// The segment's row in the History pane's Outline.
+    OpenInHistory,
 }
 
 /// A divider row's data (§5.1).
@@ -84,6 +102,8 @@ pub(super) struct DividerData {
     pub topic: String,
     /// The lane's colour number (its broad topic).
     pub colour: usize,
+    /// Its specific topic (a click on the chip focuses it).
+    pub specific: usize,
     /// "split by you, renamed by you".
     pub note: Option<String>,
     /// In the chat's low third of confidence, and not set by the user.
@@ -92,10 +112,17 @@ pub(super) struct DividerData {
 
 /// A divider's drag state and its menu button's hover state, kept across renders.
 #[derive(Default)]
-pub(super) struct DividerStates(RefCell<HashMap<PostId, (DraggableState, MouseStateHandle)>>);
+pub(super) struct DividerStates(RefCell<HashMap<PostId, DividerState>>);
+
+#[derive(Clone, Default)]
+struct DividerState {
+    drag: DraggableState,
+    button: MouseStateHandle,
+    chip: MouseStateHandle,
+}
 
 impl DividerStates {
-    fn of(&self, post: &PostId) -> (DraggableState, MouseStateHandle) {
+    fn of(&self, post: &PostId) -> DividerState {
         self.0.borrow_mut().entry(post.clone()).or_default().clone()
     }
 }
@@ -276,6 +303,7 @@ pub(super) fn divider_data(sense: &ChatSense, post: &PostId) -> Option<DividerDa
         title: s.title.clone(),
         topic: shorten(&topic_name(sense, s), MAX_NAME),
         colour: s.broad,
+        specific: s.specific,
         note: note(s),
         low: s.third == 0 && !s.topic_by_user && sense.has_lanes(),
     })
@@ -424,7 +452,7 @@ pub(super) fn render_divider(
     let dark = crate::map_wrap::is_dark(appearance);
     let colour = topic_color(data.colour, dark);
     let small = style.size - 3.;
-    let (drag, button) = shared.dividers.of(&data.post);
+    let DividerState { drag, button, chip } = shared.dividers.of(&data.post);
     let menu_open = state.topic_menu.as_ref() == Some(&data.post);
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
@@ -466,18 +494,30 @@ pub(super) fn render_divider(
             .finish(),
         ),
     }
+    // The chip focuses its topic (again: clears the focus).
+    let topic = data.topic.clone();
+    let (font, text_color) = (style.font, style.text);
+    let focus = TopicFocus::Specific(data.specific);
     row.add_child(
-        Container::new(
-            Text::new_inline(data.topic.clone(), style.font, small)
-                .with_color(style.text)
-                .finish(),
-        )
-        .with_horizontal_padding(7.)
-        .with_vertical_padding(1.)
-        .with_background_color(fade(colour, 0.2))
-        .with_border(Border::all(1.).with_border_color(colour))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(9.)))
-        .with_margin_left(4.)
+        Hoverable::new(chip, move |mouse| {
+            let fill = if mouse.is_hovered() { 0.35 } else { 0.2 };
+            Container::new(
+                Text::new_inline(topic.clone(), font, small)
+                    .with_color(text_color)
+                    .finish(),
+            )
+            .with_horizontal_padding(7.)
+            .with_vertical_padding(1.)
+            .with_background_color(fade(colour, fill))
+            .with_border(Border::all(1.).with_border_color(colour))
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(9.)))
+            .with_margin_left(4.)
+            .finish()
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(move |ctx, _, _| {
+            ctx.dispatch_typed_action(ChannelAction::Topic(TopicAction::Focus(focus)))
+        })
         .finish(),
     );
     if let Some(note) = &data.note {
@@ -594,7 +634,170 @@ pub(super) fn render_divider(
         .finish()
 }
 
+/// A row outside the topic focus: drawn, then covered by the background at some alpha.
+pub(super) struct Veil {
+    child: Box<dyn Element>,
+    color: ColorU,
+    size: Option<Vector2F>,
+    origin: Option<Point>,
+}
+
+impl Veil {
+    pub(super) fn new(child: Box<dyn Element>, color: ColorU) -> Self {
+        Self {
+            child,
+            color,
+            size: None,
+            origin: None,
+        }
+    }
+}
+
+impl Element for Veil {
+    fn layout(
+        &mut self,
+        constraint: SizeConstraint,
+        ctx: &mut LayoutContext,
+        app: &AppContext,
+    ) -> Vector2F {
+        let size = self.child.layout(constraint, ctx, app);
+        self.size = Some(size);
+        size
+    }
+
+    fn after_layout(&mut self, ctx: &mut AfterLayoutContext, app: &AppContext) {
+        self.child.after_layout(ctx, app);
+    }
+
+    fn paint(&mut self, origin: Vector2F, ctx: &mut PaintContext, app: &AppContext) {
+        self.origin = Some(Point::from_vec2f(origin, ctx.scene.z_index()));
+        self.child.paint(origin, ctx, app);
+        let rect = RectF::new(origin, self.size.unwrap_or_default());
+        // A layer of its own, above the row, clipped like it (a row half under the header
+        // must not veil the header); it records no hits, so the row stays usable.
+        ctx.scene
+            .start_layer(ClipBounds::BoundedByActiveLayerAnd(rect));
+        ctx.scene
+            .draw_rect_without_hit_recording(rect)
+            .with_background(self.color);
+        ctx.scene.stop_layer();
+    }
+
+    fn size(&self) -> Option<Vector2F> {
+        self.size
+    }
+
+    fn origin(&self) -> Option<Point> {
+        self.origin
+    }
+
+    fn dispatch_event(
+        &mut self,
+        event: &DispatchedEvent,
+        ctx: &mut EventContext,
+        app: &AppContext,
+    ) -> bool {
+        self.child.dispatch_event(event, ctx, app)
+    }
+}
+
+/// Whether a row is outside the focus: a post or divider of a segment not in it.
+pub(super) fn dimmed(row: Option<&RowData>, focus: Option<&(Arc<ChatSense>, TopicFocus)>) -> bool {
+    let (Some(row), Some((sense, focus))) = (row, focus) else {
+        return false;
+    };
+    let post = match row {
+        RowData::Post(data) => &data.post.id,
+        RowData::Divider(data) => &data.post,
+        _ => return false,
+    };
+    sense
+        .segment_of(post)
+        .is_some_and(|k| !focus.contains(sense, k))
+}
+
 impl ChannelView {
+    /// The open channel's topic focus, with its analysis.
+    pub(super) fn focus_state(&self, ctx: &AppContext) -> Option<(Arc<ChatSense>, TopicFocus)> {
+        let Some(ChatKey::Channel(channel)) = &self.key else {
+            return None;
+        };
+        let focus = Session::as_ref(ctx).focus(channel)?;
+        let sense = self.chat_sense(ctx)?;
+        focus.exists(&sense).then_some((sense, focus))
+    }
+
+    fn set_focus(&mut self, focus: Option<TopicFocus>, ctx: &mut ViewContext<Self>) {
+        let Some(ChatKey::Channel(channel)) = self.key.clone() else {
+            return;
+        };
+        Session::handle(ctx).update(ctx, |session, ctx| session.set_focus(&channel, focus, ctx));
+    }
+
+    /// The first post on screen.
+    pub(super) fn top_post(&self) -> Option<PostId> {
+        let chat = self.chat()?;
+        self.shared
+            .rows
+            .get(chat.viewport.first..)?
+            .iter()
+            .find_map(|row| match row {
+                RowData::Post(data) => Some(data.post.id.clone()),
+                _ => None,
+            })
+    }
+
+    /// Alt+PageUp/PageDown: the previous or next segment (of the focus, when there is one),
+    /// from the one at the top of the screen.
+    pub(super) fn step_segment(&mut self, forward: bool, ctx: &mut ViewContext<Self>) {
+        let Some(sense) = self.chat_sense(ctx) else {
+            return;
+        };
+        let focus = self.focus_state(ctx).map(|(_, focus)| focus);
+        let from = self.top_post().and_then(|post| sense.segment_of(&post));
+        if let Some(k) = outline::step(&sense, focus, from, forward) {
+            let post = sense.segments[k].first_post.clone();
+            self.show_post(&post, ctx);
+        }
+    }
+
+    /// MapWrap's menu for segment `k` (Sense §4.3), at a point of the chat's area.
+    pub(super) fn open_map_menu(
+        &mut self,
+        k: usize,
+        at: Vector2F,
+        up: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(sense) = self.chat_sense(ctx) else {
+            return;
+        };
+        let Some(s) = sense.segments.get(k) else {
+            return;
+        };
+        let name = |focus: TopicFocus| shorten(&focus.name(&sense), MAX_NAME);
+        let mut items = vec![vec![
+            (
+                TopicItem::FocusTopic(s.specific),
+                format!("Focus: {}", name(TopicFocus::Specific(s.specific))),
+            ),
+            (
+                TopicItem::FocusBroad(s.broad),
+                format!("Focus: {}", name(TopicFocus::Broad(s.broad))),
+            ),
+        ]];
+        if self.focus_state(ctx).is_some() {
+            items[0].push((TopicItem::ClearFocus, "Clear the focus".to_owned()));
+        }
+        items.push(vec![(
+            TopicItem::OpenInHistory,
+            "Open in History".to_owned(),
+        )]);
+        self.menu = None;
+        self.topic_menu = Some(TopicMenu::new(s.first_post.clone(), at, up, items));
+        ctx.notify();
+    }
+
     /// The open channel's analysis.
     pub(super) fn chat_sense(&self, ctx: &AppContext) -> Option<Arc<ChatSense>> {
         let Some(ChatKey::Channel(channel)) = &self.key else {
@@ -705,10 +908,24 @@ impl ChannelView {
                 self.on_topic_item(item, menu, ctx);
             }
             TopicAction::Drop { post, y } => self.drop_divider(post, *y, ctx),
+            TopicAction::Focus(focus) => {
+                let current = self.focus_state(ctx).map(|(_, focus)| focus);
+                let focus = (current != Some(*focus)).then_some(*focus);
+                self.set_focus(focus, ctx);
+            }
         }
     }
 
     fn on_topic_item(&mut self, item: &TopicItem, menu: TopicMenu, ctx: &mut ViewContext<Self>) {
+        match item {
+            TopicItem::FocusTopic(t) => return self.set_focus(Some(TopicFocus::Specific(*t)), ctx),
+            TopicItem::FocusBroad(b) => return self.set_focus(Some(TopicFocus::Broad(*b)), ctx),
+            TopicItem::ClearFocus => return self.set_focus(None, ctx),
+            TopicItem::OpenInHistory => {
+                return ctx.emit(super::ChannelEvent::OpenHistory(menu.post));
+            }
+            _ => {}
+        }
         let Some(sense) = self.chat_sense(ctx) else {
             return;
         };
@@ -767,6 +984,10 @@ impl ChannelView {
                 ))],
                 ctx,
             ),
+            TopicItem::FocusTopic(_)
+            | TopicItem::FocusBroad(_)
+            | TopicItem::ClearFocus
+            | TopicItem::OpenInHistory => {}
             TopicItem::Remove => {
                 let changes = segment
                     .corrections

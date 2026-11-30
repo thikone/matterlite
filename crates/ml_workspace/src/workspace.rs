@@ -447,6 +447,14 @@ impl Workspace {
         ctx.notify();
     }
 
+    /// Shows the tool panel's tab (without hiding it when it is already showing).
+    pub fn open_tool_panel_tab(&mut self, tab: ToolPanelTab, ctx: &mut ViewContext<Self>) {
+        if self.tool_panel_open && self.tool_panel.as_ref(ctx).active_tab() == tab {
+            return;
+        }
+        self.show_tool_panel_tab(tab, ctx);
+    }
+
     /// Shows the tab and focuses its search field, if it has one; showing the tab that is
     /// already showing hides the panel.
     fn show_tool_panel_tab(&mut self, tab: ToolPanelTab, ctx: &mut ViewContext<Self>) {

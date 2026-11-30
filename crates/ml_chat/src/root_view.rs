@@ -460,6 +460,23 @@ impl RootView {
                 self.close_thread(ctx);
                 self.focus_chat(ctx);
             }
+            ChannelEvent::TopPost(post) => {
+                if let Some(history) = &self.history {
+                    let post = post.clone();
+                    history.update(ctx, |history, ctx| history.set_current(post, false, ctx));
+                }
+            }
+            ChannelEvent::OpenHistory(post) => {
+                if let Some(workspace) = &self.workspace {
+                    workspace.update(ctx, |workspace, ctx| {
+                        workspace.open_tool_panel_tab(ToolPanelTab::History, ctx)
+                    });
+                }
+                if let Some(history) = &self.history {
+                    let post = post.clone();
+                    history.update(ctx, |history, ctx| history.set_current(post, true, ctx));
+                }
+            }
         }
     }
 

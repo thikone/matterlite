@@ -130,6 +130,8 @@ pub enum SessionEvent {
     DraftsChanged,
     /// A chat's topic analysis changed ([`Session::sense`]).
     SenseUpdated(mm_model::ChannelId),
+    /// A chat's topic focus changed ([`Session::focus`]).
+    FocusChanged(mm_model::ChannelId),
     Error(String),
 }
 
@@ -140,6 +142,9 @@ pub struct Session {
     accounts: Vec<StoredAccount>,
     /// Counts engines started, so events of a replaced engine are ignored.
     generation: u64,
+    /// Each chat's topic focus (MatterLite-Sense.md §6), shared by the Outline, the timeline
+    /// and MapWrap.
+    focus: HashMap<ChannelId, crate::outline::TopicFocus>,
 }
 
 impl Session {
@@ -150,6 +155,28 @@ impl Session {
             state: SessionState::SignedOut(SignedOut::default()),
             accounts: Vec::new(),
             generation: 0,
+            focus: HashMap::new(),
+        }
+    }
+
+    /// A chat's topic focus.
+    pub fn focus(&self, channel: &ChannelId) -> Option<crate::outline::TopicFocus> {
+        self.focus.get(channel).copied()
+    }
+
+    /// Sets or clears a chat's topic focus; announced as [`SessionEvent::FocusChanged`].
+    pub fn set_focus(
+        &mut self,
+        channel: &ChannelId,
+        focus: Option<crate::outline::TopicFocus>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let before = match focus {
+            Some(focus) => self.focus.insert(channel.clone(), focus),
+            None => self.focus.remove(channel),
+        };
+        if before != focus {
+            ctx.emit(SessionEvent::FocusChanged(channel.clone()));
         }
     }
 

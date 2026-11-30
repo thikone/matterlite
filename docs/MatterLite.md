@@ -1190,7 +1190,8 @@ all-years views, [`MatterLite-Calendar.md`](MatterLite-Calendar.md)). A chat wit
 has one entry per day in both. Both run in the chat's order, oldest at the top and today at
 the bottom, instead of the date groups' newest first. Search stays local to the chat: the 💬
 messages toggle works as below, with matching messages shown under their segments, and a new
-◆ topics & dates toggle matches segment titles, topic names and typed dates.
+◆ topics & dates toggle matches segment titles, topic names and typed dates. As built (M5
+step 5): the Outline replaced the date groups below; see [`M5.md`](M5.md) §5.
 
 ```
 ┌ HISTORY · #dev ─────────────────────────────┐

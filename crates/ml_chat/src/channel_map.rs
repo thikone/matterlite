@@ -97,6 +97,13 @@ impl ChannelView {
         if self.key != Some(ChatKey::Channel(channel.clone())) {
             return;
         }
+        // A focus on a topic that is gone (the user's, with its last segment) ends.
+        let stale =
+            Session::as_ref(ctx).focus(channel).is_some() && self.focus_state(ctx).is_none();
+        if stale {
+            let channel = channel.clone();
+            Session::handle(ctx).update(ctx, |session, ctx| session.set_focus(&channel, None, ctx));
+        }
         self.refresh(ctx);
     }
 
@@ -153,6 +160,7 @@ impl ChannelView {
             mark: style.chat.new_message_separator,
         };
         let width = (*settings.map_width.value()).clamp(48, 160) as f32;
+        let root_position = self.posts.root_position();
         let map = MapWrap::new(
             model.clone(),
             chat.map_state.clone(),
@@ -162,28 +170,46 @@ impl ChannelView {
             band,
             per_page,
             *settings.show_confidence.value(),
-            |action, ctx| ctx.dispatch_typed_action(ChannelAction::Map(action)),
+            self.focus_state(app).map(|(_, focus)| focus),
+            move |action, ctx| {
+                // The menu's place, in the chat's area.
+                let action = match action {
+                    MapAction::Menu { segment, at, .. } => {
+                        let root = ctx.element_position_by_id(root_position.clone());
+                        MapAction::Menu {
+                            segment,
+                            at: at - root.map(|rect| rect.origin()).unwrap_or_default(),
+                            up: root.is_some_and(|rect| at.y() > rect.center().y()),
+                        }
+                    }
+                    action => action,
+                };
+                ctx.dispatch_typed_action(ChannelAction::Map(action))
+            },
         )
         .finish();
         let map = ConstrainedBox::new(map).with_width(width).finish();
-        let tooltip = map_wrap::tooltip(&model, &chat.map_state, width).map(|lines| {
-            let hover = chat.map_state.hover().unwrap_or_default();
-            let element = appearance
-                .ui_builder()
-                .tool_tip(lines.join("\n"))
-                .build()
-                .finish();
-            let positioning = OffsetPositioning::offset_from_parent(
-                pathfinder_geometry::vector::vec2f(
-                    -width - 8.,
-                    hover.y() - chat.map_state.offset(),
-                ),
-                ParentOffsetBounds::WindowByPosition,
-                ParentAnchor::TopRight,
-                ChildAnchor::TopRight,
-            );
-            (element, positioning)
-        });
+        // No tooltip over an open menu.
+        let tooltip = map_wrap::tooltip(&model, &chat.map_state, width)
+            .filter(|_| self.topic_menu.is_none() && self.menu.is_none())
+            .map(|lines| {
+                let hover = chat.map_state.hover().unwrap_or_default();
+                let element = appearance
+                    .ui_builder()
+                    .tool_tip(lines.join("\n"))
+                    .build()
+                    .finish();
+                let positioning = OffsetPositioning::offset_from_parent(
+                    pathfinder_geometry::vector::vec2f(
+                        -width - 8.,
+                        hover.y() - chat.map_state.offset(),
+                    ),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::TopRight,
+                    ChildAnchor::TopRight,
+                );
+                (element, positioning)
+            });
         Some((map, tooltip))
     }
 
@@ -195,6 +221,7 @@ impl ChannelView {
             MapAction::Scrub(at) => self.scroll_to_time(*at, ctx),
             MapAction::Gap(index) => self.show_gap(*index, ctx),
             MapAction::ArrowHeld => self.repeat_arrow(ARROW_DELAY, ctx),
+            MapAction::Menu { segment, at, up } => self.open_map_menu(*segment, *at, *up, ctx),
         }
     }
 

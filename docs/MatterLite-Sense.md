@@ -548,6 +548,14 @@ chat has no segments (not analysed yet, Sense off, chat excluded), **each day is
   analysis runs ("analysing 4,200 of 24,538 messages").
 - Months open and closed are remembered per chat, like days.
 - A menu at the top right: **Labels…** (§7), **Re-analyse this chat**.
+- As built (M5 step 5, `ml_chat::outline`, `history_pane.rs`): an episode sits in the month
+  it starts in; segment rows show their own day and time; a closed month is the current row
+  for the posts of its episodes. The focus lives in the session per chat (not kept across
+  restarts) and is ignored once its topic has no segments. Re-analyse is a link in the
+  footer, which has two lines (local history; Sense level and segments); there is no
+  progress line yet. "Load older messages" is at the top. Matching messages outside the
+  analysis are listed in their month. The ◆ toggle matches each segment's date as "Tue 24
+  Nov 2026 2026-11-24". The ▦ Calendar toggle comes with step 6.
 
 ---
 
@@ -935,6 +943,9 @@ Key bindings (keymap actions, rebindable):
 
 Topic focus is cleared from the Outline's focus dropdown or the MapWrap menu; `Esc` keeps its
 current meaning (mark read, close the right panel).
+
+As built (M5 step 5): `Alt+PageUp`/`Alt+PageDown` are fixed bindings of the chat view;
+`Ctrl/Cmd+Shift+M` isn't bound yet. A divider's chip also sets and clears the focus.
 
 ---
 
