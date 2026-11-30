@@ -597,3 +597,40 @@ async fn logout_keeps_the_data_unless_asked() {
         .count();
     assert_eq!(logouts, 2);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_shows_the_cache_and_sends_nothing() {
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), true);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    engine.shutdown();
+    let before = server.received_requests().await.unwrap().len();
+
+    let mut config = EngineConfig::new(
+        ServerUrl::parse(&server.uri()).unwrap(),
+        SessionToken::new("token"),
+        dir.path().to_owned(),
+    );
+    config.user_id = Some(ALICE.into());
+    config.offline = true;
+    let engine = mm_sync::start(config);
+    let events = until(&engine, |event| matches!(event, Event::Connection(_))).await;
+    assert!(events.contains(&Event::Hydrated), "{events:#?}");
+    assert!(!engine.store().read().unwrap().channels.is_empty());
+    // Opening a chat answers from the cache; a post to send is dropped.
+    let dev: ChannelId = dev_channel().into();
+    engine.send(Command::OpenChannel(dev.clone()));
+    until(
+        &engine,
+        |event| matches!(event, Event::ChannelOpened { channel, .. } if *channel == dev),
+    )
+    .await;
+    engine.send(Command::MarkUnread {
+        post: "p1".into(),
+        in_thread: false,
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    engine.shutdown();
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+}

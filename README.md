@@ -24,6 +24,11 @@ use your system's per-user folders instead. The builds aren't signed: Windows Sm
 asks once ("More info" › "Run anyway"), and on macOS remove the quarantine flag with
 `xattr -d com.apple.quarantine matterlite`.
 
+To look at a copy of someone's `data` folder without touching its server, start it with
+`MATTERLITE_OFFLINE=1`: MatterLite opens the cached account (also when its saved login
+belongs to another computer), shows the chats and analyses them, and sends nothing; anything
+that needs the server (sending, reactions, loading more) does nothing.
+
 ## Building
 
 Requires the Rust toolchain pinned in `rust-toolchain.toml` (installed automatically by rustup).

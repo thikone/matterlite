@@ -60,6 +60,10 @@ pub struct EngineConfig {
     pub sync: SyncSettings,
     /// Analyse chats into topic segments (`sense.enabled`, MatterLite-Sense.md).
     pub sense: bool,
+    /// Never contact the server: show the cached account (`user_id`) as it is, with Sense,
+    /// and drop every command that needs the server (`MATTERLITE_OFFLINE=1`, for trying a
+    /// copy of real data without touching its server).
+    pub offline: bool,
 }
 
 /// The eager sync (MatterLite.md §8.5, Settings → Offline & sync).
@@ -134,6 +138,7 @@ impl EngineConfig {
             save_interval: Duration::from_secs(30),
             sync: SyncSettings::default(),
             sense: true,
+            offline: false,
         }
     }
 }

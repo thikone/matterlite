@@ -135,6 +135,12 @@ pub enum SessionEvent {
     Error(String),
 }
 
+/// `MATTERLITE_OFFLINE=1`: the cached account only, nothing sent to its server
+/// ([`mm_sync::EngineConfig::offline`]).
+fn offline() -> bool {
+    std::env::var("MATTERLITE_OFFLINE").is_ok_and(|value| value == "1")
+}
+
 pub struct Session {
     auth: Auth,
     servers_dir: PathBuf,
@@ -308,6 +314,12 @@ impl Session {
         let id = account_id_of(&account.dir);
         let token = match ctx.secure_storage().read_value(&token_key(&id)) {
             Ok(token) if !token.is_empty() => token,
+            // Offline the token is never sent: a copy of another computer's data opens without
+            // one (its token is sealed to that computer's user).
+            _ if offline() => {
+                log::info!("offline: opening account {id} without its login");
+                String::new()
+            }
             Ok(_) | Err(warpui_extras::secure_storage::Error::NotFound) => return false,
             Err(error) => {
                 log::warn!("reading the stored login of {id}: {error}");
@@ -423,6 +435,7 @@ impl Session {
     ) {
         self.stop_engine();
         let mut config = EngineConfig::new(server.clone(), token, self.servers_dir.clone());
+        config.offline = offline();
         let account_dir = self.servers_dir.join(&account_id);
         let ui_state = mm_cache::ui_state(&account_dir);
         let drafts = mm_cache::drafts(&account_dir)

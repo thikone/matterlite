@@ -174,6 +174,11 @@ pub(crate) async fn run(
         sense_results,
         stopping: false,
     };
+    if engine.config.offline {
+        engine.run_offline(&commands).await;
+        engine.stop().await;
+        return;
+    }
     let Some(ws_output) = engine.start(&commands).await else {
         engine.stop().await;
         return;
@@ -291,6 +296,48 @@ impl Engine {
                 expired = cache.expired_former_chats(before).unwrap_or_default();
             }
         }
+        self.use_cache(cache);
+        if let Some(writer) = &self.writer {
+            let mut ops: Vec<Op> = expired.into_iter().map(Op::PurgeChannel).collect();
+            ops.push(Op::Kv(kv::LAST_USED.into(), Some(now_ms().to_string())));
+            let _ = writer.send(ops);
+        }
+        self.restore_outbox(outbox).await;
+
+        // 3. Resume the saved event stream, or bootstrap.
+        let has_cache = !self.store.read().expect("store lock").channels.is_empty();
+        let (ws, output) = self.connect_ws(resume.filter(|_| has_cache));
+        self.ws = Some(ws);
+        self.emit(Event::Connection(ConnectionState::Connecting))
+            .await;
+        let mut resumed = false;
+        if has_cache
+            && cache_kept
+            && self
+                .ws
+                .as_ref()
+                .is_some_and(|ws| !ws.resume_state().connection_id.is_empty())
+        {
+            resumed = self.wait_for_resume(&output).await?;
+        }
+        if !resumed {
+            self.full_sync(&output, synced_through).await?;
+            self.check_server_identity(diagnostic_id).await;
+        }
+        self.emit(Event::Ready { resumed }).await;
+        self.last_sweep = if resumed {
+            self.last_saved_sync
+        } else {
+            now_ms()
+        };
+        self.plan_eager();
+        self.resend_outbox().await;
+        Some(output)
+    }
+
+    /// The cache's writer, and the Sense worker with the stored results (after the cache is
+    /// open and hydrated).
+    fn use_cache(&mut self, mut cache: Option<Cache>) {
         let mut sense_load = (HashMap::new(), HashMap::new());
         if self.config.sense
             && let Some(cache) = cache.as_mut()
@@ -330,42 +377,59 @@ impl Engine {
             }
             self.sense = Some(worker);
         }
-        if let Some(writer) = &self.writer {
-            let mut ops: Vec<Op> = expired.into_iter().map(Op::PurgeChannel).collect();
-            ops.push(Op::Kv(kv::LAST_USED.into(), Some(now_ms().to_string())));
-            let _ = writer.send(ops);
-        }
-        self.restore_outbox(outbox).await;
+    }
 
-        // 3. Resume the saved event stream, or bootstrap.
-        let has_cache = !self.store.read().expect("store lock").channels.is_empty();
-        let (ws, output) = self.connect_ws(resume.filter(|_| has_cache));
-        self.ws = Some(ws);
-        self.emit(Event::Connection(ConnectionState::Connecting))
+    /// Offline ([`EngineConfig::offline`]): the cached account as it is, no requests. Local
+    /// commands work (opening chats, Sense, UI state); the others are dropped.
+    async fn run_offline(&mut self, commands: &Receiver<Command>) {
+        let Some(user) = self.config.user_id.clone() else {
+            log::error!("offline: the account isn't known, so there is no cache to show");
+            self.emit(Event::Error(
+                "Offline: no cached data for this account".into(),
+            ))
             .await;
-        let mut resumed = false;
-        if has_cache
-            && cache_kept
-            && self
-                .ws
-                .as_ref()
-                .is_some_and(|ws| !ws.resume_state().connection_id.is_empty())
-        {
-            resumed = self.wait_for_resume(&output).await?;
-        }
-        if !resumed {
-            self.full_sync(&output, synced_through).await?;
-            self.check_server_identity(diagnostic_id).await;
-        }
-        self.emit(Event::Ready { resumed }).await;
-        self.last_sweep = if resumed {
-            self.last_saved_sync
-        } else {
-            now_ms()
+            return;
         };
-        self.plan_eager();
-        self.resend_outbox().await;
-        Some(output)
+        log::info!("offline: showing the cache only; nothing is sent to the server");
+        let cache = self.open_cache(&user).await;
+        self.use_cache(cache);
+        self.emit(Event::Connection(ConnectionState::Offline {
+            retry_in: Duration::from_secs(24 * 3600),
+        }))
+        .await;
+        while let Ok(command) = commands.recv().await {
+            match command {
+                Command::Shutdown => break,
+                Command::Logout { delete_data } => {
+                    self.logout = Some(delete_data);
+                    self.emit(Event::LoggedOut).await;
+                    break;
+                }
+                Command::OpenChannel(channel) => {
+                    self.open_channel = Some(channel.clone());
+                    if let Some(sense) = &self.sense {
+                        sense.send(sense::Request::Active(Some(channel.clone())));
+                    }
+                    let last_viewed_at = self
+                        .store
+                        .read()
+                        .expect("store lock")
+                        .channel_members
+                        .get(&channel)
+                        .map_or(0, |member| member.last_viewed_at);
+                    self.emit(Event::ChannelOpened {
+                        channel,
+                        last_viewed_at,
+                    })
+                    .await;
+                }
+                command @ (Command::CloseChannel
+                | Command::SenseReanalyse(_)
+                | Command::SenseCorrect { .. }
+                | Command::SetUiState { .. }) => self.on_command(command).await,
+                _ => log::debug!("offline: a command for the server was dropped"),
+            }
+        }
     }
 
     /// Compares the server's `DiagnosticId` with the cached one. `None` if either is unknown.
