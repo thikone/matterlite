@@ -148,16 +148,6 @@ impl ChannelView {
         }
         // The posts on screen: the band, and how many a page holds.
         let rows = &self.shared.rows;
-        let visible = rows
-            .get(chat.viewport.first..=chat.viewport.last.min(rows.len().saturating_sub(1)))
-            .unwrap_or(&[]);
-        let times: Vec<i64> = visible
-            .iter()
-            .filter_map(|row| match row {
-                RowData::Post(data) => Some(data.post.create_at),
-                _ => None,
-            })
-            .collect();
         let per_page = chat.list.page_rows();
         let partial = chat
             .span
@@ -170,16 +160,15 @@ impl ChannelView {
             ));
             return None;
         }
-        let band = match (times.first(), times.last()) {
-            (Some(&first), Some(&last)) => model.ranks_between(first, last),
-            _ => None,
-        };
+        let band = chat
+            .visible
+            .and_then(|(first, last, _)| model.ranks_between(first, last));
         chat.map_state.log_input(format!(
             "rows {}..={} of {} ({} posts visible, at bottom {}), band ranks {band:?} of {}, {per_page:.2} per page, partial {partial}, {} gaps",
             chat.viewport.first,
             chat.viewport.last,
             rows.len(),
-            times.len(),
+            chat.visible.map_or(0, |(_, _, count)| count),
             chat.viewport.at_bottom,
             model.len(),
             model.gaps.len(),

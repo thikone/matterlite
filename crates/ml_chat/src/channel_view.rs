@@ -204,6 +204,10 @@ struct Chat {
     /// Scroll to the "New messages" line as soon as it is there.
     jump_to_new: bool,
     viewport: Viewport,
+    /// The times of the first and last post on screen and how many there are, taken when the
+    /// list reports its viewport (its indices then match the rows; after a refresh replaces
+    /// the rows they don't, until the next report). MapWrap's band comes from them.
+    visible: Option<(i64, i64, usize)>,
     /// When older or newer posts were last asked for.
     loading_older: Option<Instant>,
     loading_newer: Option<Instant>,
@@ -761,6 +765,7 @@ impl ChannelView {
                     // A thread opens at its newest reply.
                     jump_to_new: matches!(key, ChatKey::Channel(_)),
                     viewport: Viewport::default(),
+                    visible: None,
                     loading_older: None,
                     loading_newer: None,
                     span: None,
@@ -991,10 +996,33 @@ impl ChannelView {
             .chats
             .get(key)
             .is_some_and(|chat| chat.viewport.at_bottom != viewport.at_bottom);
+        let mut visible_changed = false;
         if let Some(chat) = self.chats.get_mut(key) {
             chat.viewport = viewport;
+            if self.key.as_ref() == Some(key) {
+                let rows = &self.shared.rows;
+                let times: Vec<i64> = rows
+                    .get(viewport.first..=viewport.last.min(rows.len().saturating_sub(1)))
+                    .unwrap_or(&[])
+                    .iter()
+                    .filter_map(|row| match row {
+                        RowData::Post(data) => Some(data.post.create_at),
+                        _ => None,
+                    })
+                    .collect();
+                let visible = times
+                    .first()
+                    .zip(times.last())
+                    .map(|(&a, &b)| (a, b, times.len()));
+                visible_changed = visible != chat.visible;
+                chat.visible = visible;
+            }
         }
         if self.key.as_ref() == Some(key) {
+            // MapWrap's band follows what is on screen (the list reports after it drew).
+            if visible_changed && matches!(key, ChatKey::Channel(_)) {
+                ctx.notify();
+            }
             self.load_if_near_an_end(ctx);
             self.fit_rows(ctx);
             // A shown post scrolled away no longer stands for what is being read.

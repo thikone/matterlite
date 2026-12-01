@@ -539,6 +539,10 @@ impl MapState {
     }
 }
 
+/// A timeline row's nominal height (`timeline_list`'s estimate), for a page before the
+/// timeline has measured its own height.
+const NOMINAL_ROW: f32 = 44.;
+
 /// The log target of MapWrap's diagnostics.
 const LOG: &str = "ml_chat::map_wrap";
 
@@ -740,7 +744,13 @@ impl Element for MapWrap {
         self.size = Some(size);
         let height = size.y();
         let gaps: Vec<usize> = self.model.gaps.iter().map(|g| g.rank).collect();
-        let geometry = Geometry::new(height, self.model.len(), gaps, self.per_page);
+        // Before the timeline has a height, a page is what the map's own height holds.
+        let per_page = if self.per_page > 1. {
+            self.per_page
+        } else {
+            (height / NOMINAL_ROW).max(1.)
+        };
+        let geometry = Geometry::new(height, self.model.len(), gaps, per_page);
         let length = geometry.length();
         let band = self.band_pixels(&geometry);
         let offset = {
