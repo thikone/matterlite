@@ -78,11 +78,31 @@ impl ChannelView {
             return;
         }
         let started = std::time::Instant::now();
+        let why = match &chat.map {
+            None => "new".to_owned(),
+            Some(map) => {
+                let mut changed = Vec::new();
+                if map.key.sense != key.sense {
+                    changed.push("analysis");
+                }
+                if map.key.posts != key.posts {
+                    changed.push("posts");
+                }
+                if map.key.ranges != key.ranges {
+                    changed.push("loaded ranges");
+                }
+                if map.key.last_viewed_at != key.last_viewed_at {
+                    changed.push("new-messages line");
+                }
+                changed.join(", ")
+            }
+        };
         let model = MapModel::build(store, &channel, sense, chat.last_viewed_at);
         log::debug!(
-            "map of {channel}: {} messages, {} segments, {} gaps in {:.1} ms",
+            "map of {channel} ({why}): {} messages, {} segments, {} lanes, {} gaps in {:.1} ms",
             model.len(),
             model.segments.len(),
+            model.lanes.len(),
             model.gaps.len(),
             started.elapsed().as_secs_f64() * 1000.
         );
@@ -144,12 +164,26 @@ impl ChannelView {
             .as_ref()
             .is_some_and(|s| s.from.is_some() || s.to.is_some());
         if model.gaps.is_empty() && !partial && (model.len() as f32) < 1.5 * per_page {
+            chat.map_state.log_input(format!(
+                "hidden: {} messages fit in 1.5 pages of {per_page:.2}",
+                model.len()
+            ));
             return None;
         }
         let band = match (times.first(), times.last()) {
             (Some(&first), Some(&last)) => model.ranks_between(first, last),
             _ => None,
         };
+        chat.map_state.log_input(format!(
+            "rows {}..={} of {} ({} posts visible, at bottom {}), band ranks {band:?} of {}, {per_page:.2} per page, partial {partial}, {} gaps",
+            chat.viewport.first,
+            chat.viewport.last,
+            rows.len(),
+            times.len(),
+            chat.viewport.at_bottom,
+            model.len(),
+            model.gaps.len(),
+        ));
         let appearance = Appearance::as_ref(app);
         let background = appearance.theme().background().into_solid();
         let colors = MapColors {

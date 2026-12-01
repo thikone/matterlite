@@ -453,6 +453,12 @@ struct StateInner {
     height: f32,
     length: f32,
     scale: f32,
+    /// Diagnostics (`ml_chat::map_wrap` at debug): layouts and paints so far, and what was
+    /// logged last, so only changes are.
+    layouts: u64,
+    paints: u64,
+    logged_layout: String,
+    logged_input: String,
 }
 
 /// The map's view state, shared between renders (one per chat).
@@ -464,7 +470,28 @@ impl MapState {
     pub fn scroll_by(&self, delta: f32) {
         let mut inner = self.0.borrow_mut();
         let max = (inner.length - inner.height).max(0.);
+        let before = inner.offset;
         inner.offset = (inner.offset + delta).clamp(0., max);
+        log::debug!(
+            target: LOG,
+            "scroll by {delta:.1}: offset {before:.1} -> {:.1} (max {max:.1})",
+            inner.offset
+        );
+    }
+
+    /// Logs what the chat view gives the map (visible rows, band, page size, whether it
+    /// shows), when it differs from the last time.
+    pub fn log_input(&self, text: String) {
+        let mut inner = self.0.borrow_mut();
+        if inner.logged_input != text {
+            log::debug!(
+                target: LOG,
+                "input (after {} layouts, {} paints): {text}",
+                inner.layouts,
+                inner.paints
+            );
+            inner.logged_input = text;
+        }
     }
 
     /// How far the map is scrolled.
@@ -511,6 +538,9 @@ impl MapState {
         offset.clamp(0., max)
     }
 }
+
+/// The log target of MapWrap's diagnostics.
+const LOG: &str = "ml_chat::map_wrap";
 
 /// What a press on the map asks of the chat view.
 #[derive(Clone, Debug, PartialEq)]
@@ -693,6 +723,7 @@ impl MapWrap {
             None => return,
         };
         if let Some(&at) = self.model.times.get(rank) {
+            log::debug!(target: LOG, "scrub: map y {y:.1} -> rank {rank} of {}", geometry.n);
             (self.on_action)(MapAction::Scrub(at), ctx);
         }
     }
@@ -714,18 +745,62 @@ impl Element for MapWrap {
         let band = self.band_pixels(&geometry);
         let offset = {
             let mut inner = self.state.0.borrow_mut();
+            inner.layouts += 1;
+            let before = inner.offset;
             inner.height = height;
             inner.length = length;
             inner.scale = geometry.scale;
             // Follow the timeline when it moved, not when the map was scrolled.
             let key = self.band.map(|band| (band, height, length));
+            let mut why = "kept";
             if key != inner.followed
                 && let Some(band) = band
             {
+                why = match inner.followed {
+                    Some((ranks, h, l)) if ranks == self.band.unwrap_or_default() => {
+                        if h != height {
+                            "followed: map height changed"
+                        } else if l != length {
+                            "followed: map length changed"
+                        } else {
+                            "followed"
+                        }
+                    }
+                    Some(_) => "followed: the timeline moved",
+                    None => "followed: first band",
+                };
                 inner.offset = MapState::follow(inner.offset, band, height, length);
                 inner.followed = key;
             }
-            inner.offset = inner.offset.clamp(0., (length - height).max(0.));
+            let max = (length - height).max(0.);
+            if inner.offset > max {
+                why = "clamped to the end";
+            }
+            inner.offset = inner.offset.clamp(0., max);
+            let text = format!(
+                "height {height:.1}, {} messages, {} gaps, {:.2} per page -> scale {:.4} px/message ({}), length {length:.1}; band ranks {:?} at {:?} px; offset {:.1}",
+                self.model.len(),
+                geometry.gaps.len(),
+                self.per_page,
+                geometry.scale,
+                if length > height + 0.5 {
+                    "scrolls"
+                } else {
+                    "fits"
+                },
+                self.band,
+                band.map(|(t, b)| (t.round(), b.round())),
+                inner.offset,
+            );
+            if inner.logged_layout != text {
+                log::debug!(
+                    target: LOG,
+                    "layout #{} ({} paints): {text} (was {before:.1}, {why})",
+                    inner.layouts,
+                    inner.paints
+                );
+                inner.logged_layout = text;
+            }
             inner.offset
         };
 
@@ -794,7 +869,9 @@ impl Element for MapWrap {
             return;
         };
         let (offset, height, length) = {
-            let inner = self.state.0.borrow();
+            let mut inner = self.state.0.borrow_mut();
+            inner.paints += 1;
+            log::trace!(target: LOG, "paint #{} at offset {:.1}", inner.paints, inner.offset);
             (inner.offset, inner.height, inner.length)
         };
         let width = size.x();
@@ -1015,6 +1092,12 @@ impl Element for MapWrap {
                         scrubbing: false,
                     }
                 };
+                log::debug!(
+                    target: LOG,
+                    "press at y {:.1} (map {:.1}, offset {offset:.1}): {press:?}",
+                    y,
+                    p.y()
+                );
                 self.state.0.borrow_mut().press = Some(press);
                 if matches!(press, Press::Arrow { .. }) {
                     (self.on_action)(MapAction::ArrowHeld, ctx);
@@ -1071,7 +1154,18 @@ impl Element for MapWrap {
                         start,
                         scrubbing: false,
                     }) => {
-                        if let Some(action) = self.target(&geometry, start, size.x()) {
+                        let action = self.target(&geometry, start, size.x());
+                        log::debug!(
+                            target: LOG,
+                            "click at map ({:.1}, {:.1}) -> {:?}",
+                            start.x(),
+                            start.y(),
+                            action.as_ref().map(|action| match action {
+                                MapAction::Jump(_) => "jump to a segment".to_owned(),
+                                other => format!("{other:?}"),
+                            })
+                        );
+                        if let Some(action) = action {
                             (self.on_action)(action, ctx);
                         }
                         true
