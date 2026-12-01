@@ -181,6 +181,24 @@ impl ChannelView {
             muted: style.muted,
             background,
             mark: style.chat.new_message_separator,
+            accent: appearance.theme().accent().into_solid(),
+        };
+        // History search's matches on the map, by rank.
+        let search: map_wrap::SearchTicks = match &self.search_matches {
+            Some((channel, times))
+                if self.key == Some(ChatKey::Channel(channel.clone())) && !times.is_empty() =>
+            {
+                Rc::new(
+                    times
+                        .iter()
+                        .map(|(at, post)| {
+                            let rank = model.times.partition_point(|t| t < at);
+                            (rank.min(model.len().saturating_sub(1)), post.clone())
+                        })
+                        .collect(),
+                )
+            }
+            _ => Rc::default(),
         };
         let width = (*settings.map_width.value()).clamp(48, 160) as f32;
         let root_position = self.posts.root_position();
@@ -210,10 +228,11 @@ impl ChannelView {
                 ctx.dispatch_typed_action(ChannelAction::Map(action))
             },
         )
+        .with_search(search.clone())
         .finish();
         let map = ConstrainedBox::new(map).with_width(width).finish();
         // No tooltip over an open menu.
-        let tooltip = map_wrap::tooltip(&model, &chat.map_state, width)
+        let tooltip = map_wrap::tooltip(&model, &chat.map_state, width, &search)
             .filter(|_| self.topic_menu.is_none() && self.menu.is_none())
             .map(|lines| {
                 let hover = chat.map_state.hover().unwrap_or_default();
@@ -302,6 +321,21 @@ impl ChannelView {
             .next()
             .or(timeline.newest())
             .map(|key| key.1.clone())
+    }
+
+    /// The "not loaded" row of the gap holding `day` (a hatched day of the History
+    /// Calendar).
+    pub(crate) fn show_gap_on(&mut self, day: chrono::NaiveDate, ctx: &mut ViewContext<Self>) {
+        let Some(chat) = self.chat() else { return };
+        let Some(map) = &chat.map else { return };
+        let zone = map.model.zone.unwrap_or(mm_store::Zone::Local);
+        let index = map.model.gaps.iter().position(|gap| {
+            gap.from.is_none_or(|from| zone.date(from) <= day)
+                && gap.to.is_none_or(|to| day <= zone.date(to))
+        });
+        if let Some(index) = index {
+            self.show_gap(index, ctx);
+        }
     }
 
     /// A gap's "not loaded" row in view (§4.5): the rows move to the part of the chat next

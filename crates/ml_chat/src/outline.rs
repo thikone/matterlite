@@ -229,6 +229,9 @@ pub struct Input<'a> {
     /// The query against titles, topic names and dates (◆), while searching topics.
     pub topic_match: Option<&'a dyn Fn(&str) -> bool>,
     pub open: &'a OpenMonths,
+    /// Only these messages count (the Calendar's filter and range, MatterLite-Calendar.md
+    /// §8.3–8.4): segments and days without any of them hide. `None`: all.
+    pub only: Option<&'a HashSet<PostId>>,
 }
 
 impl Input<'_> {
@@ -237,7 +240,11 @@ impl Input<'_> {
     }
 
     fn message_matches(&self, post: &PostId) -> bool {
-        self.matches.is_some_and(|ids| ids.contains(post))
+        self.matches.is_some_and(|ids| ids.contains(post)) && self.counts(post)
+    }
+
+    fn counts(&self, post: &PostId) -> bool {
+        self.only.is_none_or(|only| only.contains(post))
     }
 
     fn text_matches(&self, text: &str) -> bool {
@@ -308,6 +315,10 @@ fn by_topic(input: &Input, sense: &ChatSense) -> Vec<Entry> {
             })
             .collect()
     };
+    // With a filter or range: the segments holding messages that count.
+    let kept: Option<HashSet<usize>> = input
+        .only
+        .map(|only| only.iter().filter_map(|id| sense.segment_of(id)).collect());
     let segment = |k: usize, child: bool, matches: Option<usize>| {
         let s = &sense.segments[k];
         Entry::Topic {
@@ -330,6 +341,7 @@ fn by_topic(input: &Input, sense: &ChatSense) -> Vec<Entry> {
         let entry = months.entry(month).or_default();
         entry.0 += last + 1 - first;
         let shown: Vec<(usize, usize)> = (first..=last)
+            .filter(|k| kept.as_ref().is_none_or(|kept| kept.contains(k)))
             .filter_map(|k| {
                 let n = found.get(&k).map_or(0, Vec::len);
                 let topic = hit(k);
@@ -383,7 +395,7 @@ fn by_topic(input: &Input, sense: &ChatSense) -> Vec<Entry> {
 fn by_day(input: &Input) -> Vec<Entry> {
     let searching = input.searching();
     let mut days: Vec<(NaiveDate, Vec<&Arc<Post>>)> = Vec::new();
-    for post in input.posts {
+    for post in input.posts.iter().filter(|post| input.counts(&post.id)) {
         let date = input.clock.zone.date(post.create_at);
         match days.last_mut() {
             Some((day, posts)) if *day == date => posts.push(post),
@@ -422,13 +434,14 @@ fn by_day(input: &Input) -> Vec<Entry> {
 }
 
 /// Month headings over their items in time order; while searching, only months with matches,
-/// open.
+/// open; with a filter or range, only months with entries.
 fn assemble(input: &Input, months: BTreeMap<Month, (usize, usize, Vec<Item>)>) -> Vec<Entry> {
     let searching = input.searching();
     let newest = months.keys().next_back().copied();
     let mut out = Vec::new();
     for (month, (count, matched, mut items)) in months {
-        if searching && items.is_empty() {
+        // Searching or filtering: months with nothing to show hide.
+        if (searching || input.only.is_some()) && items.is_empty() {
             continue;
         }
         let open = searching || input.open.is_open(month, newest);

@@ -64,6 +64,40 @@ pub fn excerpt(plain_text: &str, max: usize) -> String {
     cut
 }
 
+/// The chat's history that isn't on this computer, as spans of time (ms), oldest first:
+/// before the oldest loaded message (from the channel's creation), between loaded stretches,
+/// and after the newest when the newest messages aren't loaded (up to `now`).
+pub fn gaps(store: &Store, channel: &ChannelId, now: i64) -> Vec<(i64, i64)> {
+    let Some(timeline) = store.timelines.get(channel) else {
+        return Vec::new();
+    };
+    let created = store
+        .channels
+        .get(channel)
+        .map(|channel| channel.create_at)
+        .filter(|&at| at > 0)
+        .unwrap_or(0);
+    let ranges = timeline.ranges();
+    let (Some(first), Some(last)) = (ranges.first(), ranges.last()) else {
+        return if timeline.is_known_empty() {
+            Vec::new()
+        } else {
+            vec![(created, now)]
+        };
+    };
+    let mut gaps = Vec::new();
+    if !first.start {
+        gaps.push((created, first.oldest.0));
+    }
+    for pair in ranges.windows(2) {
+        gaps.push((pair[0].newest.0, pair[1].oldest.0));
+    }
+    if !last.recent {
+        gaps.push((last.newest.0, now));
+    }
+    gaps
+}
+
 /// The footer: what part of the chat's history is on this computer.
 pub fn coverage(store: &Store, channel: &ChannelId, clock: &Clock) -> Option<String> {
     let timeline = store.timelines.get(channel)?;

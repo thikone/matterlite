@@ -236,3 +236,22 @@ mod build {
         );
     }
 }
+
+#[test]
+fn the_search_strip_takes_the_nearest_match() {
+    // 100 messages in 600 px with a gap before message 50: 6 px a message after the gap's
+    // block.
+    let g = Geometry::new(600. + GAP_HEIGHT, 100, vec![50], 20.);
+    assert_eq!(g.scale, 6.);
+    let ticks: Vec<(usize, PostId)> = vec![(10, "a".into()), (50, "b".into()), (90, "c".into())];
+    // Ticks sit at their messages' heights, past the gap.
+    assert_eq!(g.y_start(50), 300. + GAP_HEIGHT);
+    assert_eq!(nearest_match(&g, &ticks, 61.), Some("a".into()));
+    assert_eq!(
+        nearest_match(&g, &ticks, 300. + GAP_HEIGHT + 5.),
+        Some("b".into())
+    );
+    // Far from every tick: still the nearest.
+    assert_eq!(nearest_match(&g, &ticks, 590.), Some("c".into()));
+    assert_eq!(nearest_match(&g, &[], 10.), None);
+}

@@ -362,6 +362,18 @@ impl RootView {
             let history = ctx.add_typed_action_view(HistoryPane::new);
             ctx.subscribe_to_view(&history, |me, _, event, ctx| match event {
                 HistoryEvent::ShowPost(post) => me.show_post(post.clone(), ctx),
+                HistoryEvent::Matches(matches) => {
+                    if let Some(view) = &me.channel {
+                        let matches = matches.clone();
+                        view.update(ctx, |view, ctx| view.set_search_matches(matches, ctx));
+                    }
+                }
+                HistoryEvent::ShowGap(day) => {
+                    if let Some(view) = &me.channel {
+                        let day = *day;
+                        view.update(ctx, |view, ctx| view.show_gap_on(day, ctx));
+                    }
+                }
                 HistoryEvent::Filter(filter) => {
                     if let Some(view) = &me.channel {
                         let filter = filter.clone();

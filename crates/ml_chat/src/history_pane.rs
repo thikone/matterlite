@@ -21,24 +21,32 @@
 //! The focus bar picks a topic focus (shared with the timeline and MapWrap through the
 //! session) and steps through its segments; the footer says what part of the history is here
 //! and what the analysis is.
+//!
+//! The **Calendar** mode (MatterLite-Calendar.md) shows the chat's days at four levels
+//! ([`crate::calendar_view`]); a click on a day or a segment shows its first message while the
+//! Calendar stays, and both modes share the selection. "Show:" filters both modes by mine,
+//! mentions, files, pinned or an author; a drag across days sets a range that limits the
+//! Outline and the search (the server's too, with `after:`/`before:`). The mode and the
+//! Calendar's level are kept per chat.
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 
-use chrono::Datelike as _;
+use chrono::{Datelike as _, Days, Months, NaiveDate};
 use diesel::sqlite::SqliteConnection;
 use ml_editor::NavigationKey;
 use ml_workspace::{
     Matcher, SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec,
 };
-use mm_model::{ChannelId, PostId};
+use mm_model::{ChannelId, PostId, UserId};
 use mm_sense::ChatSense;
 use mm_store::StoreDelta;
 use mm_sync::Command;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warpui::color::ColorU;
 use warpui::elements::{
     ChildAnchor, ChildView, ConstrainedBox, Container, CrossAxisAlignment, Dismiss, Empty,
     Expanded, Flex, Hoverable, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentElement,
@@ -53,13 +61,19 @@ use warpui::{
     ViewContext, ViewHandle,
 };
 
+use crate::calendar::{self, CalPost, CalendarModel, DateSpan, Level, Marks, Show};
+use crate::calendar_view::{
+    Calendar, CalendarAction, CalendarColors, CalendarInput, CalendarState, Marking,
+};
 use crate::chats_view::{fade, icon};
 use crate::history;
 use crate::map_wrap::{is_dark, topic_color};
 use crate::message::Palette;
 use crate::outline::{self, Entry, Month, OpenMonths, TopicFocus};
 use crate::session::{Session, SessionEvent};
+use crate::settings::HistorySettings;
 use crate::timeline::{ChatLookup, Clock};
+use settings::Setting as _;
 
 const LINE_HEIGHT: f32 = 26.;
 const TIME_WIDTH: f32 = 64.;
@@ -79,6 +93,16 @@ const FILTER_TOGGLE: &str = "filter_chat";
 const FOCUS_POSITION: &str = "ml_chat:history:focus";
 const FOCUS_MENU_WIDTH: f32 = 300.;
 const FOCUS_MENU_HEIGHT: f32 = 360.;
+/// The saved positions of the Calendar (its segment menu opens at a point of it) and of the
+/// Show button.
+const CALENDAR_POSITION: &str = "ml_chat:history:calendar";
+const SHOW_POSITION: &str = "ml_chat:history:show";
+const MENU_WIDTH: f32 = 240.;
+/// Authors offered by "Show: From…".
+const AUTHORS: usize = 12;
+/// Keymap flags: the Calendar is shown; a range is set.
+const CALENDAR_SHOWN: &str = "HistoryCalendar";
+const RANGE_SET: &str = "HistoryRange";
 
 /// What the chat shows while "Filter the chat" is on.
 #[derive(Clone, Debug, PartialEq)]
@@ -90,10 +114,36 @@ pub struct ChatFilter {
     pub total: usize,
 }
 
+/// A chat's message matches (time and post, in order), for MapWrap's search strip.
+pub type SearchMatches = (ChannelId, Rc<Vec<(i64, PostId)>>);
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum HistoryEvent {
     ShowPost(PostId),
     Filter(Option<ChatFilter>),
+    /// A Calendar day that isn't loaded: the chat's "not loaded" row for it.
+    ShowGap(NaiveDate),
+    /// The message matches of the chat's search (time and post, in order), for MapWrap's
+    /// search strip.
+    Matches(Option<SearchMatches>),
+}
+
+/// The History pane's mode (MatterLite-Calendar.md §4.1).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mode {
+    #[default]
+    Outline,
+    Calendar,
+}
+
+/// A chat's History state besides the Outline's open months: the mode and the Calendar's
+/// level (kept in the UI state), the filter and the range (for this run).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ChatHistory {
+    mode: Mode,
+    level: Level,
+    show: Show,
+    range: Option<(NaiveDate, NaiveDate)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -115,6 +165,32 @@ pub enum HistoryAction {
         forward: bool,
     },
     Reanalyse,
+    SetMode(Mode),
+    SetLevel(Level),
+    Calendar(CalendarAction),
+    ToggleShowMenu,
+    CloseShowMenu,
+    SetShow(Show),
+    ClearRange,
+    /// The Calendar's keys (§8.2).
+    Zoom {
+        out: bool,
+    },
+    MoveDay(i64),
+    MovePage {
+        forward: bool,
+    },
+    Today,
+    OpenSelected,
+    /// The previous or next day with a search match or the focused topic.
+    StepMarked {
+        forward: bool,
+    },
+    GoToDate,
+    CloseSegmentMenu,
+    /// From the segment menu.
+    SegmentFocus(Option<TopicFocus>),
+    ShowSegment(usize),
 }
 
 /// Where the server pass of a query stands.
@@ -234,6 +310,7 @@ pub struct HistoryPane {
     excerpts: RefCell<HashMap<PostId, (i64, String)>>,
     reader: Option<SqliteConnection>,
     sent_filter: Option<ChatFilter>,
+    sent_matches: Option<SearchMatches>,
     /// The (chat, query) whose server search is running.
     searching: Option<(ChannelId, String)>,
     list_state: UniformListState,
@@ -243,6 +320,29 @@ pub struct HistoryPane {
     focus_scroll_state: ScrollStateHandle,
     focus_states: Vec<MouseStateHandle>,
     bar_states: [MouseStateHandle; 4],
+    histories: HashMap<ChannelId, ChatHistory>,
+    /// The Calendar of the chat, while it is shown.
+    calendar: Option<Rc<CalendarModel>>,
+    calendar_state: CalendarState,
+    /// What marks the Calendar's days besides the selection (search, focus).
+    marking: Marking,
+    /// Each message's marks, kept while it isn't edited.
+    marks: RefCell<HashMap<PostId, (i64, Marks)>>,
+    /// The Calendar's selected day (the arrows move it) and the segment a click chose.
+    selected_day: Option<NaiveDate>,
+    selected_segment: Option<usize>,
+    today: Option<NaiveDate>,
+    clock: Option<Clock>,
+    /// The date the query names, and what it says when the chat doesn't reach it.
+    date_query: Option<DateSpan>,
+    date_note: Option<String>,
+    /// The chat's authors for "Show: From…", most messages first.
+    authors: Rc<Vec<(UserId, String)>>,
+    show_menu: bool,
+    show_states: Vec<MouseStateHandle>,
+    segment_menu: Option<(usize, pathfinder_geometry::vector::Vector2F)>,
+    segment_menu_states: Vec<MouseStateHandle>,
+    mode_states: Vec<MouseStateHandle>,
 }
 
 impl HistoryPane {
@@ -348,6 +448,7 @@ impl HistoryPane {
             excerpts: RefCell::default(),
             reader: None,
             sent_filter: None,
+            sent_matches: None,
             searching: None,
             list_state: UniformListState::new(),
             scroll_state: ScrollStateHandle::default(),
@@ -356,6 +457,25 @@ impl HistoryPane {
             focus_scroll_state: ScrollStateHandle::default(),
             focus_states: Vec::new(),
             bar_states: Default::default(),
+            histories: HashMap::new(),
+            calendar: None,
+            calendar_state: CalendarState::default(),
+            marking: Marking::default(),
+            marks: RefCell::default(),
+            selected_day: None,
+            selected_segment: None,
+            today: None,
+            clock: None,
+            date_query: None,
+            date_note: None,
+            authors: Rc::default(),
+            show_menu: false,
+            show_states: (0..5 + AUTHORS)
+                .map(|_| MouseStateHandle::default())
+                .collect(),
+            segment_menu: None,
+            segment_menu_states: (0..4).map(|_| MouseStateHandle::default()).collect(),
+            mode_states: (0..8).map(|_| MouseStateHandle::default()).collect(),
         }
     }
 
@@ -366,6 +486,13 @@ impl HistoryPane {
             self.current_post = None;
             self.current = None;
             self.focus_menu = false;
+            self.show_menu = false;
+            self.segment_menu = None;
+            self.selected_day = None;
+            self.selected_segment = None;
+            self.date_query = None;
+            self.calendar_state = CalendarState::default();
+            self.calendar_state.to_end();
             self.list_state = UniformListState::new();
             // The Outline opens at its end: the newest messages.
             self.to_bottom = true;
@@ -381,6 +508,15 @@ impl HistoryPane {
         }
         if self.current_post.as_ref() == Some(&post) && !reveal {
             return;
+        }
+        if let Some(day) = self.day_of(&post, ctx)
+            && self.selected_day != Some(day)
+        {
+            self.selected_day = Some(day);
+            self.selected_segment = None;
+            if self.mode() == Mode::Calendar {
+                self.calendar_state.ensure_visible(day);
+            }
         }
         self.current_post = Some(post);
         self.chosen = None;
@@ -525,6 +661,141 @@ impl HistoryPane {
         Some(Month::of(Clock::of(&store).zone.date(at)))
     }
 
+    /// The open chat's History state (read from the UI state the first time).
+    fn chat_history(&mut self, channel: &ChannelId, ctx: &ViewContext<Self>) -> ChatHistory {
+        if !self.histories.contains_key(channel) {
+            let active = Session::as_ref(ctx).active();
+            let saved = |key: String| {
+                active
+                    .and_then(|active| active.ui_state(&key))
+                    .map(str::to_owned)
+            };
+            let history = ChatHistory {
+                mode: match saved(mode_key(channel)).as_deref() {
+                    Some("calendar") => Mode::Calendar,
+                    _ => Mode::Outline,
+                },
+                level: saved(level_key(channel))
+                    .and_then(|key| Level::parse(&key))
+                    .unwrap_or_default(),
+                ..ChatHistory::default()
+            };
+            self.histories.insert(channel.clone(), history);
+        }
+        self.histories[channel].clone()
+    }
+
+    fn save_history(
+        &mut self,
+        channel: &ChannelId,
+        history: ChatHistory,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let before = self.histories.insert(channel.clone(), history.clone());
+        let mut saves = Vec::new();
+        if before.as_ref().map(|b| b.mode) != Some(history.mode) {
+            let mode = match history.mode {
+                Mode::Outline => "outline",
+                Mode::Calendar => "calendar",
+            };
+            saves.push((mode_key(channel), mode.to_owned()));
+        }
+        if before.as_ref().map(|b| b.level) != Some(history.level) {
+            saves.push((level_key(channel), history.level.key().to_owned()));
+        }
+        if !saves.is_empty() {
+            Session::handle(ctx).update(ctx, |session, _| {
+                for (key, value) in saves {
+                    session.set_ui_state(&key, Some(value));
+                }
+            });
+        }
+    }
+
+    /// The open chat's mode.
+    fn mode(&self) -> Mode {
+        self.channel
+            .as_ref()
+            .and_then(|channel| self.histories.get(channel))
+            .map_or(Mode::Outline, |history| history.mode)
+    }
+
+    fn day_of(&self, post: &PostId, ctx: &ViewContext<Self>) -> Option<NaiveDate> {
+        let store = Session::as_ref(ctx).store()?.read().ok()?;
+        let at = store.posts.get(post)?.create_at;
+        Some(Clock::of(&store).zone.date(at))
+    }
+
+    /// Shows a post chosen in the Calendar: it is the current one in both modes; the
+    /// Calendar doesn't scroll.
+    fn show_from_calendar(&mut self, post: PostId, ctx: &mut ViewContext<Self>) {
+        self.selected = Some(post.clone());
+        self.current_post = Some(post.clone());
+        self.chosen = None;
+        self.update_current(ctx);
+        ctx.emit(HistoryEvent::ShowPost(post));
+        ctx.notify();
+    }
+
+    /// Opens the selected day (Enter, a click): its first message, or the chat's "not
+    /// loaded" row.
+    fn open_day(&mut self, day: NaiveDate, ctx: &mut ViewContext<Self>) {
+        let Some(model) = self.calendar.clone() else {
+            return;
+        };
+        self.selected_day = Some(day);
+        self.selected_segment = None;
+        if let Some(post) = model.first_post(day).cloned() {
+            self.show_from_calendar(post, ctx);
+        } else if model.gap(day).is_some() {
+            ctx.emit(HistoryEvent::ShowGap(day));
+            ctx.notify();
+        } else {
+            ctx.notify();
+        }
+    }
+
+    /// Moves the Calendar's selection to `day` (within the chat) and keeps it in view.
+    fn select_day(&mut self, day: NaiveDate, ctx: &mut ViewContext<Self>) {
+        let Some(model) = &self.calendar else {
+            return;
+        };
+        let day = day.clamp(model.start, model.end);
+        self.selected_day = Some(day);
+        self.selected_segment = None;
+        self.calendar_state.ensure_visible(day);
+        ctx.notify();
+    }
+
+    /// Whether a day has a search match or a segment of the focus (Alt+PageUp/PageDown).
+    fn marked(&self, day: NaiveDate) -> bool {
+        let Some(model) = &self.calendar else {
+            return false;
+        };
+        if !model.is_active(day) {
+            return false;
+        }
+        if self.marking.matches.is_some() {
+            return self
+                .marking
+                .matches
+                .as_ref()
+                .is_some_and(|matches| matches.get(&day).is_some_and(|&n| n > 0))
+                || self
+                    .marking
+                    .date_span
+                    .is_some_and(|span| span.contains(day));
+        }
+        match (self.focus, &self.sense) {
+            (Some(focus), Some(sense)) => model.day(day).is_some_and(|info| {
+                info.entries
+                    .iter()
+                    .any(|&(k, _)| k.is_some_and(|k| focus.contains(sense, k)))
+            }),
+            _ => true,
+        }
+    }
+
     /// The line holding the timeline's top message.
     fn update_current(&mut self, ctx: &ViewContext<Self>) {
         if let Some(line) = self.chosen
@@ -566,6 +837,7 @@ impl HistoryPane {
             return;
         };
         let open = self.open_months(&channel, ctx);
+        let history_state = self.chat_history(&channel, ctx);
         let session = Session::as_ref(ctx);
         let dir = session
             .active()
@@ -589,12 +861,84 @@ impl HistoryPane {
         let topics_on = search.is_toggle_on(TOPICS_TOGGLE);
         let mut posts = history::messages(&store, &channel);
         self.total = posts.len();
+        let clock = Clock::of(&store);
+        let calendar_mode = history_state.mode == Mode::Calendar;
+        let filtered = history_state.show != Show::All || history_state.range.is_some();
+        // The messages as the Calendar and the filter see them, oldest first.
+        let cal_posts: Vec<CalPost> = if calendar_mode || filtered {
+            let me = store.me.clone();
+            let keys: Vec<String> = store
+                .mention_search_keys()
+                .iter()
+                .map(|key| key.to_lowercase())
+                .collect();
+            let mut cache = self.marks.borrow_mut();
+            let mut out: Vec<CalPost> = posts
+                .iter()
+                .map(|post| {
+                    let marks = match cache.get(&post.id) {
+                        Some((update_at, marks)) if *update_at == post.update_at => *marks,
+                        _ => {
+                            let marks = calendar::marks_of(post, &me, &keys);
+                            cache.insert(post.id.clone(), (post.update_at, marks));
+                            marks
+                        }
+                    };
+                    CalPost {
+                        id: post.id.clone(),
+                        at: post.create_at,
+                        user: post.user_id.clone(),
+                        marks,
+                    }
+                })
+                .collect();
+            out.sort_by_key(|post| post.at);
+            out
+        } else {
+            Vec::new()
+        };
+        let only: Option<HashSet<PostId>> = filtered.then(|| {
+            cal_posts
+                .iter()
+                .filter(|post| history_state.show.passes(post))
+                .filter(|post| {
+                    history_state
+                        .range
+                        .is_none_or(|(from, to)| (from..=to).contains(&clock.zone.date(post.at)))
+                })
+                .map(|post| post.id.clone())
+                .collect()
+        });
         self.matches = match &matcher {
             Some(matcher) if messages_on => Some(Arc::new(
                 self.find(&store, &channel, &posts, matcher, &query, dir),
             )),
             _ => None,
         };
+        if let (Some(matches), Some(only)) = (&mut self.matches, &only) {
+            Arc::make_mut(matches).retain(|id| only.contains(id));
+        }
+        // "Show: From…": the chat's authors, most messages first.
+        let mut counts: HashMap<&UserId, usize> = HashMap::new();
+        for post in &posts {
+            if post.user_id != store.me && !post.is_system() {
+                *counts.entry(&post.user_id).or_default() += 1;
+            }
+        }
+        let mut authors: Vec<(&UserId, usize)> = counts.into_iter().collect();
+        authors.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(b.0)));
+        self.authors = Rc::new(
+            authors
+                .into_iter()
+                .take(AUTHORS)
+                .map(|(id, _)| {
+                    (
+                        id.clone(),
+                        store.user_name(id).unwrap_or_else(|| id.to_string()),
+                    )
+                })
+                .collect(),
+        );
         // The server pass: its matches join the local ones.
         let query_key = (channel.clone(), query.trim().to_owned());
         let plain = matches!(matcher, Some(Matcher::LiteralInsensitive(_)));
@@ -633,7 +977,6 @@ impl HistoryPane {
         };
         // Oldest first.
         posts.sort_by_key(|post| (post.create_at, post.id.clone()));
-        let clock = Clock::of(&store);
         let topic_fn;
         let topic_match: Option<&dyn Fn(&str) -> bool> = match &matcher {
             Some(matcher) if topics_on => {
@@ -649,6 +992,7 @@ impl HistoryPane {
             matches: self.matches.as_deref(),
             topic_match,
             open: &open,
+            only: only.as_ref(),
         });
         let by_id: HashMap<&PostId, &Arc<mm_model::Post>> =
             posts.iter().map(|post| (&post.id, post)).collect();
@@ -761,6 +1105,117 @@ impl HistoryPane {
                 (false, None) => "Loading…".to_owned(),
                 (false, Some(_)) => "No messages yet.".to_owned(),
             }));
+        }
+        // The strip on MapWrap: the matches loaded in the chat, by time.
+        let strip = self.matches.as_ref().map(|matches| {
+            let mut times: Vec<(i64, PostId)> = posts
+                .iter()
+                .filter(|post| matches.contains(&post.id) && !from_server.contains(&post.id))
+                .map(|post| (post.create_at, post.id.clone()))
+                .collect();
+            times.sort();
+            (channel.clone(), Rc::new(times))
+        });
+        if strip != self.sent_matches {
+            self.sent_matches = strip.clone();
+            ctx.emit(HistoryEvent::Matches(strip));
+        }
+        let now = chrono::Utc::now().timestamp_millis();
+        let today = clock.today(now);
+        self.today = Some(today);
+        self.clock = Some(clock);
+        let date_query = matcher
+            .as_ref()
+            .filter(|_| topics_on)
+            .and_then(|_| calendar::parse_date(&query, today));
+        if calendar_mode {
+            let gaps = history::gaps(&store, &channel, now);
+            let model = CalendarModel::build(&calendar::Source {
+                posts: &cal_posts,
+                sense: sense.as_deref(),
+                clock: &clock,
+                last_viewed_at: store
+                    .channel_members
+                    .get(&channel)
+                    .map(|member| member.last_viewed_at),
+                gaps: &gaps,
+                created_at: store
+                    .channels
+                    .get(&channel)
+                    .map(|channel| channel.create_at),
+                today,
+                show: &history_state.show,
+            });
+            // Matches per day: matching messages, and segments whose title or topic matches.
+            let mut day_matches: HashMap<NaiveDate, usize> = HashMap::new();
+            let mut hit_segments: HashSet<usize> = HashSet::new();
+            if let Some(matches) = &self.matches {
+                for post in &cal_posts {
+                    if matches.contains(&post.id) {
+                        *day_matches.entry(clock.zone.date(post.at)).or_default() += 1;
+                        if let Some(k) = sense
+                            .as_deref()
+                            .and_then(|sense| sense.segment_of(&post.id))
+                        {
+                            hit_segments.insert(k);
+                        }
+                    }
+                }
+            }
+            if let (Some(matcher), true, Some(sense)) = (&matcher, topics_on, sense.as_deref()) {
+                let name = |topic: Option<&mm_sense::Topic>| {
+                    topic.is_some_and(|topic| {
+                        !topic.name.is_empty() && matcher.is_match(&topic.name)
+                    })
+                };
+                let hits: HashSet<usize> = sense
+                    .segments
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| {
+                        matcher.is_match(&s.title)
+                            || name(sense.specific.get(s.specific))
+                            || name(sense.broad.get(s.broad))
+                    })
+                    .map(|(k, _)| k)
+                    .collect();
+                for (date, day) in &model.days {
+                    let n = day
+                        .entries
+                        .iter()
+                        .filter(|(k, n)| *n > 0 && k.is_some_and(|k| hits.contains(&k)))
+                        .count();
+                    if n > 0 {
+                        *day_matches.entry(*date).or_default() += n;
+                    }
+                }
+                hit_segments.extend(hits);
+            }
+            self.marking = Marking {
+                matches: matcher.is_some().then_some(day_matches),
+                hit_segments,
+                date_span: date_query,
+                ..Marking::default()
+            };
+            self.date_note = date_query.and_then(|span| calendar::out_of_range(&span, &model));
+            if date_query != self.date_query
+                && let Some(span) = date_query
+            {
+                self.calendar_state
+                    .reveal(span.from.max(model.start).min(model.end), None);
+            }
+            self.calendar = Some(Rc::new(model));
+        } else {
+            self.calendar = None;
+            self.marking = Marking::default();
+            self.date_note = None;
+        }
+        self.date_query = date_query;
+        if self.selected_day.is_none()
+            && let Some(post) = &self.current_post
+            && let Some(at) = store.posts.get(post).map(|post| post.create_at)
+        {
+            self.selected_day = Some(clock.zone.date(at));
         }
         let mut footer = history::coverage(&store, &channel, &clock).unwrap_or_default();
         match &self.matches {
@@ -886,6 +1341,332 @@ impl HistoryPane {
             warpui::elements::Fill::None,
         )
         .finish()
+    }
+
+    /// "◆ Outline ▦ Calendar   Week Month Year All", then "Show: All messages ▾", the range
+    /// chip and what a date query says.
+    fn render_mode_bar(
+        &self,
+        history: &ChatHistory,
+        palette: &Palette,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let accent = appearance.theme().accent().into_solid();
+        let font = palette.font;
+        let size = palette.size - 2.;
+        let (text, muted) = (palette.text, palette.muted);
+        let button = |state: &MouseStateHandle, label: String, on: bool, action: HistoryAction| {
+            Hoverable::new(state.clone(), move |mouse| {
+                let color = if on {
+                    ColorU::white()
+                } else if mouse.is_hovered() {
+                    text
+                } else {
+                    muted
+                };
+                let mut container = Container::new(
+                    Text::new_inline(label.clone(), font, size)
+                        .with_color(color)
+                        .finish(),
+                )
+                .with_horizontal_padding(7.)
+                .with_vertical_padding(2.)
+                .with_corner_radius(warpui::elements::CornerRadius::with_all(
+                    warpui::elements::Radius::Pixels(4.),
+                ));
+                if on {
+                    container = container.with_background_color(accent);
+                } else if mouse.is_hovered() {
+                    container = container.with_background_color(fade(text, 0.08));
+                }
+                container.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+            .finish()
+        };
+        let calendar = history.mode == Mode::Calendar;
+        let mut modes = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(2.)
+            .with_child(button(
+                &self.mode_states[0],
+                "◆ Outline".to_owned(),
+                !calendar,
+                HistoryAction::SetMode(Mode::Outline),
+            ))
+            .with_child(button(
+                &self.mode_states[1],
+                "▦ Calendar".to_owned(),
+                calendar,
+                HistoryAction::SetMode(Mode::Calendar),
+            ));
+        if calendar {
+            modes.add_child(Expanded::new(1., Empty::new().finish()).finish());
+            for (index, level) in Level::ALL.into_iter().enumerate() {
+                modes.add_child(button(
+                    &self.mode_states[2 + index],
+                    level.name().to_owned(),
+                    history.level == level,
+                    HistoryAction::SetLevel(level),
+                ));
+            }
+        }
+        let show_name = match &history.show {
+            Show::From(user) => format!(
+                "From {}",
+                self.authors
+                    .iter()
+                    .find(|(id, _)| id == user)
+                    .map_or("…", |(_, name)| name.as_str())
+            ),
+            show => show.name().to_owned(),
+        };
+        let mut filters = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(4.)
+            .with_child(
+                SavePosition::new(
+                    button(
+                        &self.mode_states[6],
+                        format!("Show: {show_name} ▾"),
+                        false,
+                        HistoryAction::ToggleShowMenu,
+                    ),
+                    SHOW_POSITION,
+                )
+                .finish(),
+            );
+        if let Some((from, to)) = history.range {
+            let label = if from == to {
+                format!("{} ×", from.format("%-d %b %Y"))
+            } else if from.year() == to.year() {
+                format!("{} – {} ×", from.format("%-d %b"), to.format("%-d %b %Y"))
+            } else {
+                format!(
+                    "{} – {} ×",
+                    from.format("%-d %b %Y"),
+                    to.format("%-d %b %Y")
+                )
+            };
+            filters.add_child(button(
+                &self.mode_states[7],
+                label,
+                true,
+                HistoryAction::ClearRange,
+            ));
+        }
+        if let Some(note) = &self.date_note {
+            filters.add_child(
+                Shrinkable::new(
+                    1.,
+                    Text::new_inline(note.clone(), font, size)
+                        .with_color(muted)
+                        .with_clip(ClipConfig::ellipsis())
+                        .finish(),
+                )
+                .finish(),
+            );
+        }
+        Container::new(
+            Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_spacing(4.)
+                .with_child(modes.finish())
+                .with_child(filters.finish())
+                .finish(),
+        )
+        .with_horizontal_padding(10.)
+        .with_vertical_padding(4.)
+        .finish()
+    }
+
+    fn render_calendar(
+        &self,
+        history: &ChatHistory,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
+        let (Some(model), Some(today), Some(clock)) =
+            (self.calendar.clone(), self.today, self.clock)
+        else {
+            return Empty::new().finish();
+        };
+        let palette = Palette::of(appearance);
+        let settings = HistorySettings::as_ref(app);
+        let input = CalendarInput {
+            model,
+            sense: self.sense.clone(),
+            level: history.level,
+            week_start: *settings.week_start.value(),
+            weekends: *settings.calendar_weekends.value(),
+            today,
+            clock,
+            marking: Rc::new(Marking {
+                selected: self.selected_day,
+                selected_segment: self.selected_segment,
+                range: history.range,
+                focus: self.focus,
+                ..self.marking.clone()
+            }),
+            menu_open: self.segment_menu.is_some() || self.show_menu || self.focus_menu,
+        };
+        let calendar = Calendar::new(
+            input,
+            self.calendar_state.clone(),
+            CalendarColors::of(appearance),
+            palette.font,
+            palette.size,
+            |action, ctx| ctx.dispatch_typed_action(HistoryAction::Calendar(action)),
+        )
+        .finish();
+        SavePosition::new(calendar, CALENDAR_POSITION).finish()
+    }
+
+    /// A menu of items `(label, action)`, closed by `close`.
+    fn render_menu(
+        items: Vec<(String, HistoryAction, Option<ColorU>)>,
+        states: &[MouseStateHandle],
+        close: HistoryAction,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let background = theme.surface_1();
+        let text = theme.main_text_color(background).into_solid();
+        let hover = theme.surface_2();
+        let line = theme.surface_3();
+        let font = appearance.ui_font_family();
+        let size = appearance.ui_font_size();
+        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for ((label, action, colour), state) in items.into_iter().zip(states) {
+            column.add_child(
+                Hoverable::new(state.clone(), move |mouse| {
+                    let mut row = Flex::row()
+                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                        .with_spacing(6.);
+                    if let Some(colour) = colour {
+                        row.add_child(dot(colour));
+                    }
+                    row.add_child(
+                        Shrinkable::new(
+                            1.,
+                            Text::new_inline(label.clone(), font, size)
+                                .with_color(text)
+                                .with_clip(ClipConfig::ellipsis())
+                                .finish(),
+                        )
+                        .finish(),
+                    );
+                    let mut container = Container::new(row.finish())
+                        .with_horizontal_padding(12.)
+                        .with_vertical_padding(5.);
+                    if mouse.is_hovered() {
+                        container = container.with_background(hover);
+                    }
+                    container.finish()
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                .finish(),
+            );
+        }
+        let menu = Container::new(
+            ConstrainedBox::new(column.finish())
+                .with_width(MENU_WIDTH)
+                .finish(),
+        )
+        .with_vertical_padding(4.)
+        .with_background(background)
+        .with_border(warpui::elements::Border::all(1.).with_border_fill(line))
+        .with_corner_radius(warpui::elements::CornerRadius::with_all(
+            warpui::elements::Radius::Pixels(6.),
+        ))
+        .finish();
+        Dismiss::new(menu)
+            .on_dismiss(move |ctx, _| ctx.dispatch_typed_action(close.clone()))
+            .finish()
+    }
+
+    /// "Show:": all messages, mine, mentions, with files, pinned, from an author.
+    fn render_show_menu(&self, history: &ChatHistory, appearance: &Appearance) -> Box<dyn Element> {
+        let mark = |show: &Show| if *show == history.show { "• " } else { "" };
+        let mut items: Vec<(String, HistoryAction, Option<ColorU>)> = [
+            Show::All,
+            Show::Mine,
+            Show::Mentions,
+            Show::Files,
+            Show::Pinned,
+        ]
+        .into_iter()
+        .map(|show| {
+            (
+                format!("{}{}", mark(&show), show.name()),
+                HistoryAction::SetShow(show),
+                None,
+            )
+        })
+        .collect();
+        for (user, name) in self.authors.iter() {
+            let show = Show::From(user.clone());
+            items.push((
+                format!("{}From {name}", mark(&show)),
+                HistoryAction::SetShow(show),
+                None,
+            ));
+        }
+        Self::render_menu(
+            items,
+            &self.show_states,
+            HistoryAction::CloseShowMenu,
+            appearance,
+        )
+    }
+
+    /// A right-click on a segment in the Calendar: focus its topic or broad topic, clear the
+    /// focus, show it in the chat.
+    fn render_segment_menu(
+        &self,
+        segment: usize,
+        appearance: &Appearance,
+    ) -> Option<Box<dyn Element>> {
+        let sense = self.sense.as_deref()?;
+        let s = sense.segments.get(segment)?;
+        let dark = is_dark(appearance);
+        let mut items = Vec::new();
+        let specific = TopicFocus::Specific(s.specific);
+        items.push((
+            format!("Focus on {}", specific.name(sense)),
+            HistoryAction::SegmentFocus(Some(specific)),
+            Some(topic_color(s.broad, dark)),
+        ));
+        if sense.has_lanes() {
+            let broad = TopicFocus::Broad(s.broad);
+            items.push((
+                format!("Focus on {}", broad.name(sense)),
+                HistoryAction::SegmentFocus(Some(broad)),
+                Some(topic_color(s.broad, dark)),
+            ));
+        }
+        if self.focus.is_some() {
+            items.push((
+                "Clear the focus".to_owned(),
+                HistoryAction::SegmentFocus(None),
+                None,
+            ));
+        }
+        items.push((
+            "Show in the chat".to_owned(),
+            HistoryAction::ShowSegment(segment),
+            None,
+        ));
+        Some(Self::render_menu(
+            items,
+            &self.segment_menu_states,
+            HistoryAction::CloseSegmentMenu,
+            appearance,
+        ))
     }
 
     /// "Focus: All topics ▾   ◀ ▶   12 segments, 340 messages", for an analysed chat.
@@ -1147,6 +1928,70 @@ fn shorten(text: &str, max: usize) -> String {
     format!("{}…", cut.trim_end())
 }
 
+fn mode_key(channel: &ChannelId) -> String {
+    format!("history_mode.{channel}")
+}
+
+fn level_key(channel: &ChannelId) -> String {
+    format!("calendar_level.{channel}")
+}
+
+/// The Calendar's keys (MatterLite-Calendar.md §14), while it is shown.
+pub(crate) fn init(app: &mut AppContext) {
+    use warpui::keymap::FixedBinding;
+    use warpui::keymap::macros::*;
+    let calendar = || id!("HistoryPane") & id!(CALENDAR_SHOWN);
+    app.register_fixed_bindings([
+        FixedBinding::new("left", HistoryAction::MoveDay(-1), calendar()),
+        FixedBinding::new("right", HistoryAction::MoveDay(1), calendar()),
+        FixedBinding::new("up", HistoryAction::MoveDay(-7), calendar()),
+        FixedBinding::new("down", HistoryAction::MoveDay(7), calendar()),
+        FixedBinding::new(
+            "pageup",
+            HistoryAction::MovePage { forward: false },
+            calendar(),
+        ),
+        FixedBinding::new(
+            "pagedown",
+            HistoryAction::MovePage { forward: true },
+            calendar(),
+        ),
+        FixedBinding::new("home", HistoryAction::Today, calendar()),
+        FixedBinding::new("enter", HistoryAction::OpenSelected, calendar()),
+        FixedBinding::new(
+            "cmdorctrl-=",
+            HistoryAction::Zoom { out: false },
+            calendar(),
+        ),
+        FixedBinding::new("cmdorctrl--", HistoryAction::Zoom { out: true }, calendar()),
+        FixedBinding::new(
+            "cmdorctrl-0",
+            HistoryAction::SetLevel(Level::Week),
+            calendar(),
+        ),
+        FixedBinding::new(
+            "alt-pageup",
+            HistoryAction::StepMarked { forward: false },
+            calendar(),
+        ),
+        FixedBinding::new(
+            "alt-pagedown",
+            HistoryAction::StepMarked { forward: true },
+            calendar(),
+        ),
+        FixedBinding::new(
+            "cmdorctrl-shift-G",
+            HistoryAction::GoToDate,
+            id!("HistoryPane"),
+        ),
+        FixedBinding::new(
+            "escape",
+            HistoryAction::ClearRange,
+            id!("HistoryPane") & id!(RANGE_SET),
+        ),
+    ]);
+}
+
 fn open_key(channel: &ChannelId) -> String {
     format!("outline_open.{channel}")
 }
@@ -1351,7 +2196,8 @@ fn render_line(
             .finish()
         }
         Line::Post(post) => {
-            let is_selected = state.selected == Some(&post.id);
+            // A matching message is the current line when it is the message being read.
+            let is_selected = state.selected == Some(&post.id) || current;
             let post = post.clone();
             let palette = palette.clone();
             let id = post.id.clone();
@@ -1527,8 +2373,25 @@ impl View for HistoryPane {
         "HistoryPane"
     }
 
+    fn keymap_context(&self, _: &AppContext) -> warpui::keymap::Context {
+        let mut context = Self::default_keymap_context();
+        if self.mode() == Mode::Calendar && self.channel.is_some() {
+            context.set.insert(CALENDAR_SHOWN);
+        }
+        if self
+            .channel
+            .as_ref()
+            .and_then(|channel| self.histories.get(channel))
+            .is_some_and(|history| history.range.is_some())
+        {
+            context.set.insert(RANGE_SET);
+        }
+        context
+    }
+
     fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
-        if focus_ctx.is_self_focused() {
+        // In the Calendar the pane keeps the focus, for its keys.
+        if focus_ctx.is_self_focused() && self.mode() != Mode::Calendar {
             self.search.update(ctx, |search, ctx| search.focus(ctx));
         }
     }
@@ -1536,7 +2399,15 @@ impl View for HistoryPane {
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
         let palette = Palette::of(appearance);
-        let body = if self.channel.is_some() {
+        let history = self
+            .channel
+            .as_ref()
+            .and_then(|channel| self.histories.get(channel))
+            .cloned()
+            .unwrap_or_default();
+        let body = if self.channel.is_some() && history.mode == Mode::Calendar {
+            self.render_calendar(&history, appearance, app)
+        } else if self.channel.is_some() {
             self.render_list(appearance)
         } else {
             Container::new(
@@ -1599,6 +2470,9 @@ impl View for HistoryPane {
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(ChildView::new(&self.search).finish());
+        if self.channel.is_some() {
+            column.add_child(self.render_mode_bar(&history, &palette, appearance));
+        }
         if self.channel.is_some()
             && let Some(bar) = self.render_focus_bar(&palette)
         {
@@ -1607,6 +2481,33 @@ impl View for HistoryPane {
         column.add_child(Shrinkable::new(1., body).finish());
         column.add_child(footer);
         let mut stack = Stack::new().with_child(column.finish());
+        if self.show_menu {
+            stack.add_positioned_overlay_child(
+                self.render_show_menu(&history, appearance),
+                OffsetPositioning::offset_from_save_position_element(
+                    SHOW_POSITION,
+                    pathfinder_geometry::vector::vec2f(0., 4.),
+                    PositionedElementOffsetBounds::WindowByPosition,
+                    PositionedElementAnchor::BottomLeft,
+                    ChildAnchor::TopLeft,
+                ),
+            );
+        }
+        if let Some((segment, at)) = self.segment_menu
+            && history.mode == Mode::Calendar
+            && let Some(menu) = self.render_segment_menu(segment, appearance)
+        {
+            stack.add_positioned_overlay_child(
+                menu,
+                OffsetPositioning::offset_from_save_position_element(
+                    CALENDAR_POSITION,
+                    at,
+                    PositionedElementOffsetBounds::WindowByPosition,
+                    PositionedElementAnchor::TopLeft,
+                    ChildAnchor::TopLeft,
+                ),
+            );
+        }
         if self.focus_menu && self.sense.is_some() {
             stack.add_positioned_overlay_child(
                 self.render_focus_menu(appearance),
@@ -1657,6 +2558,15 @@ impl TypedActionView for HistoryPane {
                     return;
                 }
                 self.searching = Some((channel.clone(), query.clone()));
+                // The range limits the server's search too.
+                let query = match self.histories.get(&channel).and_then(|h| h.range) {
+                    Some((from, to)) => format!(
+                        "{query} after:{} before:{}",
+                        (from - Days::new(1)).format("%Y-%m-%d"),
+                        (to + Days::new(1)).format("%Y-%m-%d")
+                    ),
+                    None => query,
+                };
                 Session::as_ref(ctx).send(Command::SearchChannel { channel, query });
                 self.refresh(ctx);
             }
@@ -1689,6 +2599,207 @@ impl TypedActionView for HistoryPane {
             }
             HistoryAction::Reanalyse => {
                 Session::as_ref(ctx).send(Command::SenseReanalyse(channel));
+            }
+            HistoryAction::SetMode(mode) => {
+                let mut history = self.chat_history(&channel, ctx);
+                if history.mode == *mode {
+                    return;
+                }
+                history.mode = *mode;
+                self.save_history(&channel, history, ctx);
+                match mode {
+                    Mode::Calendar => match self.selected_day {
+                        Some(day) => self.calendar_state.reveal(day, None),
+                        None => self.calendar_state.to_end(),
+                    },
+                    Mode::Outline => {
+                        if let Some(post) = self.current_post.clone() {
+                            self.open_month_of(&post, ctx);
+                        }
+                    }
+                }
+                self.refresh(ctx);
+                if *mode == Mode::Outline
+                    && let Some(line) = self.current
+                {
+                    self.list_state.scroll_to(line);
+                }
+                if *mode == Mode::Calendar {
+                    ctx.focus_self();
+                }
+            }
+            HistoryAction::SetLevel(level) => {
+                let mut history = self.chat_history(&channel, ctx);
+                history.level = *level;
+                self.save_history(&channel, history, ctx);
+                match self.selected_day {
+                    Some(day) => self.calendar_state.reveal(day, None),
+                    None => self.calendar_state.to_end(),
+                }
+                ctx.notify();
+            }
+            HistoryAction::Zoom { out } => {
+                let level = self.chat_history(&channel, ctx).level;
+                if let Some(level) = level.zoom(*out) {
+                    self.handle_action(&HistoryAction::SetLevel(level), ctx);
+                }
+            }
+            HistoryAction::Calendar(action) => {
+                ctx.focus_self();
+                match action {
+                    CalendarAction::OpenDay(day) => self.open_day(*day, ctx),
+                    CalendarAction::OpenSegment { segment, day } => {
+                        let Some(post) = self
+                            .sense
+                            .as_ref()
+                            .and_then(|sense| sense.segments.get(*segment))
+                            .map(|s| s.first_post.clone())
+                        else {
+                            return;
+                        };
+                        self.selected_day = Some(*day);
+                        self.selected_segment = Some(*segment);
+                        self.show_from_calendar(post, ctx);
+                    }
+                    CalendarAction::OpenGap(day) => {
+                        self.selected_day = Some(*day);
+                        ctx.emit(HistoryEvent::ShowGap(*day));
+                        ctx.notify();
+                    }
+                    CalendarAction::Range(from, to) => {
+                        let mut history = self.chat_history(&channel, ctx);
+                        history.range = Some((*from.min(to), *from.max(to)));
+                        self.save_history(&channel, history, ctx);
+                        self.refresh(ctx);
+                    }
+                    CalendarAction::Zoom { out, anchor } => {
+                        let mut history = self.chat_history(&channel, ctx);
+                        let Some(level) = history.level.zoom(*out) else {
+                            return;
+                        };
+                        history.level = level;
+                        self.save_history(&channel, history, ctx);
+                        match anchor {
+                            Some((day, y)) => self.calendar_state.reveal(*day, Some(*y)),
+                            None => match self.selected_day {
+                                Some(day) => self.calendar_state.reveal(day, None),
+                                None => self.calendar_state.to_end(),
+                            },
+                        }
+                        ctx.notify();
+                    }
+                    CalendarAction::Menu { segment, at } => {
+                        self.segment_menu = Some((*segment, *at));
+                        ctx.notify();
+                    }
+                }
+            }
+            HistoryAction::ToggleShowMenu => {
+                self.show_menu = !self.show_menu;
+                ctx.notify();
+            }
+            HistoryAction::CloseShowMenu => {
+                self.show_menu = false;
+                ctx.notify();
+            }
+            HistoryAction::SetShow(show) => {
+                self.show_menu = false;
+                let mut history = self.chat_history(&channel, ctx);
+                history.show = show.clone();
+                self.save_history(&channel, history, ctx);
+                self.refresh(ctx);
+            }
+            HistoryAction::ClearRange => {
+                let mut history = self.chat_history(&channel, ctx);
+                if history.range.take().is_some() {
+                    self.save_history(&channel, history, ctx);
+                    self.refresh(ctx);
+                }
+            }
+            HistoryAction::MoveDay(days) => {
+                let Some(today) = self.today else { return };
+                let from = self.selected_day.unwrap_or(today);
+                let day = if *days >= 0 {
+                    from + Days::new(*days as u64)
+                } else {
+                    from - Days::new(days.unsigned_abs())
+                };
+                self.select_day(day, ctx);
+            }
+            HistoryAction::MovePage { forward } => {
+                let Some(today) = self.today else { return };
+                let from = self.selected_day.unwrap_or(today);
+                let months = match self.chat_history(&channel, ctx).level {
+                    Level::Week | Level::Month => 1,
+                    Level::Year | Level::All => 12,
+                };
+                let day = if *forward {
+                    from.checked_add_months(Months::new(months))
+                } else {
+                    from.checked_sub_months(Months::new(months))
+                };
+                if let Some(day) = day {
+                    self.select_day(day, ctx);
+                }
+            }
+            HistoryAction::Today => {
+                if let Some(today) = self.today {
+                    self.select_day(today, ctx);
+                }
+            }
+            HistoryAction::OpenSelected => {
+                if let Some(day) = self.selected_day {
+                    self.open_day(day, ctx);
+                }
+            }
+            HistoryAction::StepMarked { forward } => {
+                let Some(model) = self.calendar.clone() else {
+                    return;
+                };
+                let Some(today) = self.today else { return };
+                let from = self.selected_day.unwrap_or(today);
+                let mut days: Vec<NaiveDate> = model
+                    .days
+                    .keys()
+                    .copied()
+                    .filter(|&day| if *forward { day > from } else { day < from })
+                    .filter(|&day| self.marked(day))
+                    .collect();
+                days.sort();
+                let next = if *forward { days.first() } else { days.last() };
+                if let Some(&day) = next {
+                    self.calendar_state.ensure_visible(day);
+                    self.open_day(day, ctx);
+                }
+            }
+            HistoryAction::GoToDate => {
+                // The search field takes dates (◆ on): typing one scrolls to it.
+                self.search.update(ctx, |search, ctx| search.focus(ctx));
+            }
+            HistoryAction::CloseSegmentMenu => {
+                self.segment_menu = None;
+                ctx.notify();
+            }
+            HistoryAction::SegmentFocus(focus) => {
+                self.segment_menu = None;
+                let focus = *focus;
+                Session::handle(ctx)
+                    .update(ctx, |session, ctx| session.set_focus(&channel, focus, ctx));
+                ctx.notify();
+            }
+            HistoryAction::ShowSegment(segment) => {
+                self.segment_menu = None;
+                let Some(sense) = self.sense.clone() else {
+                    return;
+                };
+                let Some(s) = sense.segments.get(*segment) else {
+                    return;
+                };
+                if let Some(clock) = &self.clock {
+                    self.selected_day = Some(clock.zone.date(s.first_at));
+                }
+                self.selected_segment = Some(*segment);
+                self.show_from_calendar(s.first_post.clone(), ctx);
             }
         }
     }

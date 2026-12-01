@@ -136,6 +136,12 @@ to delete.
   are kept per chat tab with the other History state (MatterLite.md §10.7).
 - **Focus** is Sense's topic focus (Sense §6); **Show** is the filter (§8.4); the **range**
   chip appears while a range is selected (§8.3).
+- As built (M5 step 6, [`M5.md`](M5.md) §6):
+  - A mode bar under the search reads "◆ Outline ▦ Calendar", then Week Month Year All in
+    the Calendar.
+  - A row below holds "Show: … ▾", the range chip and what a date query says.
+  - The focus bar stays below them.
+  - There is no 📎 toggle before M6.
 
 ### 4.2 Entries without segments
 
@@ -225,6 +231,8 @@ active months). A click works on a month cell: the month's first segment.
   measurement), so jumping years is instant.
 - **Ctrl+Wheel over the Outline** does nothing (the Outline has no levels).
 - Pinch on a trackpad is not handled (WarpUI has no gesture event; §19 question 3).
+- As built: the Ctrl+Wheel anchor is the top of the cell or line under the pointer. A level
+  chosen with its button or from the keyboard centres the selected day.
 
 ---
 
@@ -290,7 +298,10 @@ Week shows the icons, Month at most two (by the order above), Year a single dot.
 - **Alt+PageUp / Alt+PageDown** (Sense's binding): the previous / next day with a segment of
   the focused topic, or with a search match.
 - **Go to date…** (§14): a small field that takes the date forms of §9.3 and selects that
-  day in the current mode.
+  day in the current mode. As built: `Ctrl/Cmd+Shift+G` puts the cursor in the History
+  search field, which takes the same dates (◆ on) and scrolls to them.
+- As built: the keys work while the Calendar has the pane's focus (a click in it gives it).
+  Alt+PageUp/PageDown also open the day they reach.
 
 ### 8.3 Range selection
 
@@ -300,14 +311,16 @@ Week shows the icons, Month at most two (by the order above), Year a single dot.
 - While set, the **Outline** shows only entries in the range, and **History search** looks
   only in the range: locally by time, on the server with `after:` / `before:` added to the
   query (MatterLite.md §10.8).
-- Kept per chat tab with the other History state.
+- Kept per chat tab with the other History state. As built: kept per chat for the run,
+  not across restarts.
 
 ### 8.4 Filters
 
 **Show:** All · Mine · Mentions · With files · Pinned · From… (a person picker with the
 chat's members). A filter recounts every cell, recomputes the heat over the filtered counts,
 and makes days without filtered messages inactive. The Outline shows only entries with
-filtered messages. Kept per chat tab.
+filtered messages. Kept per chat tab. As built: "From…" lists the chat's 12 most frequent
+authors (not me) in the same menu; kept per chat for the run.
 
 ### 8.5 Topic focus
 
@@ -342,7 +355,8 @@ Months and episodes with matches open and show counts; the rest hide (Sense §6)
 - **MapWrap search strip**: while 💬 has matches, a **6 px lane at MapWrap's right edge** shows
   one tick per matching message (accent colour, at least 2 px, at the message's height on the
   map's Y axis). A click jumps to the nearest match within 12 px, else the nearest one, and
-  selects it (in the Outline or the Calendar, whichever is shown); hovering shows its excerpt. The strip replaces Sense §4.1's
+  selects it (in the Outline or the Calendar, whichever is shown); hovering shows its excerpt
+  (as built: "Match 12 of 111" and its date). The strip replaces Sense §4.1's
   "while a History query is active, its matches" ticks; the new-messages line and mentions
   stay as marks across the lanes.
 
@@ -404,6 +418,8 @@ the chat's range says so ("The chat started on 3 Feb 2022").
   sorted once).
 - **Search** results come from the existing History search (`history::scan`, the server
   pass) and are mapped to days and MapWrap positions.
+- As built: the model is rebuilt with the pane's refresh while the Calendar is shown (on the
+  UI thread; each message's marks are kept while it isn't edited).
 
 ---
 
@@ -419,7 +435,8 @@ the chat's range says so ("The chat started on 3 Feb 2022").
   - `history.rs` — "By date" grouping becomes the day entries (§4.2).
   - `map_wrap.rs` — the search strip (§9.2).
   - `settings.rs` — `[history]` (§14).
-- `ml_themes`: `ChatColors::calendar_heat`.
+- `ml_themes`: `ChatColors::calendar_heat`. As built: the ramp is computed from the theme's
+  background and accent (`CalendarColors::heat`), with no palette field.
 - `mm_sense`: nothing new; the calendar reads `sense_segments` through the store.
 
 ---
@@ -521,6 +538,8 @@ After Sense step 5 (the Outline, which also brings the day entries and the searc
 Acceptance is Sense's last step, with the Calendar on the long chat and a partly loaded chat
 on all three platforms.
 
+Steps 1–5 are done (step 1 in `calendar/`, steps 2–5 as M5 step 6; [`M5.md`](M5.md) §6).
+
 ---
 
 ## 18. Risks
@@ -543,13 +562,15 @@ Each has a proposed answer that the design above uses until decided; the prototy
 most of them.
 
 1. **Year layout**: 12 small months in 3 × 4, or a 53 × 7 heat strip per year? *Proposed:
-   12 small months; the strip is too wide for the pane.*
+   12 small months; the strip is too wide for the pane.* Built that way.
 2. **Default level**: always Week, or chosen by the chat's activity (Month for chats with
    under ~3 active days a week)? *Proposed: Week, then the last level used for that chat.*
+   Built that way.
 3. **Trackpad pinch**: worth a WarpUI gesture event (magnify on macOS, precision touchpad
    on Windows)? *Proposed: not in M5; Ctrl+Wheel with `precise` scroll covers trackpads.*
 4. **Go to date binding**: `Ctrl/Cmd+G` is taken in the editor on macOS; is
-   `Ctrl/Cmd+Shift+G` free everywhere? *Proposed: yes; check the keymap when adding it.*
+   `Ctrl/Cmd+Shift+G` free everywhere? *Proposed: yes; check the keymap when adding it.* No
+   other binding uses it in MatterLite.
 
 Decided with the user: History modes Outline and Calendar ("By date" goes), both in the
 chat's order (oldest at the top, today at the bottom), a day as the

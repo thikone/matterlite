@@ -60,3 +60,32 @@ pub mod sense {
 }
 
 pub use sense::SenseSettings;
+
+/// History settings (`[history]`, MatterLite-Calendar.md §14).
+pub mod history {
+    use settings::SupportedPlatforms;
+    use settings::macros::define_settings_group;
+
+    use crate::calendar::{WeekStart, Weekends};
+
+    define_settings_group!(HistorySettings, settings: [
+        week_start: HistoryWeekStart {
+            type: WeekStart,
+            default: WeekStart::Monday,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "history.week_start",
+            description: "The Calendar's first day of the week: monday, sunday or saturday.",
+        },
+        calendar_weekends: CalendarWeekends {
+            type: Weekends,
+            default: Weekends::Auto,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "history.calendar_weekends",
+            description: "The Calendar's Saturday and Sunday columns: auto (narrow unless the rows in view have weekend messages), wide or narrow.",
+        },
+    ]);
+}
+
+pub use history::HistorySettings;

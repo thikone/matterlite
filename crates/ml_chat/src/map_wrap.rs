@@ -51,6 +51,10 @@ const ARROW_MARGIN: f32 = 4.;
 const LANE_REACH: f32 = 12.;
 /// Month labels at least this far apart.
 const LABEL_SPACING: f32 = 14.;
+/// The search strip at the right edge, while History search has message matches
+/// (MatterLite-Calendar.md §9.2), and how near a click must be to take a match.
+pub const SEARCH_STRIP: f32 = 6.;
+const MATCH_REACH: f32 = 12.;
 /// Pointer movement that turns a press into a scrub.
 const DRAG_START: f32 = 3.;
 /// Pixels per line of a wheel that reports lines.
@@ -63,7 +67,6 @@ const TOPICS: [u32; 16] = [
     0x17BECF, 0x8CD17D, 0xD37295, 0x499894, 0xF1CE63, 0x86BCB6, 0xA0CBE8,
 ];
 
-/// Lane colour `index`, for a light or dark background.
 /// Whether the theme is dark (its background's luminance), for [`topic_color`].
 pub fn is_dark(appearance: &warp_core::ui::appearance::Appearance) -> bool {
     let background = appearance.theme().background().into_solid();
@@ -72,6 +75,7 @@ pub fn is_dark(appearance: &warp_core::ui::appearance::Appearance) -> bool {
     luminance < 128.
 }
 
+/// Lane colour `index`, for a light or dark background.
 pub fn topic_color(index: usize, dark: bool) -> ColorU {
     let rgb = TOPICS[index % TOPICS.len()];
     let channel = |shift: u32| ((rgb >> shift) & 0xFF) as f32;
@@ -574,6 +578,20 @@ pub struct MapColors {
     pub muted: ColorU,
     pub background: ColorU,
     pub mark: ColorU,
+    /// The search strip's ticks.
+    pub accent: ColorU,
+}
+
+/// History search's matching messages on the map: their ranks (in order) and posts.
+pub type SearchTicks = Rc<Vec<(usize, PostId)>>;
+
+/// The match a click at map height `y` takes: the nearest within reach, else the nearest.
+pub fn nearest_match(geometry: &Geometry, ticks: &[(usize, PostId)], y: f32) -> Option<PostId> {
+    ticks
+        .iter()
+        .map(|(rank, post)| ((geometry.y_start(*rank) - y).abs(), post))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, post)| post.clone())
 }
 
 fn alpha(mut color: ColorU, factor: f32) -> ColorU {
@@ -596,6 +614,8 @@ pub struct MapWrap {
     show_confidence: bool,
     /// The chat's topic focus: other segments are faint.
     focus: Option<crate::outline::TopicFocus>,
+    /// History search's matches: the search strip.
+    search: SearchTicks,
     on_action: OnAction,
     geometry: Option<Geometry>,
     labels: Vec<(Vector2F, Box<dyn Element>)>,
@@ -627,6 +647,7 @@ impl MapWrap {
             per_page,
             show_confidence,
             focus,
+            search: Rc::default(),
             on_action: Rc::new(on_action),
             geometry: None,
             labels: Vec::new(),
@@ -639,6 +660,20 @@ impl MapWrap {
         Box::new(self)
     }
 
+    /// History search's matches, as a strip at the right edge.
+    pub fn with_search(mut self, search: SearchTicks) -> Self {
+        self.search = search;
+        self
+    }
+
+    fn strip(&self) -> f32 {
+        if self.search.is_empty() {
+            0.
+        } else {
+            SEARCH_STRIP
+        }
+    }
+
     fn band_pixels(&self, geometry: &Geometry) -> Option<(f32, f32)> {
         let (first, last) = self.band?;
         let top = geometry.y_start(first);
@@ -647,7 +682,7 @@ impl MapWrap {
     }
 
     fn lane_width(&self, width: f32) -> f32 {
-        (width - GUTTER - 4.) / self.model.lanes.len().max(1) as f32
+        (width - GUTTER - 4. - self.strip()) / self.model.lanes.len().max(1) as f32
     }
 
     fn label(&self, text: String, bold: bool, color: ColorU) -> Box<dyn Element> {
@@ -674,6 +709,18 @@ impl MapWrap {
     /// The segment a click at map point `p` jumps to: the nearest of the lane within reach,
     /// else the one at that height.
     fn target(&self, geometry: &Geometry, p: Vector2F, width: f32) -> Option<MapAction> {
+        if !self.search.is_empty() && p.x() >= width - SEARCH_STRIP - 2. {
+            let near = self
+                .search
+                .iter()
+                .filter(|(rank, _)| (geometry.y_start(*rank) - p.y()).abs() <= MATCH_REACH)
+                .map(|(rank, post)| ((geometry.y_start(*rank) - p.y()).abs(), post))
+                .min_by(|a, b| a.0.total_cmp(&b.0))
+                .map(|(_, post)| post.clone());
+            if let Some(post) = near.or_else(|| nearest_match(geometry, &self.search, p.y())) {
+                return Some(MapAction::Jump(post));
+            }
+        }
         match geometry.at(p.y())? {
             Hit::Gap(index) => Some(MapAction::Gap(index)),
             Hit::Rank(rank) => match self.segment_hit(geometry, p, width, rank) {
@@ -993,6 +1040,29 @@ impl Element for MapWrap {
                 y += 4.;
             }
         }
+        // The search strip: a tick per matching message.
+        if !self.search.is_empty() {
+            let x = width - SEARCH_STRIP;
+            ctx.scene
+                .draw_rect_without_hit_recording(RectF::new(
+                    origin + vec2f(x, 0.),
+                    vec2f(SEARCH_STRIP, size.y()),
+                ))
+                .with_background(alpha(colors.accent, 0.12));
+            let tick = geometry.scale.max(2.);
+            for (rank, _) in self.search.iter() {
+                let y = geometry.y_start(*rank);
+                if !visible(y, y + tick) {
+                    continue;
+                }
+                ctx.scene
+                    .draw_rect_without_hit_recording(RectF::new(
+                        at(x, y),
+                        vec2f(SEARCH_STRIP, tick),
+                    ))
+                    .with_background(colors.accent);
+            }
+        }
         // The "New messages" mark.
         if let Some(rank) = self.model.new_messages {
             let y = geometry.y_start(rank);
@@ -1227,7 +1297,12 @@ fn month_name(month: u32) -> &'static str {
 }
 
 /// The tooltip of what the pointer is over: a segment or a gap (§4.3).
-pub fn tooltip(model: &MapModel, state: &MapState, width: f32) -> Option<Vec<String>> {
+pub fn tooltip(
+    model: &MapModel,
+    state: &MapState,
+    width: f32,
+    search: &[(usize, PostId)],
+) -> Option<Vec<String>> {
     if state.0.borrow().press.is_some() {
         return None;
     }
@@ -1237,6 +1312,20 @@ pub fn tooltip(model: &MapModel, state: &MapState, width: f32) -> Option<Vec<Str
         scale: state.0.borrow().scale,
         gaps: model.gaps.iter().map(|g| g.rank).collect(),
     };
+    let strip = if search.is_empty() { 0. } else { SEARCH_STRIP };
+    // Over the search strip: the match a click takes.
+    if strip > 0. && p.x() >= width - strip - 2. {
+        let post = nearest_match(&geometry, search, p.y())?;
+        let index = search.iter().position(|(_, p)| *p == post)?;
+        let at = model.times.get(search[index].0).copied()?;
+        let date = model.zone.unwrap_or(Zone::Local).date(at);
+        return Some(vec![
+            format!("Match {} of {}", index + 1, search.len()),
+            date.format("%a %-d %b %Y").to_string(),
+            "Click: show it".to_owned(),
+        ]);
+    }
+    let width = width - strip;
     match geometry.at(p.y())? {
         Hit::Gap(index) => {
             let gap = &model.gaps[index];

@@ -122,6 +122,16 @@ fn build(
     topic_match: Option<&dyn Fn(&str) -> bool>,
     open: &OpenMonths,
 ) -> Vec<Entry> {
+    build_only(sense, matches, topic_match, open, None)
+}
+
+fn build_only(
+    sense: Option<&ChatSense>,
+    matches: Option<&HashSet<PostId>>,
+    topic_match: Option<&dyn Fn(&str) -> bool>,
+    open: &OpenMonths,
+    only: Option<&HashSet<PostId>>,
+) -> Vec<Entry> {
     let posts = posts();
     let clock = clock();
     outline(&Input {
@@ -131,6 +141,7 @@ fn build(
         matches,
         topic_match,
         open,
+        only,
     })
 }
 
@@ -215,6 +226,55 @@ fn searching_topics_and_dates_matches_titles_names_and_days() {
 }
 
 #[test]
+fn a_filter_or_range_keeps_the_entries_with_its_messages() {
+    let sense = sense();
+    // The Calendar's range over the last conversation, plus one message of the split one.
+    let only: HashSet<PostId> = ["p27", "p30", "p31"]
+        .into_iter()
+        .map(PostId::from)
+        .collect();
+    let lines = build_only(
+        Some(&sense),
+        None,
+        None,
+        &OpenMonths::default(),
+        Some(&only),
+    );
+    assert_eq!(
+        describe(&lines),
+        [
+            "October 2026 3 open",
+            "topic p20 2-3",
+            "  topic p25 3-3",
+            "topic p30 4-4",
+        ]
+    );
+    // Matches outside it don't count.
+    let matches: HashSet<PostId> = ["p12", "p31"].into_iter().map(PostId::from).collect();
+    let lines = build_only(
+        Some(&sense),
+        Some(&matches),
+        None,
+        &OpenMonths::default(),
+        Some(&only),
+    );
+    assert_eq!(
+        describe(&lines),
+        ["October 2026 3 (1) open", "topic p30 4-4", "  msg p31"]
+    );
+    // Days without an analysis.
+    let lines = build_only(None, None, None, &OpenMonths::default(), Some(&only));
+    assert_eq!(
+        describe(&lines),
+        [
+            "October 2026 2 open",
+            "day Sun 11 Oct 1",
+            "day Sat 31 Oct 2"
+        ]
+    );
+}
+
+#[test]
 fn without_an_analysis_days_are_the_entries() {
     let lines = build(None, None, None, &OpenMonths::default());
     assert_eq!(
@@ -255,7 +315,10 @@ fn the_current_line_is_the_top_message_s_segment() {
         Some(0)
     );
     // Searching: a matching message is its own current line; its neighbours, their segment's.
-    let matches: HashSet<PostId> = ["p12", "p27", "p31"].into_iter().map(PostId::from).collect();
+    let matches: HashSet<PostId> = ["p12", "p27", "p31"]
+        .into_iter()
+        .map(PostId::from)
+        .collect();
     let found = build(Some(&sense), Some(&matches), None, &OpenMonths::default());
     assert_eq!(
         current_line(&found, Some(&sense), &"p27".into(), at(27), &clock),

@@ -5,6 +5,8 @@
 
 pub mod account_theme;
 mod activity_pane;
+pub mod calendar;
+mod calendar_view;
 mod channel_info;
 mod channel_pane;
 mod channel_view;
@@ -43,10 +45,12 @@ pub use session::{Session, SessionEvent, SessionState};
 pub fn init(app: &mut warpui::AppContext) {
     settings::ChatSettings::register(app);
     settings::SenseSettings::register(app);
+    settings::HistorySettings::register(app);
     app.add_singleton_model(|_| Session::new(warp_core::paths::servers_dir()));
     app.add_singleton_model(account_theme::AccountThemeFollower::new);
     root_view::init(app);
     channel_view::init(app);
+    history_pane::init(app);
     edit_history::init(app);
 }
 

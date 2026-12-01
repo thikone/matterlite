@@ -359,6 +359,9 @@ pub struct ChannelView {
     composer: ViewHandle<ComposerView>,
     /// History's "Filter the chat": only these posts are shown.
     filter: Option<ChatFilter>,
+    /// History search's matching messages (time and post, in order) in a chat: MapWrap's
+    /// search strip.
+    search_matches: Option<crate::history_pane::SearchMatches>,
     /// A post shown from elsewhere (History, Pinned), highlighted for a moment.
     flash: Option<PostId>,
     flashes: u64,
@@ -528,6 +531,7 @@ impl ChannelView {
             jump_mouse_state: MouseStateHandle::default(),
             composer,
             filter: None,
+            search_matches: None,
             flash: None,
             flashes: 0,
             pending_show: None,
@@ -552,6 +556,18 @@ impl ChannelView {
     }
 
     /// Shows only the matches of History's search in their chat, or everything again.
+    /// History search's matches, for MapWrap's search strip.
+    pub fn set_search_matches(
+        &mut self,
+        matches: Option<crate::history_pane::SearchMatches>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if matches != self.search_matches {
+            self.search_matches = matches;
+            ctx.notify();
+        }
+    }
+
     pub fn set_filter(&mut self, filter: Option<ChatFilter>, ctx: &mut ViewContext<Self>) {
         if filter != self.filter {
             let was_filtered = self.active_filter().is_some();
