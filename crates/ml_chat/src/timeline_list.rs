@@ -139,21 +139,11 @@ impl TimelineState {
         }
     }
 
-    /// About how many rows a page shows: the viewport over the measured rows' average height.
+    /// About how many rows a page shows: the viewport over a nominal row's height. Steady
+    /// on purpose: it depends only on the viewport, not on the rows measured so far (their
+    /// average changed with every scroll and jump, and with it MapWrap's scale and length).
     pub fn page_rows(&self) -> f32 {
-        let inner = self.0.borrow();
-        let (sum, count) = inner
-            .heights
-            .values()
-            .fold((0., 0), |(sum, count), (_, _, height)| {
-                (sum + height, count + 1)
-            });
-        let average = if count == 0 {
-            ESTIMATED_HEIGHT
-        } else {
-            sum / count as f32
-        };
-        (inner.viewport_height / average.max(1.)).max(1.)
+        (self.0.borrow().viewport_height / ESTIMATED_HEIGHT).max(1.)
     }
 
     /// The visible row `y` pixels below the viewport's top: its index, top and height.

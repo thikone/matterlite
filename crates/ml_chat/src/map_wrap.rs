@@ -1128,6 +1128,15 @@ impl Element for MapWrap {
             Event::LeftMouseDragged { position, .. } => {
                 let press = self.state.0.borrow().press;
                 let p = local(*position);
+                if press.is_some() {
+                    log::debug!(
+                        target: LOG,
+                        "drag at window y {:.1}, map top {:.1}, offset {offset:.1} -> map y {:.1}",
+                        position.y(),
+                        origin.xy().y(),
+                        p.y()
+                    );
+                }
                 match press {
                     Some(Press::Band { grab }) => {
                         self.scrub(&geometry, p.y() - grab, ctx);

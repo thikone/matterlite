@@ -243,3 +243,25 @@ fn few_rows_sit_at_the_bottom() {
         assert_eq!(state.0.borrow().placed[0], (0, VIEWPORT - 3. * ROW));
     });
 }
+
+#[test]
+fn a_page_is_the_viewport_over_a_nominal_row() {
+    App::test((), |mut app| async move {
+        let app = &mut app;
+        let (state, _viewports) = TimelineState::new();
+        state.set_rows(keys(0..20));
+        let (window_id, _view) = app.add_window(WindowStyle::NotStealFocus, {
+            let state = state.clone();
+            move |_| ListView { state }
+        });
+        layout(app, window_id, &state);
+        let page = state.page_rows();
+        assert_eq!(page, VIEWPORT / ESTIMATED_HEIGHT);
+        // A tall row measured (an image, a long post) and scrolling don't change it: MapWrap's
+        // scale depends on it.
+        state.0.borrow_mut().heights.insert(key(3), (0, 200., 900.));
+        state.0.borrow_mut().scroll_by(10_000.);
+        layout(app, window_id, &state);
+        assert_eq!(state.page_rows(), page);
+    });
+}
