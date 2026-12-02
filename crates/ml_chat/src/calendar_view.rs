@@ -72,6 +72,12 @@ const WHEEL_LINE: f32 = 40.;
 const ZOOM_STEP: f32 = 50.;
 /// Pointer movement that turns a press into a drag.
 const DRAG_START: f32 = 4.;
+/// A tooltip shows once the pointer has rested this long, and goes when it moves further
+/// than [`TIP_JITTER`] from where it rested.
+pub const TIP_DELAY: std::time::Duration = std::time::Duration::from_secs(1);
+const TIP_JITTER: f32 = 4.;
+/// The log target of the Calendar's diagnostics (debug level).
+const LOG: &str = "ml_chat::calendar";
 const MONTHS: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
@@ -94,6 +100,19 @@ pub enum CalendarAction {
     },
     /// A right-click on a segment (at a point of the element).
     Menu { segment: usize, at: Vector2F },
+    /// The pointer started resting: ask [`CalendarState::tip_due`] after `delay`.
+    Rest { delay: std::time::Duration },
+}
+
+/// Whether the tooltip is due ([`CalendarState::tip_due`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum TipDue {
+    /// Shown now: draw again.
+    Show,
+    /// Not yet: ask again after this.
+    Later(std::time::Duration),
+    /// The pointer moved on or left.
+    No,
 }
 
 /// What a point of the Calendar is.
@@ -132,6 +151,13 @@ struct StateInner {
     to_end: bool,
     /// The pointer, in the element's coordinates.
     hover: Option<Vector2F>,
+    /// Where the pointer rests and since when: the tooltip is for what is there.
+    rest: Option<(Vector2F, std::time::Instant)>,
+    /// The tooltip is shown; a timer is waiting to show it.
+    tip: bool,
+    timer: bool,
+    /// What was logged last about the tooltip, so only changes are.
+    logged_tip: String,
     press: Option<Press>,
     /// The days a drag covers so far.
     drag: Option<(NaiveDate, NaiveDate)>,
@@ -162,6 +188,37 @@ impl CalendarState {
         inner.to_end = true;
         inner.reveal = None;
         inner.ensure = None;
+    }
+
+    /// The rest timer fired: shows the tooltip if the pointer has rested long enough.
+    pub fn tip_due(&self) -> TipDue {
+        let mut inner = self.0.borrow_mut();
+        let Some((_, since)) = inner.rest else {
+            inner.timer = false;
+            return TipDue::No;
+        };
+        let elapsed = since.elapsed();
+        if elapsed < TIP_DELAY {
+            return TipDue::Later(TIP_DELAY - elapsed);
+        }
+        inner.timer = false;
+        if inner.tip || inner.press.is_some() {
+            return TipDue::No;
+        }
+        inner.tip = true;
+        TipDue::Show
+    }
+
+    /// Hides the tooltip (a press, the wheel); the pointer has to rest again.
+    fn hide_tip(&self, why: &str) -> bool {
+        let mut inner = self.0.borrow_mut();
+        inner.rest = None;
+        let was = std::mem::take(&mut inner.tip);
+        if was {
+            log::debug!(target: LOG, "tooltip hidden: {why}");
+            inner.logged_tip.clear();
+        }
+        was
     }
 
     fn scroll_by(&self, delta: f32) {
@@ -1488,13 +1545,16 @@ impl Element for Calendar {
             Level::Year => self.layout_year(&geometry, width, height, offset),
             Level::All => self.layout_all(&geometry, width, height, offset),
         }
-        // The tooltip of what the pointer is over (not while pressing).
-        let (hover, pressing) = {
+        // The tooltip of what the pointer rests on (not while pressing), below or above it.
+        let (rest, pressing) = {
             let inner = self.state.0.borrow();
-            (inner.hover, inner.press.is_some())
+            (
+                inner.rest.map(|(p, _)| p).filter(|_| inner.tip),
+                inner.press.is_some(),
+            )
         };
-        if let Some(p) = hover.filter(|_| !pressing && !self.input.menu_open)
-            && let Some((_, target)) = self.target_at(p)
+        if let Some(p) = rest.filter(|_| !pressing && !self.input.menu_open)
+            && let Some((cell, target)) = self.target_at(p)
         {
             let lines = self.tooltip_lines(target);
             let mut labels: Vec<Box<dyn Element>> = lines
@@ -1522,12 +1582,41 @@ impl Element for Calendar {
                 tip = vec2f(tip.x().max(s.x()), tip.y() + s.y() + 1.);
             }
             let tip = tip + vec2f(12., 10.);
-            let mut at = p + vec2f(12., 18.);
-            if at.x() + tip.x() > width - 2. {
-                at.set_x((p.x() - tip.x() - 6.).max(2.));
-            }
-            if at.y() + tip.y() > height - 2. {
-                at.set_y((p.y() - tip.y() - 6.).max(2.));
+            // Below what it is about, else above, else wherever it fits; its left edge at
+            // the cell's.
+            let below = cell.max_y() + 4.;
+            let above = cell.min_y() - 4. - tip.y();
+            let (y, side) = if below + tip.y() <= height - 2. {
+                (below, "below")
+            } else if above >= 2. {
+                (above, "above")
+            } else {
+                ((height - tip.y() - 2.).max(2.), "over")
+            };
+            let x = cell.min_x().min(width - tip.x() - 2.).max(2.);
+            let at = vec2f(x, y);
+            {
+                let mut inner = self.state.0.borrow_mut();
+                let text = format!(
+                    "tooltip for {} at ({:.0}, {:.0}), {:.0}×{:.0}, {side} its cell ({:.0}, {:.0}, {:.0}×{:.0})",
+                    match target {
+                        Target::Day(day) => format!("day {day}"),
+                        Target::Month(month) => format!("month {}-{:02}", month.year, month.month),
+                        Target::Segment { segment, day } => format!("segment {segment} on {day}"),
+                    },
+                    at.x(),
+                    at.y(),
+                    tip.x(),
+                    tip.y(),
+                    cell.min_x(),
+                    cell.min_y(),
+                    cell.width(),
+                    cell.height(),
+                );
+                if inner.logged_tip != text {
+                    log::debug!(target: LOG, "{text}");
+                    inner.logged_tip = text;
+                }
             }
             let background = self.colors.background;
             let line = self.colors.line;
@@ -1654,6 +1743,7 @@ impl Element for Calendar {
                 } else {
                     delta.y() * WHEEL_LINE
                 };
+                self.state.hide_tip("the wheel");
                 if modifiers.ctrl || modifiers.cmd {
                     let step = {
                         let mut inner = self.state.0.borrow_mut();
@@ -1689,6 +1779,9 @@ impl Element for Calendar {
                 ..
             } if bounds.contains_point(*position) => {
                 let p = local(*position);
+                if self.state.hide_tip("a press") {
+                    ctx.notify();
+                }
                 let Some((_, target)) = self.target_at(p) else {
                     return true;
                 };
@@ -1793,19 +1886,38 @@ impl Element for Calendar {
             Event::MouseMoved { position, .. } => {
                 let inside = bounds.contains_point(*position);
                 let hover = inside.then(|| local(*position));
-                let before = self
-                    .state
-                    .0
-                    .borrow()
-                    .hover
-                    .and_then(|p| self.target_at(p))
-                    .map(|(_, target)| target);
-                let after = hover
-                    .and_then(|p| self.target_at(p))
-                    .map(|(_, target)| target);
-                self.state.0.borrow_mut().hover = hover;
-                if before != after {
+                let mut inner = self.state.0.borrow_mut();
+                inner.hover = hover;
+                // Moving further than a jitter from where it rested hides the tooltip and
+                // starts the wait again; leaving hides it.
+                let moved = match (hover, inner.rest) {
+                    (None, rest) => rest.is_some(),
+                    (Some(p), Some((at, _))) => (p - at).length() > TIP_JITTER,
+                    (Some(_), None) => true,
+                };
+                if !moved {
+                    return false;
+                }
+                let was = std::mem::take(&mut inner.tip);
+                inner.rest = hover.map(|p| (p, std::time::Instant::now()));
+                if was {
+                    log::debug!(
+                        target: LOG,
+                        "tooltip hidden: {}",
+                        if hover.is_some() { "the pointer moved" } else { "the pointer left" }
+                    );
+                    inner.logged_tip.clear();
+                }
+                let arm = hover.is_some() && !inner.timer;
+                if arm {
+                    inner.timer = true;
+                }
+                drop(inner);
+                if was {
                     ctx.notify();
+                }
+                if arm {
+                    (self.on_action)(CalendarAction::Rest { delay: TIP_DELAY }, ctx);
                 }
                 false
             }

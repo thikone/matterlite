@@ -63,7 +63,7 @@ use warpui::{
 
 use crate::calendar::{self, CalPost, CalendarModel, DateSpan, Level, Marks, Show};
 use crate::calendar_view::{
-    Calendar, CalendarAction, CalendarColors, CalendarInput, CalendarState, Marking,
+    Calendar, CalendarAction, CalendarColors, CalendarInput, CalendarState, Marking, TipDue,
 };
 use crate::chats_view::{fade, icon};
 use crate::history;
@@ -724,6 +724,18 @@ impl HistoryPane {
         let store = Session::as_ref(ctx).store()?.read().ok()?;
         let at = store.posts.get(post)?.create_at;
         Some(Clock::of(&store).zone.date(at))
+    }
+
+    /// Shows the Calendar's tooltip once the pointer has rested long enough.
+    fn schedule_tip(&mut self, delay: std::time::Duration, ctx: &mut ViewContext<Self>) {
+        let _ = ctx.spawn(
+            async move { warpui::r#async::Timer::after(delay).await },
+            |me, _, ctx| match me.calendar_state.tip_due() {
+                TipDue::Show => ctx.notify(),
+                TipDue::Later(delay) => me.schedule_tip(delay, ctx),
+                TipDue::No => {}
+            },
+        );
     }
 
     /// Shows a post chosen in the Calendar: it is the current one in both modes; the
@@ -2644,9 +2656,14 @@ impl TypedActionView for HistoryPane {
                     self.handle_action(&HistoryAction::SetLevel(level), ctx);
                 }
             }
+            // The tooltip's timer: no focus change, no redraw until it shows.
+            HistoryAction::Calendar(CalendarAction::Rest { delay }) => {
+                self.schedule_tip(*delay, ctx);
+            }
             HistoryAction::Calendar(action) => {
                 ctx.focus_self();
                 match action {
+                    CalendarAction::Rest { .. } => {}
                     CalendarAction::OpenDay(day) => self.open_day(*day, ctx),
                     CalendarAction::OpenSegment { segment, day } => {
                         let Some(post) = self
