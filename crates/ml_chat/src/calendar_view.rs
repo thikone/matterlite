@@ -1357,6 +1357,12 @@ impl Calendar {
                 if let Some(day) = model.day(date) {
                     for &(k, n) in day.entries.iter().take(6) {
                         match k {
+                            // A later reply to a topic of an earlier day.
+                            Some(k) if !self.input.model.within(k, date) => lines.push(format!(
+                                "• {} ({n} later repl{})",
+                                self.segment_title(k),
+                                if n == 1 { "y" } else { "ies" }
+                            )),
                             Some(k) => lines.push(format!("• {} ({n})", self.segment_title(k))),
                             None if day.entries.len() > 1 => {
                                 lines.push(format!("• {} not analysed yet", plural(n, "message")))
@@ -1747,6 +1753,12 @@ impl Element for Calendar {
                 let model = &self.input.model;
                 let action = match press.target {
                     Target::Segment { segment, day } => {
+                        // A bar: the day under the pointer, if the segment runs over it.
+                        let under = self.hits.iter().find_map(|(rect, target)| match target {
+                            Target::Day(day) if rect.contains_point(press.at) => Some(*day),
+                            _ => None,
+                        });
+                        let day = under.filter(|&d| model.within(segment, d)).unwrap_or(day);
                         Some(CalendarAction::OpenSegment { segment, day })
                     }
                     Target::Day(day) if model.is_active(day) => Some(CalendarAction::OpenDay(day)),

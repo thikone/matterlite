@@ -306,6 +306,7 @@ impl ChannelView {
         chat.list.scroll_to(RowKey::Post(post.clone()), 0.);
         chat.jump_to_new = false;
         self.shown = Some(post);
+        self.shown_wait = super::SHOWN_WAIT;
         ctx.notify();
     }
 

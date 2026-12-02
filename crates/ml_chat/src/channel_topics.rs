@@ -767,9 +767,15 @@ impl ChannelView {
         if self.mode != super::ChatMode::Tab || !matches!(self.key, Some(ChatKey::Channel(_))) {
             return;
         }
-        if let Some(top) = self.top_post()
-            && self.top_post.as_ref() != Some(&top)
-        {
+        let Some(top) = self.top_post() else {
+            return;
+        };
+        // A post just shown that the list hasn't reached yet: wait for it (else what was read
+        // before the jump is reported for a moment, and the History pane follows it).
+        if self.shown_wait > 0 && self.shown.as_ref().is_some_and(|shown| *shown != top) {
+            return;
+        }
+        if self.top_post.as_ref() != Some(&top) {
             self.top_post = Some(top.clone());
             ctx.emit(super::ChannelEvent::TopPost(top));
         }

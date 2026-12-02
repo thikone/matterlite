@@ -378,7 +378,8 @@ fn week_model() -> (CalendarModel, NaiveDate) {
         vec![(Some(0), 2), (Some(1), 3), (Some(2), 1), (None, 4)],
     );
     add(day(2), vec![(Some(0), 1)]);
-    add(day(3), vec![(Some(3), 2)]);
+    // A late reply to segment 1 on Thursday: it counts, but draws no line there.
+    add(day(3), vec![(Some(3), 2), (Some(1), 1)]);
     add(day(7), vec![(Some(3), 2)]);
     let model = CalendarModel {
         start: row,
@@ -422,6 +423,15 @@ fn week_rows_put_bars_first_and_count_the_rest() {
     assert_eq!(model.largest(row + Days::new(1), false), Some(1));
     assert_eq!(model.largest(row + Days::new(1), true), Some(0));
     assert!(!model.weekend_messages(row, row + Days::new(13)));
+    // The late reply on Thursday: no line, not the day's largest.
+    assert!(
+        !week
+            .lines
+            .iter()
+            .any(|line| line.entry == Some(1) && line.from == 3)
+    );
+    assert_eq!(model.largest(row + Days::new(3), false), Some(3));
+    assert!(model.within(1, row + Days::new(1)) && !model.within(1, row + Days::new(3)));
 }
 
 #[test]

@@ -547,6 +547,14 @@ impl CalendarModel {
         None
     }
 
+    /// Whether `date` is within segment `k`'s days. A reply later than its segment belongs to
+    /// it (to its root's) but counts as the day's message, not as the topic being there.
+    pub fn within(&self, k: usize, date: NaiveDate) -> bool {
+        self.segment_days
+            .get(k)
+            .is_none_or(|(first, last)| (*first..=*last).contains(&date))
+    }
+
     /// Whether the segment runs over more than one day.
     pub fn is_multi_day(&self, k: usize) -> bool {
         self.segment_days.get(k).is_some_and(|(a, b)| a != b)
@@ -559,6 +567,7 @@ impl CalendarModel {
         day.entries
             .iter()
             .filter_map(|&(k, n)| Some((k?, n)))
+            .filter(|&(k, _)| self.within(k, date))
             .filter(|&(k, _)| !multi || self.is_multi_day(k))
             .map(|(k, n)| {
                 let size = if multi {
@@ -594,7 +603,8 @@ impl CalendarModel {
                 continue;
             };
             for &(entry, n) in &day.entries {
-                if n == 0 {
+                let date = row + Days::new(column as u64);
+                if n == 0 || entry.is_some_and(|k| !self.within(k, date)) {
                     continue;
                 }
                 match entry.and_then(|k| columns.iter_mut().find(|(e, _)| *e == Some(k))) {

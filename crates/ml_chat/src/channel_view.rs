@@ -394,7 +394,13 @@ pub struct ChannelView {
     /// The post last shown by a jump (History, MapWrap, a link, scrubbing): it is the one
     /// being read while it stays on screen.
     shown: Option<PostId>,
+    /// Viewport reports left to wait for `shown` to come on screen; nothing is reported to
+    /// the Outline meanwhile (else what was read before the jump would be, for a moment).
+    shown_wait: u8,
 }
+
+/// Viewport reports a shown post may take to come on screen.
+const SHOWN_WAIT: u8 = 5;
 
 impl ChannelView {
     /// The view of the chat tabs.
@@ -552,6 +558,7 @@ impl ChannelView {
             name_editor,
             top_post: None,
             shown: None,
+            shown_wait: 0,
         }
     }
 
@@ -666,6 +673,7 @@ impl ChannelView {
         // Showing a post replaces the jump to the "New messages" line.
         chat.jump_to_new = false;
         self.shown = Some(post.clone());
+        self.shown_wait = SHOWN_WAIT;
         // Already on screen, the list may not move: report it now.
         self.report_top(ctx);
         self.flash = Some(post.clone());
@@ -1053,7 +1061,15 @@ impl ChannelView {
                             .any(|row| matches!(row, RowData::Post(data) if data.post.id == *shown))
                     })
                 });
-                if !on_screen {
+                if on_screen {
+                    self.shown_wait = 0;
+                } else if self.shown_wait > 0 {
+                    // Not there yet: the list is still on its way.
+                    self.shown_wait -= 1;
+                    if self.shown_wait == 0 {
+                        self.shown = None;
+                    }
+                } else {
                     self.shown = None;
                 }
             }
