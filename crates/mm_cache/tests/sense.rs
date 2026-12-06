@@ -118,3 +118,48 @@ fn results_and_corrections_are_read_back() {
     cache.apply(&[Op::PurgeChannel(channel.clone())]).unwrap();
     assert!(cache.sense_corrections().unwrap().is_empty());
 }
+
+#[test]
+fn label_sets_are_read_back_in_order_and_removed() {
+    use mm_sense::{Label, LabelSet};
+    let dir = tempfile::tempdir().unwrap();
+    let (mut cache, _) = Cache::open(&dir.path().join("cache.sqlite")).unwrap();
+    let channel = ChannelId::from("c1");
+    let label = |name: &str, catch_all: bool| Label {
+        name: name.into(),
+        description: format!("about {name}"),
+        catch_all,
+    };
+    let set = LabelSet {
+        labels: vec![
+            label("Work", false),
+            label("Bikes", false),
+            label("Other", true),
+        ],
+    };
+    cache
+        .apply(&[Op::PutSenseLabels {
+            channel: channel.clone(),
+            labels: Some(set.clone()),
+        }])
+        .unwrap();
+    assert_eq!(cache.sense_labels().unwrap()[&channel], set);
+    // A new set replaces the old one, in its order.
+    let mut reordered = set.clone();
+    reordered.labels.swap(0, 1);
+    reordered.labels[2].description = "the rest".into();
+    cache
+        .apply(&[Op::PutSenseLabels {
+            channel: channel.clone(),
+            labels: Some(reordered.clone()),
+        }])
+        .unwrap();
+    assert_eq!(cache.sense_labels().unwrap()[&channel], reordered);
+    cache
+        .apply(&[Op::PutSenseLabels {
+            channel: channel.clone(),
+            labels: None,
+        }])
+        .unwrap();
+    assert!(cache.sense_labels().unwrap().is_empty());
+}

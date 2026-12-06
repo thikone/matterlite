@@ -11,6 +11,7 @@ use mm_model::PostId;
 
 use crate::chat::{self, ChatSense, Level, Parts, SegmentInfo, TitleSource, TopicName};
 use crate::corrections::{self, Corrections};
+use crate::labels::LabelSet;
 use crate::message::Message;
 use crate::segment::Params;
 use crate::topics;
@@ -96,7 +97,11 @@ impl StoredChat {
                     title_source: s.analysed.title_source,
                     broad: s.analysed.broad,
                     specific: s.analysed.specific,
-                    label: None,
+                    label: sense
+                        .labels
+                        .as_ref()
+                        .and_then(|set| set.labels.get(s.analysed.broad))
+                        .map(|l| l.name.clone()),
                     confidence: s.confidence,
                     provisional: s.provisional,
                 })
@@ -112,6 +117,7 @@ impl StoredChat {
         &self,
         messages: &[Message],
         corrections: &Corrections,
+        labels: Option<&LabelSet>,
         params: &Params,
         now: i64,
     ) -> ChatSense {
@@ -184,8 +190,26 @@ impl StoredChat {
             broad_names: &names(&self.broad),
             specific_names: &names(&self.specific),
             parent: &parent,
+            labels: labels.filter(|&set| self.labelled_by(Some(set))),
             corrections,
             now,
         })
+    }
+
+    /// Whether it was analysed with the label set `labels` (by its labels' names in order),
+    /// or without one when that is none.
+    pub fn labelled_by(&self, labels: Option<&LabelSet>) -> bool {
+        let labelled = self.segments.iter().any(|s| s.label.is_some());
+        match labels {
+            None => !labelled,
+            Some(set) => {
+                labelled
+                    && self.broad.len() == set.len()
+                    && self
+                        .broad
+                        .iter()
+                        .all(|t| set.labels.get(t.idx).is_some_and(|l| l.name == t.name))
+            }
+        }
     }
 }

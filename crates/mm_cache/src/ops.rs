@@ -127,6 +127,12 @@ pub enum Op {
         post: PostId,
         kind: mm_sense::CorrectionKind,
     },
+    /// A chat's label set in place of the stored one; none removes it (MatterLite-Sense.md
+    /// §7).
+    PutSenseLabels {
+        channel: ChannelId,
+        labels: Option<mm_sense::LabelSet>,
+    },
 }
 
 fn json<T: serde::Serialize>(value: &T) -> String {

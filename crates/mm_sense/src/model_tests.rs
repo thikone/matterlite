@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 use super::*;
+use crate::corrections::LabelChoice;
 
 const MINUTE: i64 = 60_000;
 
@@ -134,6 +135,7 @@ fn a_restored_model_continues_from_the_stored_result() {
     let snapshot = stored.snapshot(
         &chat(10),
         &Corrections::default(),
+        None,
         &Params::default(),
         i64::MAX,
     );
@@ -221,4 +223,150 @@ fn a_chat_of_few_words_is_analysed_by_its_pauses() {
     assert_eq!(sense.posts.len(), 10);
     let after = model.update(messages, &Corrections::default(), i64::MAX);
     assert_eq!(after.posts.len(), 12);
+}
+
+fn labels() -> LabelSet {
+    let label = |name: &str, description: &str, catch_all: bool| crate::Label {
+        name: name.into(),
+        description: description.into(),
+        catch_all,
+    };
+    LabelSet {
+        labels: vec![
+            label("Plumbing", "pump valve tank leak", false),
+            label("Food", "pizza cheese menu oven", false),
+            label("Other", "", true),
+        ],
+    }
+}
+
+fn run_labelled(messages: Vec<Message>, labels: Option<&LabelSet>) -> (ChatModel, ChatSense) {
+    ChatModel::analyse_labelled(
+        messages,
+        &Corrections::default(),
+        labels,
+        &Params::default(),
+        i64::MAX,
+        None,
+    )
+}
+
+/// Each segment's label: conversations on the first two subjects take their labels, the
+/// others the catch-all.
+fn expected_labels(conversations: usize) -> Vec<usize> {
+    (0..conversations).map(|c| (c % 4).min(2)).collect()
+}
+
+#[test]
+fn a_label_set_files_every_segment_under_one_label() {
+    let set = labels();
+    let (_, sense) = run_labelled(chat(12), Some(&set));
+    assert_eq!(sense.labels.as_ref(), Some(&set));
+    let broad: Vec<usize> = sense.segments.iter().map(|s| s.broad).collect();
+    assert_eq!(broad, expected_labels(12));
+    let names: Vec<&str> = sense.broad.iter().map(|t| t.name.as_str()).collect();
+    assert_eq!(names, ["Plumbing", "Food", "Other"]);
+    // Specific topics lie inside their label; the catch-all holds two subjects.
+    for s in &sense.segments {
+        assert_eq!(sense.specific[s.specific].parent, Some(s.broad));
+    }
+    assert_ne!(sense.segments[2].specific, sense.segments[3].specific);
+    // The catch-all ranks lowest: its six segments fill the low third and half the middle.
+    for s in &sense.segments {
+        if s.broad == 2 {
+            assert_eq!(s.confidence, crate::labels::CATCH_ALL_SCORE);
+            assert!(s.third < 2);
+        } else {
+            assert!(s.confidence > crate::labels::CATCH_ALL_SCORE);
+            assert!(s.third >= 1);
+        }
+    }
+}
+
+#[test]
+fn relabelling_keeps_the_segments() {
+    let (mut model, before) = run(chat(12));
+    let set = labels();
+    let after = model.relabel(Some(set.clone()), &Corrections::default(), i64::MAX);
+    assert_eq!(starts(&after), starts(&before));
+    let titles = |s: &ChatSense| {
+        s.segments
+            .iter()
+            .map(|s| s.title.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&after), titles(&before));
+    let broad: Vec<usize> = after.segments.iter().map(|s| s.broad).collect();
+    assert_eq!(broad, expected_labels(12));
+    assert_eq!(model.labels(), Some(&set));
+    // Without the set again: the discovered topics, numbered as before the labels.
+    let back = model.relabel(None, &Corrections::default(), i64::MAX);
+    assert_eq!(back.labels, None);
+    assert_eq!(starts(&back), starts(&before));
+    let broad = |s: &ChatSense| s.segments.iter().map(|s| s.broad).collect::<Vec<_>>();
+    assert_eq!(broad(&back), broad(&before));
+    assert_ne!(back.broad[0].name, "Plumbing");
+}
+
+#[test]
+fn new_segments_are_labelled_without_a_full_analysis() {
+    let set = labels();
+    let (mut model, before) = run_labelled(chat(12), Some(&set));
+    let after = model.update(chat(14), &Corrections::default(), i64::MAX);
+    assert_eq!(model.since_full(), 24);
+    let broad: Vec<usize> = after.segments.iter().map(|s| s.broad).collect();
+    assert_eq!(broad, expected_labels(14));
+    // Conversation 12 is on the subject of conversation 0: its topic too.
+    assert_eq!(after.segments[12].specific, before.segments[0].specific);
+    assert_eq!(after.segments[13].specific, before.segments[1].specific);
+}
+
+#[test]
+fn a_users_label_moves_the_segment_into_that_label() {
+    let set = labels();
+    let corrections = Corrections {
+        labels: [(
+            "p0030".into(),
+            LabelChoice {
+                label: "Food".into(),
+                topic: None,
+            },
+        )]
+        .into(),
+        ..Corrections::default()
+    };
+    let (_, sense) = ChatModel::analyse_labelled(
+        chat(12),
+        &corrections,
+        Some(&set),
+        &Params::default(),
+        i64::MAX,
+        None,
+    );
+    let s = &sense.segments[2];
+    assert_eq!(s.broad, 1);
+    assert!(s.topic_by_user);
+    assert_eq!(sense.specific[s.specific].parent, Some(1));
+    assert_eq!(s.third, 2);
+}
+
+#[test]
+fn a_result_stored_with_other_labels_is_analysed_again() {
+    let set = labels();
+    let (model, before) = run_labelled(chat(12), Some(&set));
+    let stored = model.stored(&before, 0);
+    assert!(stored.labelled_by(Some(&set)));
+    assert!(!stored.labelled_by(None));
+    assert_eq!(stored.segments[0].label.as_deref(), Some("Plumbing"));
+    let none = Corrections::default();
+    let p = Params::default();
+    // The same labels: it continues, and labels new segments.
+    let (_, restored) =
+        ChatModel::restore_labelled(&stored, chat(13), &none, Some(&set), &p, i64::MAX);
+    assert_eq!(restored.segments[12].broad, 0);
+    assert_eq!(restored.labels.as_ref(), Some(&set));
+    // Without them: discovered topics.
+    let (_, plain) = ChatModel::restore_labelled(&stored, chat(12), &none, None, &p, i64::MAX);
+    assert_eq!(plain.labels, None);
+    assert_ne!(plain.broad[0].name, "Plumbing");
 }

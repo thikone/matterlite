@@ -312,6 +312,61 @@ pub fn topic_levels(
     (broad, spec)
 }
 
+/// Specific topics inside each label of a chat with a label set (MatterLite-Sense.md §9.4):
+/// per label, a Ward tree over its segments with at least `min_messages`, cut into about
+/// 2·√ of them ([`topic_counts`]); its smaller segments join the nearest of its topics, and a
+/// label with fewer than two big segments is one topic. Numbers go label by label. Returns
+/// each segment's topic and each topic's label.
+pub fn label_topics(
+    spans: &[Span],
+    centred: &[Vec<f64>],
+    labels: &[usize],
+    max_specific: usize,
+    min_messages: usize,
+) -> (Vec<usize>, Vec<usize>) {
+    let mut specific = vec![0; spans.len()];
+    let mut parent: Vec<usize> = Vec::new();
+    let count = labels.iter().max().map_or(0, |m| m + 1);
+    for label in 0..count {
+        let members: Vec<usize> = (0..spans.len()).filter(|&i| labels[i] == label).collect();
+        if members.is_empty() {
+            continue;
+        }
+        let big: Vec<usize> = members
+            .iter()
+            .copied()
+            .filter(|&i| spans[i].len() >= min_messages)
+            .collect();
+        let first = parent.len();
+        if big.len() < 2 {
+            members.iter().for_each(|&i| specific[i] = first);
+            parent.push(label);
+            continue;
+        }
+        let (n, _) = topic_counts(big.len(), max_specific, max_specific);
+        let points: Vec<Vec<f64>> = big.iter().map(|&i| centred[i].clone()).collect();
+        let cuts = cut(&ward(&points), big.len(), n.max(1));
+        let topics = cuts.iter().max().map_or(0, |m| m + 1);
+        let dim = centred[0].len();
+        let mut centroids = vec![vec![0.0; dim]; topics];
+        for (k, &i) in big.iter().enumerate() {
+            specific[i] = first + cuts[k];
+            centroids[cuts[k]]
+                .iter_mut()
+                .zip(&centred[i])
+                .for_each(|(c, x)| *c += x);
+        }
+        centroids.iter_mut().for_each(|c| normalise(c));
+        for &i in &members {
+            if spans[i].len() < min_messages {
+                specific[i] = first + argmax(centroids.iter().map(|c| dot(&centred[i], c)));
+            }
+        }
+        parent.extend(std::iter::repeat_n(label, topics));
+    }
+    (specific, parent)
+}
+
 fn argmax(values: impl Iterator<Item = f64>) -> usize {
     let mut best = (0, f64::NEG_INFINITY);
     for (i, v) in values.enumerate() {

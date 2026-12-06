@@ -199,6 +199,16 @@ diesel::table! {
 }
 
 diesel::table! {
+    sense_labels (channel_id, name) {
+        channel_id -> Text,
+        position -> Integer,
+        name -> Text,
+        description -> Text,
+        catch_all -> Bool,
+    }
+}
+
+diesel::table! {
     sense_corrections (channel_id, post_id, kind) {
         channel_id -> Text,
         post_id -> Text,

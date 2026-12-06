@@ -198,7 +198,7 @@ fn updates_are_quick_and_keep_the_older_segments() {
     // After a restart, with ten more messages than stored.
     let stored = model.stored(&after, 0);
     let start = Instant::now();
-    let snapshot = stored.snapshot(&messages, &none, &p, i64::MAX);
+    let snapshot = stored.snapshot(&messages, &none, None, &p, i64::MAX);
     let t_snapshot = start.elapsed();
     let start = Instant::now();
     let (_, restored) = ChatModel::restore(&stored, messages.clone(), &none, &p, i64::MAX);

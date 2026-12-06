@@ -491,8 +491,10 @@ labeller was wrong.
 
 As built (M5 step 4): without a label set, a `label` correction's `label` names a broad topic
 and its `topic` a specific one; the segment goes into the specific topic of that name, else
-into a new one (`Topic::by_user`, not stored) in the named broad topic or its own. "Set
-label…" waits for label sets (step 7). "Remove my correction" removes every correction of the
+into a new one (`Topic::by_user`, not stored) in the named broad topic or its own. With a
+label set (step 7) the `label` names a label; "Set label…" lists the labels and "New
+label…", and a label without a topic puts the segment into that label's first topic (else a
+new one named after it). "Remove my correction" removes every correction of the
 segment, joins included. Rename and New topic edit in place of the divider's title. A drag
 snaps to the row gap nearest the divider's middle and can't pass a neighbouring divider.
 Segments carry their corrections and the analysis's own title and topics
@@ -584,6 +586,18 @@ Local labelling (`sense/fixed_labels.py`):
 - **No model**: TF-IDF cosine between the segment text and "name: description", refined the
   same way; a segment that shares no term with any label goes to the catch-all (`by_words`).
 - The catch-all is never chosen by similarity (its description says nothing).
+
+As built (M5 step 7, `mm_sense::labels`, `label_editor.rs`):
+- The no-model labeller is `by_words` with refinement, and its catch-all rule applies after
+  refining. A label therefore also reaches segments that share only its segments' words.
+- The editor opens from "Labels…" in the History footer. Rows move with ↑/↓ buttons, not by
+  dragging. "Copy from another chat" lists the chats whose analysis has a set.
+- Saving relabels: the segments and titles stay, and specific topics are found inside each
+  label.
+- "New label…" in the divider's "Set label…" adds a label before the catch-all.
+- Removing the set gives back the discovered topics with their earlier numbers.
+- The sets are exported to `sense.json` with the corrections.
+- Embedding labels and suggestions wait for steps 8 and 9.
 
 ---
 

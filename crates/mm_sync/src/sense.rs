@@ -9,10 +9,10 @@
 //! meanwhile is brought up to date from its stored result ([`ChatModel::restore`]) and from
 //! then on updated in place ([`ChatModel::update`]).
 //!
-//! The user's corrections are the only user data among the results; besides the cache they
-//! go to `sense.json` in the account's directory after each change, and a cache that has
-//! none (a fresh one after the old one was moved aside) gets them back from it
-//! (MatterLite-Sense.md §12).
+//! The user's corrections and label sets are the only user data among the results; besides
+//! the cache they go to `sense.json` in the account's directory after each change, and a
+//! cache that has none (a fresh one after the old one was moved aside) gets them back from it
+//! (MatterLite-Sense.md §12). A changed label set relabels its chat: the segments stay.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,8 +25,8 @@ use async_channel::Sender as EventSender;
 use mm_cache::{Op, Writer};
 use mm_model::{ChannelId, PostId};
 use mm_sense::{
-    ChatModel, ChatSense, Correction, CorrectionKind, Corrections, LabelChoice, Message, Params,
-    StoredChat,
+    ChatModel, ChatSense, Correction, CorrectionKind, Corrections, Label, LabelChoice, LabelSet,
+    Message, Params, StoredChat,
 };
 use mm_store::Store;
 use serde_json::{Value, json};
@@ -53,10 +53,11 @@ const OPEN_DELAY: Duration = Duration::from_millis(400);
 const BACKGROUND_DELAY: Duration = Duration::from_secs(3);
 
 pub(crate) enum Request {
-    /// The stored results and corrections, once the cache is open.
+    /// The stored results, corrections and label sets, once the cache is open.
     Load {
         stored: HashMap<ChannelId, StoredChat>,
         corrections: HashMap<ChannelId, Corrections>,
+        labels: HashMap<ChannelId, LabelSet>,
     },
     /// Posts of these chats were added or changed.
     Changed(Vec<ChannelId>),
@@ -68,6 +69,11 @@ pub(crate) enum Request {
     Correct {
         channel: ChannelId,
         change: SenseChange,
+    },
+    /// A chat's new label set (none: removed).
+    Labels {
+        channel: ChannelId,
+        labels: Option<LabelSet>,
     },
     Stop,
 }
@@ -100,6 +106,7 @@ impl SenseWorker {
                     models: HashMap::new(),
                     stored: HashMap::new(),
                     corrections: HashMap::new(),
+                    labels: HashMap::new(),
                     due: HashMap::new(),
                     full: HashSet::new(),
                     active: None,
@@ -136,6 +143,7 @@ struct Worker {
     /// Stored results of chats without a model yet.
     stored: HashMap<ChannelId, StoredChat>,
     corrections: HashMap<ChannelId, Corrections>,
+    labels: HashMap<ChannelId, LabelSet>,
     /// Chats to analyse, and from when.
     due: HashMap<ChannelId, Instant>,
     /// Chats to analyse from scratch.
@@ -186,7 +194,8 @@ impl Worker {
             Request::Load {
                 stored,
                 corrections,
-            } => self.load(stored, corrections),
+                labels,
+            } => self.load(stored, corrections, labels),
             Request::Changed(channels) => {
                 for channel in channels {
                     self.mark(channel, now);
@@ -250,6 +259,19 @@ impl Worker {
                 self.export();
                 self.due.insert(channel, now);
             }
+            Request::Labels { channel, labels } => {
+                let labels = labels.filter(|set| !set.is_empty());
+                match &labels {
+                    Some(set) => self.labels.insert(channel.clone(), set.clone()),
+                    None => self.labels.remove(&channel),
+                };
+                self.write(vec![Op::PutSenseLabels {
+                    channel: channel.clone(),
+                    labels,
+                }]);
+                self.export();
+                self.due.insert(channel, now);
+            }
             Request::Stop => {}
         }
     }
@@ -270,14 +292,21 @@ impl Worker {
         &mut self,
         stored: HashMap<ChannelId, StoredChat>,
         mut corrections: HashMap<ChannelId, Corrections>,
+        mut labels: HashMap<ChannelId, LabelSet>,
     ) {
         if corrections.values().all(Corrections::is_empty)
+            && labels.is_empty()
             && let Some(path) = &self.export
             && let Some(saved) = read_export(path)
         {
-            log::info!("sense: corrections of {} chats restored", saved.len());
+            log::info!(
+                "sense: corrections of {} chats and label sets of {} restored",
+                saved.corrections.len(),
+                saved.labels.len()
+            );
             let created_at = crate::engine::now_ms();
-            let ops = saved
+            let mut ops: Vec<Op> = saved
+                .corrections
                 .iter()
                 .flat_map(|(channel, list)| {
                     list.list()
@@ -289,10 +318,21 @@ impl Worker {
                         })
                 })
                 .collect();
+            ops.extend(
+                saved
+                    .labels
+                    .iter()
+                    .map(|(channel, set)| Op::PutSenseLabels {
+                        channel: channel.clone(),
+                        labels: Some(set.clone()),
+                    }),
+            );
             self.write(ops);
-            corrections = saved;
+            corrections = saved.corrections;
+            labels = saved.labels;
         }
         self.corrections = corrections;
+        self.labels = labels;
         let now = Instant::now();
         let chats = {
             let store = self.store.read().expect("store lock");
@@ -303,9 +343,11 @@ impl Worker {
             match stored.get(&channel) {
                 Some(chat) => {
                     let corrections = self.corrections.get(&channel).cloned().unwrap_or_default();
+                    let labels = self.labels.get(&channel);
                     let sense = chat.snapshot(
                         &messages,
                         &corrections,
+                        labels,
                         &self.params,
                         crate::engine::now_ms(),
                     );
@@ -320,7 +362,8 @@ impl Worker {
                     let current = chat.params_version == Params::VERSION
                         && chat.analysed_to.as_ref() == messages.last().map(|m| &m.id)
                         && analysed == messages.len()
-                        && same_bounds;
+                        && same_bounds
+                        && chat.labelled_by(labels);
                     if !current {
                         self.due.insert(channel.clone(), now);
                     }
@@ -373,16 +416,29 @@ impl Worker {
             .expect("sense lock")
             .get(channel)
             .cloned();
+        let labels = self.labels.get(channel);
         let sense = match self.models.get_mut(channel) {
-            Some(model) if !full => model.update(messages, &corrections, now),
+            Some(model) if !full => {
+                // A changed label set relabels: the segments stay.
+                if model.labels() != labels {
+                    model.relabel(labels.cloned(), &corrections, now);
+                }
+                model.update(messages, &corrections, now)
+            }
             _ => {
                 let (model, sense) = match self.stored.remove(channel) {
-                    Some(stored) if !full => {
-                        ChatModel::restore(&stored, messages, &corrections, &self.params, now)
-                    }
-                    _ => ChatModel::analyse(
+                    Some(stored) if !full => ChatModel::restore_labelled(
+                        &stored,
                         messages,
                         &corrections,
+                        labels,
+                        &self.params,
+                        now,
+                    ),
+                    _ => ChatModel::analyse_labelled(
+                        messages,
+                        &corrections,
+                        labels,
                         &self.params,
                         now,
                         previous.as_deref(),
@@ -416,10 +472,11 @@ impl Worker {
         });
     }
 
-    /// All chats' corrections to `sense.json` (written aside, then moved in place).
+    /// All chats' corrections and label sets to `sense.json` (written aside, then moved in
+    /// place).
     fn export(&self) {
         let Some(path) = &self.export else { return };
-        let text = export_text(&self.corrections);
+        let text = export_text(&self.corrections, &self.labels);
         let temp = path.with_extension("json.tmp");
         let result = std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path));
         if let Err(error) = result {
@@ -436,9 +493,25 @@ impl Worker {
     }
 }
 
-/// The corrections as `sense.json` keeps them: chats by id, each a list of
-/// `{"post", "kind", …}`.
-pub(crate) fn export_text(corrections: &HashMap<ChannelId, Corrections>) -> String {
+/// What `sense.json` keeps: the user's corrections and label sets.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Saved {
+    pub corrections: HashMap<ChannelId, Corrections>,
+    pub labels: HashMap<ChannelId, LabelSet>,
+}
+
+impl Saved {
+    fn is_empty(&self) -> bool {
+        self.corrections.is_empty() && self.labels.is_empty()
+    }
+}
+
+/// The corrections and label sets as `sense.json` keeps them: chats by id, each a list of
+/// `{"post", "kind", …}`, and of `{"name", "description", "catch_all"}`.
+pub(crate) fn export_text(
+    corrections: &HashMap<ChannelId, Corrections>,
+    labels: &HashMap<ChannelId, LabelSet>,
+) -> String {
     let chats: BTreeMap<String, Vec<Value>> = corrections
         .iter()
         .filter(|(_, c)| !c.is_empty())
@@ -465,14 +538,65 @@ pub(crate) fn export_text(corrections: &HashMap<ChannelId, Corrections>) -> Stri
             (channel.to_string(), list)
         })
         .collect();
-    let value = json!({ "version": 1, "corrections": chats });
+    let sets: BTreeMap<String, Vec<Value>> = labels
+        .iter()
+        .filter(|(_, set)| !set.is_empty())
+        .map(|(channel, set)| {
+            let list = set
+                .labels
+                .iter()
+                .map(|l| {
+                    json!({
+                        "name": l.name,
+                        "description": l.description,
+                        "catch_all": l.catch_all,
+                    })
+                })
+                .collect();
+            (channel.to_string(), list)
+        })
+        .collect();
+    let value = json!({ "version": 1, "corrections": chats, "labels": sets });
     serde_json::to_string_pretty(&value).unwrap_or_default()
 }
 
-/// The corrections in `sense.json` text; entries it doesn't understand are skipped.
-pub(crate) fn parse_export(text: &str) -> Option<HashMap<ChannelId, Corrections>> {
+/// The corrections and label sets in `sense.json` text; entries it doesn't understand are
+/// skipped.
+pub(crate) fn parse_export(text: &str) -> Option<Saved> {
     let value: Value = serde_json::from_str(text).ok()?;
     let chats = value.get("corrections")?.as_object()?;
+    let mut labels = HashMap::new();
+    for (channel, list) in value
+        .get("labels")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        let set = LabelSet {
+            labels: list
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| {
+                    Some(Label {
+                        name: entry.get("name")?.as_str()?.to_owned(),
+                        description: entry
+                            .get("description")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_owned(),
+                        catch_all: entry
+                            .get("catch_all")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
+                    })
+                })
+                .collect(),
+        };
+        if !set.is_empty() {
+            labels.insert(ChannelId::from(channel.as_str()), set);
+        }
+    }
     let mut out = HashMap::new();
     for (channel, list) in chats {
         let mut corrections = Corrections::default();
@@ -505,10 +629,13 @@ pub(crate) fn parse_export(text: &str) -> Option<HashMap<ChannelId, Corrections>
             out.insert(ChannelId::from(channel.as_str()), corrections);
         }
     }
-    Some(out)
+    Some(Saved {
+        corrections: out,
+        labels,
+    })
 }
 
-fn read_export(path: &Path) -> Option<HashMap<ChannelId, Corrections>> {
+fn read_export(path: &Path) -> Option<Saved> {
     let text = std::fs::read_to_string(path).ok()?;
     let saved = parse_export(&text);
     if saved.is_none() {

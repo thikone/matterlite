@@ -86,6 +86,7 @@ fn load(worker: &SenseWorker, stored: HashMap<ChannelId, StoredChat>) {
     worker.send(Request::Load {
         stored,
         corrections: HashMap::new(),
+        labels: HashMap::new(),
     });
 }
 
@@ -189,7 +190,7 @@ fn corrections_are_exported_and_restored_into_an_empty_cache() {
     updated(&s.events);
     s.worker.stop();
     let saved = parse_export(&std::fs::read_to_string(&path).unwrap()).unwrap();
-    assert_eq!(saved[&ChannelId::from("c")].list().len(), 2);
+    assert_eq!(saved.corrections[&ChannelId::from("c")].list().len(), 2);
 
     // A fresh cache (no corrections): they come back from the file.
     let s = setup_with(6, Some(path));
@@ -218,11 +219,38 @@ fn the_export_reads_back_what_it_wrote() {
     ));
     let chats: HashMap<ChannelId, Corrections> =
         [("c".into(), c), ("empty".into(), Corrections::default())].into();
-    let text = export_text(&chats);
+    let set = LabelSet {
+        labels: vec![
+            Label {
+                name: "Work".into(),
+                description: "build \"release\" CI".into(),
+                catch_all: false,
+            },
+            Label {
+                name: "Other".into(),
+                description: String::new(),
+                catch_all: true,
+            },
+        ],
+    };
+    let labels: HashMap<ChannelId, LabelSet> =
+        [("c".into(), set), ("none".into(), LabelSet::default())].into();
+    let text = export_text(&chats, &labels);
     let back = parse_export(&text).unwrap();
-    assert_eq!(back.len(), 1);
-    assert_eq!(back[&ChannelId::from("c")], chats[&ChannelId::from("c")]);
+    assert_eq!(back.corrections.len(), 1);
+    assert_eq!(
+        back.corrections[&ChannelId::from("c")],
+        chats[&ChannelId::from("c")]
+    );
+    assert_eq!(back.labels.len(), 1);
+    assert_eq!(
+        back.labels[&ChannelId::from("c")],
+        labels[&ChannelId::from("c")]
+    );
     assert!(parse_export("not json").is_none());
+    // A file from before label sets.
+    let old = parse_export(r#"{"version": 1, "corrections": {}}"#).unwrap();
+    assert_eq!(old, Saved::default());
 }
 
 #[test]
@@ -277,6 +305,7 @@ fn a_correction_newer_than_the_stored_result_is_applied_at_load() {
             },
         )]
         .into(),
+        labels: HashMap::new(),
     });
     updated(&s.events);
     // Shown at once with the split, then analysed again.
@@ -286,4 +315,66 @@ fn a_correction_newer_than_the_stored_result_is_applied_at_load() {
     s.worker.stop();
     assert_eq!(split.segments.len(), 7);
     assert!(split.segments[2].split_by_user);
+}
+
+fn labels() -> LabelSet {
+    LabelSet {
+        labels: vec![
+            Label {
+                name: "Plumbing".into(),
+                description: "pump valve tank".into(),
+                catch_all: false,
+            },
+            Label {
+                name: "Other".into(),
+                description: String::new(),
+                catch_all: true,
+            },
+        ],
+    }
+}
+
+#[test]
+fn a_label_set_relabels_the_chat_and_is_exported() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sense.json");
+    let s = setup_with(6, Some(path.clone()));
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    let before = sense(&s.results);
+    assert_eq!(before.labels, None);
+    s.worker.send(Request::Labels {
+        channel: "c".into(),
+        labels: Some(labels()),
+    });
+    updated(&s.events);
+    let after = sense(&s.results);
+    // The same segments, filed under the labels: pumps, then the rest.
+    let starts = |s: &ChatSense| s.segments.iter().map(|s| s.span.start).collect::<Vec<_>>();
+    assert_eq!(starts(&after), starts(&before));
+    let broad: Vec<usize> = after.segments.iter().map(|s| s.broad).collect();
+    assert_eq!(broad, [0, 1, 1, 0, 1, 1]);
+    assert_eq!(after.labels, Some(labels()));
+    s.worker.stop();
+    let saved = parse_export(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(saved.labels[&ChannelId::from("c")], labels());
+
+    // A fresh cache gets the set back from the file.
+    let s = setup_with(6, Some(path));
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    let restored = sense(&s.results);
+    // Removing the set gives the discovered topics back.
+    s.worker.send(Request::Labels {
+        channel: "c".into(),
+        labels: None,
+    });
+    updated(&s.events);
+    let plain = sense(&s.results);
+    s.worker.stop();
+    assert_eq!(restored.labels, Some(labels()));
+    assert_eq!(plain.labels, None);
+    assert_eq!(starts(&plain), starts(&before));
 }

@@ -5,11 +5,13 @@
 //! A port of the Python prototype in `sense/`, stage by stage: message text and terms
 //! ([`text`]), message vectors ([`vectors`]), segmentation ([`segment`]), the user's
 //! corrections ([`corrections`]), topics and episodes ([`topics`]), titles
-//! ([`keyphrases`]), and the whole run for one chat ([`chat`]). Headless: no UI, no I/O.
+//! ([`keyphrases`]), the user's label sets ([`labels`]), and the whole run for one chat
+//! ([`chat`]). Headless: no UI, no I/O.
 
 pub mod chat;
 pub mod corrections;
 pub mod keyphrases;
+pub mod labels;
 pub mod message;
 pub mod metrics;
 pub mod model;
@@ -23,6 +25,7 @@ pub use chat::{
     ChatSense, Level, Segment, SegmentInfo, TitleSource, Topic, analyse, analyse_words,
 };
 pub use corrections::{Correction, CorrectionKind, Corrections, LabelChoice};
+pub use labels::{Label, LabelProblem, LabelSet};
 pub use message::Message;
 pub use model::ChatModel;
 pub use segment::Params;

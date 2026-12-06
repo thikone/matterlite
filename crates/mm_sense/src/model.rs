@@ -19,6 +19,7 @@ use mm_model::PostId;
 use crate::chat::{self, ChatSense, Level, Parts, SegmentInfo, TopicName, generated_title};
 use crate::corrections::{self, Corrections};
 use crate::keyphrases::{Corpus, keyphrases_in, name_words};
+use crate::labels::{LabelSet, Labeller};
 use crate::message::Message;
 use crate::segment::{self, Params, Stats};
 use crate::stored::StoredChat;
@@ -35,6 +36,10 @@ pub const FULL_AFTER_SEGMENTS: usize = 50;
 /// A segment's first and last post and what it keeps while they and its messages stay.
 type Known = HashMap<PostId, (PostId, SegmentInfo)>;
 
+/// A new segment's specific topic when its label has none yet: [`ChatModel::refresh`] makes
+/// one.
+const NEW_TOPIC: usize = usize::MAX;
+
 /// One chat's analysis state between full analyses.
 pub struct ChatModel {
     level: Level,
@@ -45,6 +50,10 @@ pub struct ChatModel {
     vectors: Rows,
     /// The no-model fit, which gives new messages vectors.
     lexical: Option<LexicalModel>,
+    /// The chat's label set (MatterLite-Sense.md §7), and the labeller fitted to it, which
+    /// labels new segments.
+    labels: Option<LabelSet>,
+    labeller: Option<Labeller>,
     stats: Stats,
     /// Boundaries before the user's corrections.
     automatic: Vec<bool>,
@@ -73,6 +82,18 @@ impl ChatModel {
         now: i64,
         previous: Option<&ChatSense>,
     ) -> (ChatModel, ChatSense) {
+        Self::analyse_labelled(messages, corrections, None, params, now, previous)
+    }
+
+    /// [`ChatModel::analyse`] of a chat with the label set `labels`.
+    pub fn analyse_labelled(
+        messages: Vec<Message>,
+        corrections: &Corrections,
+        labels: Option<&LabelSet>,
+        params: &Params,
+        now: i64,
+        previous: Option<&ChatSense>,
+    ) -> (ChatModel, ChatSense) {
         let terms: Vec<Vec<String>> = messages.iter().map(|m| text::terms(&m.text)).collect();
         let (vectors, lexical) = vectors::fit_lexical(&terms, params.lexical_dims);
         let model = Self::full(
@@ -82,6 +103,7 @@ impl ChatModel {
             Some(lexical),
             Level::Words,
             corrections,
+            labels.cloned(),
             params,
             previous,
         );
@@ -97,6 +119,7 @@ impl ChatModel {
         lexical: Option<LexicalModel>,
         level: Level,
         corrections: &Corrections,
+        labels: Option<LabelSet>,
         params: &Params,
         previous: Option<&ChatSense>,
     ) -> ChatModel {
@@ -106,54 +129,9 @@ impl ChatModel {
         let (bounds, pinned) =
             corrections::apply_boundaries(&automatic, &messages, corrections, p.min_gap);
         let spans = topics::spans(&bounds);
-        let big = spans.iter().filter(|s| s.len() >= p.min_messages).count();
-        let (n_specific, n_broad) = topics::topic_counts(big, p.max_specific, p.max_broad);
         let mean = topics::weighted_mean(&vectors, &weights);
-        let centred: Vec<Vec<f64>> = spans
-            .iter()
-            .map(|&s| topics::centred_vector(s, &vectors, &weights, &mean))
-            .collect();
-        let (mut broad, mut specific) =
-            topics::topic_levels(&spans, &centred, n_broad, n_specific, p.min_messages);
-        if let Some(previous) = previous {
-            let old = |of: fn(&chat::Segment) -> usize| -> Vec<Option<usize>> {
-                messages
-                    .iter()
-                    .map(|m| {
-                        previous
-                            .segment_of(&m.id)
-                            .map(|k| of(&previous.segments[k]))
-                    })
-                    .collect()
-            };
-            // By what the analysis gave, so a topic the user made gives no number away.
-            remap(
-                &mut specific,
-                &spans,
-                &old(|s| s.analysed.specific),
-                previous.specific.len(),
-            );
-            remap(
-                &mut broad,
-                &spans,
-                &old(|s| s.analysed.broad),
-                previous.broad.len(),
-            );
-        }
         let names = name_words(messages.iter().map(|m| m.user.as_str()));
         let corpus = Corpus::of(&terms, &names);
-
-        let count = specific.iter().map(|t| t + 1).max().unwrap_or(0);
-        let mut parent = vec![0; count];
-        let mut sums: Vec<Option<Vec<f64>>> = vec![None; count];
-        for (k, span) in spans.iter().enumerate() {
-            parent[specific[k]] = broad[k];
-            if span.len() >= p.min_messages {
-                let sum = sums[specific[k]].get_or_insert_with(|| vec![0.0; vectors.dim]);
-                sum.iter_mut().zip(&centred[k]).for_each(|(s, x)| *s += x);
-            }
-        }
-        let centroids = sums.into_iter().map(|c| c.map(unit)).collect();
 
         let titles = keyphrases_in(
             &spans.iter().map(|&s| vec![s]).collect::<Vec<_>>(),
@@ -167,42 +145,19 @@ impl ChatModel {
         let info = spans
             .iter()
             .zip(&titles)
-            .enumerate()
-            .map(|(k, (span, keyphrases))| {
+            .map(|(span, keyphrases)| {
                 let (title, title_source) =
                     generated_title(&messages[span.start..span.end], keyphrases, &p);
                 SegmentInfo {
                     title,
                     title_source,
-                    broad: broad[k],
-                    specific: specific[k],
+                    broad: 0,
+                    specific: 0,
                 }
             })
             .collect();
-        // Broad names use three of five keyphrases, specific names all four (`analysis.py`).
-        let topic_names = |ids: &[usize], top: usize, named: usize| -> Vec<TopicName> {
-            let count = ids.iter().map(|t| t + 1).max().unwrap_or(0);
-            let docs: Vec<Vec<Span>> = (0..count)
-                .map(|t| {
-                    (0..spans.len())
-                        .filter(|&k| ids[k] == t)
-                        .map(|k| spans[k])
-                        .collect()
-                })
-                .collect();
-            let used = docs.iter().filter(|d| !d.is_empty()).count();
-            keyphrases_in(&docs, &terms, &names, &corpus, used, top, 15)
-                .into_iter()
-                .map(|keywords| TopicName {
-                    name: keywords[..keywords.len().min(named)].join(" · "),
-                    keywords,
-                })
-                .collect()
-        };
-        let broad_names = topic_names(&broad, 5, 3);
-        let specific_names = topic_names(&specific, 4, 4);
         let segments_at_full = spans.len();
-        ChatModel {
+        let mut model = ChatModel {
             level,
             params: p,
             messages,
@@ -210,21 +165,169 @@ impl ChatModel {
             weights,
             vectors,
             lexical,
+            labels,
+            labeller: None,
             stats,
             automatic,
             names,
             corpus,
             mean,
-            centroids,
-            parent,
-            broad_names,
-            specific_names,
+            centroids: Vec::new(),
+            parent: Vec::new(),
+            broad_names: Vec::new(),
+            specific_names: Vec::new(),
             spans,
             info,
             pinned,
             since_full: 0,
             segments_at_full,
+        };
+        model.assign_topics(previous);
+        model
+    }
+
+    /// The segments' topics, from scratch: with a label set each segment's label is its
+    /// broad topic and specific topics are discovered inside each label, else one Ward tree
+    /// gives both (MatterLite-Sense.md §9.4). With `previous`, topics keep its numbers. Also
+    /// the topics' centroids and names; the segments' titles stay.
+    fn assign_topics(&mut self, previous: Option<&ChatSense>) {
+        let p = &self.params;
+        let spans = &self.spans;
+        let centred: Vec<Vec<f64>> = spans
+            .iter()
+            .map(|&s| topics::centred_vector(s, &self.vectors, &self.weights, &self.mean))
+            .collect();
+        let (mut broad, mut specific, labeller) = match &self.labels {
+            Some(set) => {
+                let docs: Vec<Vec<String>> = spans
+                    .iter()
+                    .map(|s| self.terms[s.start..s.end].concat())
+                    .collect();
+                let (labeller, labelled) = Labeller::fit(&docs, set, true);
+                let broad: Vec<usize> = labelled.iter().map(|l| l.label).collect();
+                let (specific, _) =
+                    topics::label_topics(spans, &centred, &broad, p.max_specific, p.min_messages);
+                (broad, specific, Some(labeller))
+            }
+            None => {
+                let big = spans.iter().filter(|s| s.len() >= p.min_messages).count();
+                let (n_specific, n_broad) = topics::topic_counts(big, p.max_specific, p.max_broad);
+                let (broad, specific) =
+                    topics::topic_levels(spans, &centred, n_broad, n_specific, p.min_messages);
+                (broad, specific, None)
+            }
+        };
+        if let Some(previous) = previous {
+            let old = |of: fn(&chat::Segment) -> usize| -> Vec<Option<usize>> {
+                self.messages
+                    .iter()
+                    .map(|m| {
+                        previous
+                            .segment_of(&m.id)
+                            .map(|k| of(&previous.segments[k]))
+                    })
+                    .collect()
+            };
+            // By what the analysis gave, so a topic the user made gives no number away.
+            remap(
+                &mut specific,
+                spans,
+                &old(|s| s.analysed.specific),
+                previous.specific.len(),
+            );
+            // Labels are numbered by the set, and discovered topics don't take their numbers
+            // from labels.
+            if self.labels.is_none() && previous.labels.is_none() {
+                remap(
+                    &mut broad,
+                    spans,
+                    &old(|s| s.analysed.broad),
+                    previous.broad.len(),
+                );
+            }
         }
+
+        // Centroids from the big segments; a topic of small ones only (a label's) from those.
+        let count = specific.iter().map(|t| t + 1).max().unwrap_or(0);
+        let mut parent = vec![0; count];
+        let mut sums: Vec<Option<Vec<f64>>> = vec![None; count];
+        let mut small: Vec<Option<Vec<f64>>> = vec![None; count];
+        for (k, span) in spans.iter().enumerate() {
+            parent[specific[k]] = broad[k];
+            let into = if span.len() >= p.min_messages {
+                &mut sums
+            } else {
+                &mut small
+            };
+            let sum = into[specific[k]].get_or_insert_with(|| vec![0.0; self.vectors.dim]);
+            sum.iter_mut().zip(&centred[k]).for_each(|(s, x)| *s += x);
+        }
+        self.centroids = sums
+            .into_iter()
+            .zip(small)
+            .map(|(big, small)| big.or(small).map(unit))
+            .collect();
+        self.parent = parent;
+        self.labeller = labeller;
+        // Broad names use three of five keyphrases, specific names all four (`analysis.py`).
+        self.broad_names = match &self.labels {
+            Some(set) => set
+                .labels
+                .iter()
+                .map(|l| TopicName {
+                    name: l.name.clone(),
+                    keywords: Vec::new(),
+                })
+                .collect(),
+            None => self.topic_names(&broad, 5, 3),
+        };
+        self.specific_names = self.topic_names(&specific, 4, 4);
+        for (info, (&b, &s)) in self.info.iter_mut().zip(broad.iter().zip(&specific)) {
+            info.broad = b;
+            info.specific = s;
+        }
+    }
+
+    /// Names of the topics `ids` gives the segments: the keyphrases of their segments
+    /// together, `named` of the `top` best.
+    fn topic_names(&self, ids: &[usize], top: usize, named: usize) -> Vec<TopicName> {
+        let count = ids.iter().map(|t| t + 1).max().unwrap_or(0);
+        let docs: Vec<Vec<Span>> = (0..count)
+            .map(|t| {
+                (0..self.spans.len())
+                    .filter(|&k| ids[k] == t)
+                    .map(|k| self.spans[k])
+                    .collect()
+            })
+            .collect();
+        let used = docs.iter().filter(|d| !d.is_empty()).count();
+        keyphrases_in(&docs, &self.terms, &self.names, &self.corpus, used, top, 15)
+            .into_iter()
+            .map(|keywords| TopicName {
+                name: keywords[..keywords.len().min(named)].join(" · "),
+                keywords,
+            })
+            .collect()
+    }
+
+    /// The analysis with the chat's label set changed to `labels` (none: discovered topics).
+    /// Segments and titles stay; only topics are assigned again (MatterLite-Sense.md §7,
+    /// "Saving relabels the chat").
+    pub fn relabel(
+        &mut self,
+        labels: Option<LabelSet>,
+        corrections: &Corrections,
+        now: i64,
+    ) -> ChatSense {
+        let previous = self.snapshot(corrections, now);
+        self.labels = labels;
+        self.assign_topics(Some(&previous));
+        self.snapshot(corrections, now)
+    }
+
+    /// The chat's label set.
+    pub fn labels(&self) -> Option<&LabelSet> {
+        self.labels.as_ref()
     }
 
     /// The model of a chat whose last result was `stored`, without a full analysis: the
@@ -238,7 +341,20 @@ impl ChatModel {
         params: &Params,
         now: i64,
     ) -> (ChatModel, ChatSense) {
-        let previous = stored.snapshot(&messages, corrections, params, now);
+        Self::restore_labelled(stored, messages, corrections, None, params, now)
+    }
+
+    /// [`ChatModel::restore`] of a chat with the label set `labels`; a result stored with
+    /// other labels is analysed again.
+    pub fn restore_labelled(
+        stored: &StoredChat,
+        messages: Vec<Message>,
+        corrections: &Corrections,
+        labels: Option<&LabelSet>,
+        params: &Params,
+        now: i64,
+    ) -> (ChatModel, ChatSense) {
+        let previous = stored.snapshot(&messages, corrections, labels, params, now);
         let terms: Vec<Vec<String>> = messages.iter().map(|m| text::terms(&m.text)).collect();
         let index: HashMap<&PostId, usize> = messages
             .iter()
@@ -255,8 +371,16 @@ impl ChatModel {
             || stored.level != Level::Words
             || stored.segments.is_empty()
             || stored.since_full + new >= FULL_AFTER_MESSAGES
+            || !stored.labelled_by(labels)
         {
-            return Self::analyse(messages, corrections, params, now, Some(&previous));
+            return Self::analyse_labelled(
+                messages,
+                corrections,
+                labels,
+                params,
+                now,
+                Some(&previous),
+            );
         }
 
         let (vectors, lexical) = vectors::fit_lexical(&terms, params.lexical_dims);
@@ -327,6 +451,8 @@ impl ChatModel {
             weights,
             vectors,
             lexical: Some(lexical),
+            labels: labels.cloned(),
+            labeller: None,
             stats,
             automatic,
             names,
@@ -350,7 +476,16 @@ impl ChatModel {
             model.params.min_gap,
         );
         let mut sums: Vec<Option<Vec<f64>>> = vec![None; model.parent.len()];
-        for span in topics::spans(&bounds) {
+        let restored = topics::spans(&bounds);
+        // The labeller for new segments, fitted to the segments as they are.
+        if let Some(set) = labels {
+            let docs: Vec<Vec<String>> = restored
+                .iter()
+                .map(|s| model.terms[s.start..s.end].concat())
+                .collect();
+            model.labeller = Some(Labeller::fit(&docs, set, true).0);
+        }
+        for span in restored {
             let first = &model.messages[span.start].id;
             if let Some((_, info)) = known.get(first)
                 && span.len() >= model.params.min_messages
@@ -449,8 +584,14 @@ impl ChatModel {
         now: i64,
         previous: ChatSense,
     ) -> ChatSense {
-        let (model, sense) =
-            Self::analyse(messages, corrections, &self.params, now, Some(&previous));
+        let (model, sense) = Self::analyse_labelled(
+            messages,
+            corrections,
+            self.labels.as_ref(),
+            &self.params,
+            now,
+            Some(&previous),
+        );
         *self = model;
         sense
     }
@@ -502,16 +643,64 @@ impl ChatModel {
                     _ => self.segment_info(span),
                 }
             })
-            .collect();
+            .collect::<Vec<_>>();
         self.spans = spans;
         self.info = info;
         self.pinned = pinned;
+        // A label without a topic yet gets one, named after it.
+        let mut made: HashMap<usize, usize> = HashMap::new();
+        for k in 0..self.spans.len() {
+            if self.info[k].specific != NEW_TOPIC {
+                continue;
+            }
+            let label = self.info[k].broad;
+            let t = *made.entry(label).or_insert_with(|| {
+                let t = self.parent.len().max(self.specific_names.len());
+                let v =
+                    topics::centred_vector(self.spans[k], &self.vectors, &self.weights, &self.mean);
+                self.parent.resize(t + 1, 0);
+                self.parent[t] = label;
+                self.centroids.resize(t + 1, None);
+                self.centroids[t] = Some(v);
+                self.specific_names.resize(t + 1, TopicName::default());
+                self.specific_names[t].name = self
+                    .broad_names
+                    .get(label)
+                    .map(|n| n.name.clone())
+                    .unwrap_or_default();
+                t
+            });
+            self.info[k].specific = t;
+        }
     }
 
-    /// A new or changed segment's topic (the nearest centroid) and title.
+    /// A new or changed segment's topic (the nearest centroid; with a label set, its label
+    /// and the nearest topic of that label) and title.
     fn segment_info(&self, span: Span) -> SegmentInfo {
         let v = topics::centred_vector(span, &self.vectors, &self.weights, &self.mean);
-        let specific = topics::nearest(&v, &self.centroids).unwrap_or(0);
+        let (broad, specific) = match &self.labeller {
+            Some(labeller) => {
+                let label = labeller
+                    .label(self.terms[span.start..span.end].iter().flatten())
+                    .label;
+                let nearest = self
+                    .centroids
+                    .iter()
+                    .enumerate()
+                    .filter(|&(t, _)| self.parent.get(t) == Some(&label))
+                    .filter_map(|(t, c)| {
+                        c.as_ref()
+                            .map(|c| (t, c.iter().zip(&v).map(|(a, b)| a * b).sum::<f64>()))
+                    })
+                    .max_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(t, _)| t);
+                (label, nearest.unwrap_or(NEW_TOPIC))
+            }
+            None => {
+                let specific = topics::nearest(&v, &self.centroids).unwrap_or(0);
+                (self.parent.get(specific).copied().unwrap_or(0), specific)
+            }
+        };
         let keyphrases = keyphrases_in(
             &[vec![span]],
             &self.terms,
@@ -529,7 +718,7 @@ impl ChatModel {
         SegmentInfo {
             title,
             title_source,
-            broad: self.parent.get(specific).copied().unwrap_or(0),
+            broad,
             specific,
         }
     }
@@ -539,11 +728,21 @@ impl ChatModel {
         let broad: Vec<usize> = self.info.iter().map(|i| i.broad).collect();
         // With one lane there is nothing to be unsure between.
         let lanes = broad.iter().collect::<HashSet<_>>().len();
-        let confidence = if lanes > 1 {
-            let vectors = topics::segment_vectors(&self.spans, &self.vectors, &self.weights);
-            topics::topic_confidence(&vectors, &broad)
-        } else {
-            vec![1.0; self.spans.len()]
+        let confidence = match &self.labeller {
+            _ if lanes <= 1 => vec![1.0; self.spans.len()],
+            // The margin of its label (MatterLite-Sense.md §4.4).
+            Some(labeller) => self
+                .spans
+                .iter()
+                .zip(&self.info)
+                .map(|(s, info)| {
+                    labeller.confidence(self.terms[s.start..s.end].iter().flatten(), info.broad)
+                })
+                .collect(),
+            None => {
+                let vectors = topics::segment_vectors(&self.spans, &self.vectors, &self.weights);
+                topics::topic_confidence(&vectors, &broad)
+            }
         };
         chat::build(Parts {
             level: self.level,
@@ -556,6 +755,7 @@ impl ChatModel {
             broad_names: &self.broad_names,
             specific_names: &self.specific_names,
             parent: &self.parent,
+            labels: self.labels.as_ref(),
             corrections,
             now,
         })

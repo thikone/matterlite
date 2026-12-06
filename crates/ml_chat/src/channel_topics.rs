@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Topic dividers and the user's corrections in a channel's chat (MatterLite-Sense.md §5): a
-//! divider row above the first post of each confirmed segment, its menu (rename, set topic,
-//! merge, remove my correction), renaming in place, dragging a divider to move the boundary,
+//! divider row above the first post of each confirmed segment, its menu (rename, set label
+//! with a label set, set topic, merge, remove my correction), renaming in place, dragging a divider to move the boundary,
 //! and the post menu's "Start topic here" and "Merge with previous topic". Also the topic
 //! focus in the chat (§6): rows outside it are veiled, the divider's chip and MapWrap's menu
 //! set it, and Alt+PageUp/PageDown step through its segments.
@@ -78,6 +78,12 @@ pub enum TopicAction {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TopicItem {
     Rename,
+    /// Lists the labels to choose from (a chat with a label set).
+    SetLabel,
+    /// A label of the chat's set, by position.
+    Label(usize),
+    /// Names a new label, added to the set.
+    NewLabel,
     /// Lists the topics to choose from.
     SetTopic,
     /// A specific topic, by number.
@@ -104,6 +110,8 @@ pub(super) struct DividerData {
     pub colour: usize,
     /// Its specific topic (a click on the chip focuses it).
     pub specific: usize,
+    /// The chat has a label set: the chip names the label and focuses it.
+    pub labelled: bool,
     /// "split by you, renamed by you".
     pub note: Option<String>,
     /// In the chat's low third of confidence, and not set by the user.
@@ -127,12 +135,14 @@ impl DividerStates {
     }
 }
 
-/// A segment being named in place: its title ("Rename…") or a new topic ("New topic…").
+/// A segment being named in place: its title ("Rename…"), a new topic ("New topic…") or a
+/// new label ("New label…").
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Naming {
     /// The segment's first post.
     pub post: PostId,
     pub topic: bool,
+    pub label: bool,
 }
 
 /// The open divider menu.
@@ -304,14 +314,21 @@ pub(super) fn divider_data(sense: &ChatSense, post: &PostId) -> Option<DividerDa
         topic: shorten(&topic_name(sense, s), MAX_NAME),
         colour: s.broad,
         specific: s.specific,
-        note: note(s),
+        labelled: sense.labels.is_some(),
+        note: note(s, sense.labels.is_some()),
         low: s.third == 0 && !s.topic_by_user && sense.has_lanes(),
     })
 }
 
-/// A segment's topic as its chip names it: its specific topic, else its broad one.
+/// A segment's topic as its chip names it: its label in a chat with a label set, else its
+/// specific topic, else its broad one.
 fn topic_name(sense: &ChatSense, s: &Segment) -> String {
-    [sense.specific.get(s.specific), sense.broad.get(s.broad)]
+    let first = if sense.labels.is_some() {
+        [sense.broad.get(s.broad), sense.specific.get(s.specific)]
+    } else {
+        [sense.specific.get(s.specific), sense.broad.get(s.broad)]
+    };
+    first
         .into_iter()
         .flatten()
         .map(|t| t.name.clone())
@@ -319,13 +336,22 @@ fn topic_name(sense: &ChatSense, s: &Segment) -> String {
         .unwrap_or_else(|| "Topic".to_owned())
 }
 
-/// "split by you, renamed by you" (§5.1).
-pub(super) fn note(s: &Segment) -> Option<String> {
+/// "split by you, renamed by you" (§5.1); "label set by you" in a chat with a label set.
+pub(super) fn note(s: &Segment, labelled: bool) -> Option<String> {
     let has = |kind: CorrectionKind| s.corrections.iter().any(|c| c.kind() == kind);
+    let label = match (
+        labelled,
+        s.corrections
+            .iter()
+            .any(|c| matches!(c, Correction::Label(_, choice) if choice.topic.is_some())),
+    ) {
+        (true, false) => "label set by you",
+        _ => "topic set by you",
+    };
     let parts: Vec<&str> = [
         (CorrectionKind::Start, "split by you"),
         (CorrectionKind::Join, "merged by you"),
-        (CorrectionKind::Label, "topic set by you"),
+        (CorrectionKind::Label, label),
         (CorrectionKind::Title, "renamed by you"),
     ]
     .into_iter()
@@ -372,10 +398,11 @@ pub(super) fn menu_items(
         .filter(|group: &Vec<_>| !group.is_empty())
         .collect();
     }
-    let mut first = vec![
-        (TopicItem::Rename, "Rename…".to_owned()),
-        (TopicItem::SetTopic, "Set topic…".to_owned()),
-    ];
+    let mut first = vec![(TopicItem::Rename, "Rename…".to_owned())];
+    if sense.labels.is_some() {
+        first.push((TopicItem::SetLabel, "Set label…".to_owned()));
+    }
+    first.push((TopicItem::SetTopic, "Set topic…".to_owned()));
     if k > 0 {
         first.push((TopicItem::Merge, "Merge with previous topic".to_owned()));
     }
@@ -389,6 +416,27 @@ pub(super) fn menu_items(
         groups.push(vec![(TopicItem::Remove, label.to_owned())]);
     }
     groups
+}
+
+/// "Set label…"'s entries for segment `k`: the chat's other labels and "New label…".
+pub(super) fn label_items(sense: &ChatSense, k: usize) -> Vec<Vec<(TopicItem, String)>> {
+    let (Some(s), Some(set)) = (sense.segments.get(k), &sense.labels) else {
+        return Vec::new();
+    };
+    let choices = set
+        .labels
+        .iter()
+        .enumerate()
+        .filter(|&(l, _)| l != s.broad)
+        .map(|(l, label)| (TopicItem::Label(l), shorten(&label.name, MAX_NAME)))
+        .collect();
+    [
+        choices,
+        vec![(TopicItem::NewLabel, "New label…".to_owned())],
+    ]
+    .into_iter()
+    .filter(|group: &Vec<_>| !group.is_empty())
+    .collect()
 }
 
 /// The corrections a drop of segment `k`'s divider above message `to` makes (§5.2 "Move
@@ -497,7 +545,11 @@ pub(super) fn render_divider(
     // The chip focuses its topic (again: clears the focus).
     let topic = data.topic.clone();
     let (font, text_color) = (style.font, style.text);
-    let focus = TopicFocus::Specific(data.specific);
+    let focus = if data.labelled {
+        TopicFocus::Broad(data.colour)
+    } else {
+        TopicFocus::Specific(data.specific)
+    };
     row.add_child(
         Hoverable::new(chip, move |mouse| {
             let fill = if mouse.is_hovered() { 0.35 } else { 0.2 };
@@ -983,8 +1035,56 @@ impl ChannelView {
                 .collect()
         };
         match item {
-            TopicItem::Rename => self.start_naming(menu.post, false, &segment.title, ctx),
-            TopicItem::NewTopic => self.start_naming(menu.post, true, "", ctx),
+            TopicItem::Rename => self.start_naming(
+                Naming {
+                    post: menu.post,
+                    topic: false,
+                    label: false,
+                },
+                &segment.title,
+                ctx,
+            ),
+            TopicItem::NewTopic => self.start_naming(
+                Naming {
+                    post: menu.post,
+                    topic: true,
+                    label: false,
+                },
+                "",
+                ctx,
+            ),
+            TopicItem::NewLabel => self.start_naming(
+                Naming {
+                    post: menu.post,
+                    topic: false,
+                    label: true,
+                },
+                "",
+                ctx,
+            ),
+            TopicItem::SetLabel => {
+                self.topic_menu = Some(TopicMenu::new(
+                    menu.post,
+                    menu.at,
+                    menu.up,
+                    label_items(&sense, k),
+                ));
+            }
+            TopicItem::Label(l) => {
+                let Some(label) = sense.labels.as_ref().and_then(|set| set.labels.get(*l)) else {
+                    return;
+                };
+                // The label replaces the user's topic too: the segment goes into the label.
+                let mut changes = replacing(CorrectionKind::Label);
+                changes.push(SenseChange::Set(Correction::Label(
+                    segment.first_post.clone(),
+                    LabelChoice {
+                        label: label.name.clone(),
+                        topic: None,
+                    },
+                )));
+                self.correct(changes, ctx);
+            }
             TopicItem::SetTopic => {
                 self.topic_menu = Some(TopicMenu::new(
                     menu.post,
@@ -1036,15 +1136,21 @@ impl ChannelView {
         }
     }
 
-    fn start_naming(&mut self, post: PostId, topic: bool, text: &str, ctx: &mut ViewContext<Self>) {
-        let placeholder = if topic { "New topic name" } else { "Title" };
+    fn start_naming(&mut self, naming: Naming, text: &str, ctx: &mut ViewContext<Self>) {
+        let placeholder = if naming.label {
+            "New label name"
+        } else if naming.topic {
+            "New topic name"
+        } else {
+            "Title"
+        };
         let text = text.to_owned();
         self.name_editor.update(ctx, |editor, ctx| {
             editor.system_reset_buffer_text(&text, ctx);
             editor.set_placeholder_text(placeholder, ctx);
             editor.select_all(ctx);
         });
-        self.naming = Some(Naming { post, topic });
+        self.naming = Some(naming);
         ctx.focus(&self.name_editor);
         ctx.notify();
     }
@@ -1086,6 +1192,36 @@ impl ChannelView {
         else {
             return;
         };
+        // A new label: added to the chat's set, and the segment goes into it.
+        if naming.label {
+            let (Some(set), Some(ChatKey::Channel(channel))) = (&sense.labels, &self.key) else {
+                return;
+            };
+            if text.is_empty() {
+                return;
+            }
+            Session::as_ref(ctx).send(Command::SenseLabels {
+                channel: channel.clone(),
+                labels: Some(set.with_label(&text)),
+            });
+            let mut changes: Vec<SenseChange> = segment
+                .corrections
+                .iter()
+                .filter(|c| c.kind() == CorrectionKind::Label && *c.post() != segment.first_post)
+                .map(|c| SenseChange::Remove {
+                    post: c.post().clone(),
+                    kind: CorrectionKind::Label,
+                })
+                .collect();
+            changes.push(SenseChange::Set(Correction::Label(
+                segment.first_post.clone(),
+                LabelChoice {
+                    label: text,
+                    topic: None,
+                },
+            )));
+            return self.correct(changes, ctx);
+        }
         let kind = if naming.topic {
             CorrectionKind::Label
         } else {

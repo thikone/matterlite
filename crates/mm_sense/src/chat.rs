@@ -9,6 +9,7 @@ use std::collections::HashMap;
 use mm_model::PostId;
 
 use crate::corrections::{self, Correction, Corrections, LabelChoice};
+use crate::labels::LabelSet;
 use crate::message::Message;
 use crate::model::ChatModel;
 use crate::segment::Params;
@@ -137,6 +138,9 @@ pub struct ChatSense {
     pub specific: Vec<Topic>,
     /// Runs of segments on one specific topic: the Outline's rows.
     pub episodes: Vec<Episode>,
+    /// The chat's label set: its labels are the broad topics, in order (MatterLite-Sense.md
+    /// §7).
+    pub labels: Option<LabelSet>,
     /// The segment of each message: a reply's is its root's (when the root is analysed).
     member: Vec<usize>,
     index: HashMap<PostId, usize>,
@@ -184,6 +188,7 @@ pub(crate) struct Parts<'a> {
     pub specific_names: &'a [TopicName],
     /// The broad topic of each specific one.
     pub parent: &'a [usize],
+    pub labels: Option<&'a LabelSet>,
     pub corrections: &'a Corrections,
     pub now: i64,
 }
@@ -200,6 +205,7 @@ pub(crate) fn build(parts: Parts<'_>) -> ChatSense {
         broad_names,
         specific_names,
         parent,
+        labels,
         corrections,
         now,
     } = parts;
@@ -343,6 +349,7 @@ pub(crate) fn build(parts: Parts<'_>) -> ChatSense {
         broad,
         specific,
         episodes,
+        labels: labels.cloned(),
         member,
         index,
     }
@@ -384,8 +391,23 @@ fn user_topic(
             }
         }
         _ => {
-            if let Some(broad) = broad_named {
+            // Into the label (or broad topic): its first specific topic, else a new one named
+            // after it.
+            if let Some(broad) = broad_named.filter(|&b| b != segment.broad) {
                 segment.broad = broad;
+                segment.specific = match parent.iter().position(|&p| p == broad) {
+                    Some(t) => t,
+                    None => {
+                        let t = specific_names.len().max(parent.len());
+                        specific_names.resize(t + 1, TopicName::default());
+                        specific_names[t].name = broad_names[broad].name.clone();
+                        parent.resize(t + 1, 0);
+                        parent[t] = broad;
+                        made.resize(t + 1, false);
+                        made[t] = true;
+                        t
+                    }
+                };
             }
         }
     }
@@ -422,6 +444,7 @@ pub fn analyse(
         None,
         level,
         corrections,
+        None,
         params,
         None,
     );

@@ -9,12 +9,12 @@ use diesel::sql_types::Text;
 use diesel::sqlite::SqliteConnection;
 use mm_model::{ChannelId, PostId};
 use mm_sense::{
-    Correction, CorrectionKind, Corrections, LabelChoice, Level, StoredChat, StoredSegment,
-    StoredTopic, TitleSource,
+    Correction, CorrectionKind, Corrections, Label, LabelChoice, LabelSet, Level, StoredChat,
+    StoredSegment, StoredTopic, TitleSource,
 };
 
 use crate::error::CacheError;
-use crate::schema::{sense_chats, sense_corrections, sense_segments, sense_topics};
+use crate::schema::{sense_chats, sense_corrections, sense_labels, sense_segments, sense_topics};
 
 /// Rows per insert statement (SQLite's bound-variable limit).
 const CHUNK: usize = 500;
@@ -134,6 +134,62 @@ pub(crate) fn delete_correction(
     diesel::delete(sense_corrections::table.find((channel.as_str(), post.as_str(), kind.as_str())))
         .execute(conn)?;
     Ok(())
+}
+
+/// A chat's label set in place of the stored one (none: removed).
+pub(crate) fn put_labels(
+    conn: &mut SqliteConnection,
+    channel: &ChannelId,
+    labels: Option<&LabelSet>,
+) -> QueryResult<()> {
+    let id = channel.as_str();
+    diesel::delete(sense_labels::table.filter(sense_labels::channel_id.eq(id))).execute(conn)?;
+    let rows: Vec<_> = labels
+        .into_iter()
+        .flat_map(|set| set.labels.iter().enumerate())
+        .map(|(position, label)| {
+            (
+                sense_labels::channel_id.eq(id),
+                sense_labels::position.eq(position as i32),
+                sense_labels::name.eq(&label.name),
+                sense_labels::description.eq(&label.description),
+                sense_labels::catch_all.eq(label.catch_all),
+            )
+        })
+        .collect();
+    if !rows.is_empty() {
+        diesel::insert_or_ignore_into(sense_labels::table)
+            .values(&rows)
+            .execute(conn)?;
+    }
+    Ok(())
+}
+
+/// Every chat's label set.
+pub(crate) fn labels(
+    conn: &mut SqliteConnection,
+) -> Result<HashMap<ChannelId, LabelSet>, CacheError> {
+    let rows: Vec<(String, String, String, bool)> = sense_labels::table
+        .select((
+            sense_labels::channel_id,
+            sense_labels::name,
+            sense_labels::description,
+            sense_labels::catch_all,
+        ))
+        .order((sense_labels::channel_id, sense_labels::position))
+        .load(conn)?;
+    let mut out: HashMap<ChannelId, LabelSet> = HashMap::new();
+    for (channel, name, description, catch_all) in rows {
+        out.entry(ChannelId::new(channel))
+            .or_default()
+            .labels
+            .push(Label {
+                name,
+                description,
+                catch_all,
+            });
+    }
+    Ok(out)
 }
 
 /// Everything Sense keeps of a purged chat, its corrections and its posts' vectors too.

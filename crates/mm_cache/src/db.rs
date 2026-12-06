@@ -371,6 +371,9 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
             post,
             kind,
         } => crate::sense::delete_correction(conn, channel, post, *kind)?,
+        Op::PutSenseLabels { channel, labels } => {
+            crate::sense::put_labels(conn, channel, labels.as_ref())?
+        }
     }
     Ok(())
 }

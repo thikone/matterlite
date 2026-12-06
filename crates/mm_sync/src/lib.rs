@@ -306,6 +306,12 @@ pub enum Command {
         channel: ChannelId,
         change: SenseChange,
     },
+    /// Replaces a chat's label set (none: discovered topics again); the chat is relabelled,
+    /// its segments stay (MatterLite-Sense.md §7).
+    SenseLabels {
+        channel: ChannelId,
+        labels: Option<mm_sense::LabelSet>,
+    },
     /// Logs out (`POST /users/logout`) and stops. The local data stays unless `delete_data`
     /// (MatterLite.md §8.7); the token is the caller's to forget.
     Logout {

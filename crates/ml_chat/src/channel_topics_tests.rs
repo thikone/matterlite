@@ -191,3 +191,86 @@ fn dragging_a_divider_moves_its_boundary() {
         ])
     );
 }
+
+/// [`analysed`]'s chat without vectors, with a label set.
+fn labelled(corrections: &Corrections) -> ChatSense {
+    let mut messages = Vec::new();
+    let mut at = 0;
+    for conversation in 0..6 {
+        at += 7 * 60 * MINUTE;
+        for k in 0..10 {
+            at += MINUTE;
+            messages.push(Message {
+                id: format!("p{}", messages.len()).into(),
+                at,
+                user: if k % 2 == 0 { "Ann Lee" } else { "Bob Ray" }.into(),
+                text: SUBJECTS[conversation % 3].into(),
+                root: None,
+            });
+        }
+    }
+    let label = |name: &str, description: &str, catch_all: bool| mm_sense::Label {
+        name: name.into(),
+        description: description.into(),
+        catch_all,
+    };
+    let set = mm_sense::LabelSet {
+        labels: vec![
+            label("Plumbing", "pump valve tank", false),
+            label("Food", "pizza menu cheese", false),
+            label("Other", "", true),
+        ],
+    };
+    mm_sense::ChatModel::analyse_labelled(
+        messages,
+        corrections,
+        Some(&set),
+        &Params::default(),
+        i64::MAX,
+        None,
+    )
+    .1
+}
+
+#[test]
+fn with_a_label_set_the_menu_sets_labels_and_the_chip_names_them() {
+    let sense = labelled(&Corrections::default());
+    let names = |groups: Vec<Vec<(TopicItem, String)>>| -> Vec<String> {
+        groups
+            .into_iter()
+            .flatten()
+            .map(|(_, label)| label)
+            .collect()
+    };
+    assert_eq!(
+        names(menu_items(&sense, 0, false)),
+        ["Rename…", "Set label…", "Set topic…"]
+    );
+    // The other labels, then a new one.
+    assert_eq!(
+        names(label_items(&sense, 0)),
+        ["Food", "Other", "New label…"]
+    );
+    assert_eq!(label_items(&sense, 0)[0][0].0, TopicItem::Label(1));
+    let data = divider_data(&sense, &"p10".into()).unwrap();
+    assert_eq!(data.topic, "Food");
+    assert!(data.labelled);
+    assert_eq!(data.colour, 1);
+
+    // A label the user set.
+    let sense = labelled(&Corrections {
+        labels: [(
+            "p20".into(),
+            LabelChoice {
+                label: "Food".into(),
+                topic: None,
+            },
+        )]
+        .into(),
+        ..Corrections::default()
+    });
+    let data = divider_data(&sense, &"p20".into()).unwrap();
+    assert_eq!(data.topic, "Food");
+    assert_eq!(data.note.as_deref(), Some("label set by you"));
+    assert!(!data.low);
+}

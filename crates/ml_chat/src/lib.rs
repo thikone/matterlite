@@ -20,6 +20,7 @@ mod emoji_picker;
 mod format;
 pub mod history;
 mod history_pane;
+mod label_editor;
 mod login_view;
 mod map_wrap;
 mod message;

@@ -67,6 +67,7 @@ use crate::calendar_view::{
 };
 use crate::chats_view::{fade, icon};
 use crate::history;
+use crate::label_editor::{LabelEditor, LabelEditorEvent};
 use crate::map_wrap::{is_dark, topic_color};
 use crate::message::Palette;
 use crate::outline::{self, Entry, Month, OpenMonths, TopicFocus};
@@ -165,6 +166,8 @@ pub enum HistoryAction {
         forward: bool,
     },
     Reanalyse,
+    /// Opens the label set editor of the chat (MatterLite-Sense.md §7).
+    Labels,
     SetMode(Mode),
     SetLevel(Level),
     Calendar(CalendarAction),
@@ -319,8 +322,10 @@ pub struct HistoryPane {
     focus_list_state: UniformListState,
     focus_scroll_state: ScrollStateHandle,
     focus_states: Vec<MouseStateHandle>,
-    bar_states: [MouseStateHandle; 4],
+    bar_states: [MouseStateHandle; 5],
     histories: HashMap<ChannelId, ChatHistory>,
+    /// The label set editor, in place of the Outline or Calendar while open.
+    label_editor: Option<ViewHandle<LabelEditor>>,
     /// The Calendar of the chat, while it is shown.
     calendar: Option<Rc<CalendarModel>>,
     calendar_state: CalendarState,
@@ -458,6 +463,7 @@ impl HistoryPane {
             focus_states: Vec::new(),
             bar_states: Default::default(),
             histories: HashMap::new(),
+            label_editor: None,
             calendar: None,
             calendar_state: CalendarState::default(),
             marking: Marking::default(),
@@ -482,6 +488,7 @@ impl HistoryPane {
     pub fn set_channel(&mut self, channel: Option<ChannelId>, ctx: &mut ViewContext<Self>) {
         if channel != self.channel {
             self.channel = channel;
+            self.label_editor = None;
             self.selected = None;
             self.current_post = None;
             self.current = None;
@@ -724,6 +731,58 @@ impl HistoryPane {
         let store = Session::as_ref(ctx).store()?.read().ok()?;
         let at = store.posts.get(post)?.create_at;
         Some(Clock::of(&store).zone.date(at))
+    }
+
+    /// The label set editor of `channel`, from its set; other chats' sets to copy from.
+    fn open_label_editor(&mut self, channel: ChannelId, ctx: &mut ViewContext<Self>) {
+        let session = Session::as_ref(ctx);
+        let (title, others) = {
+            let store = session.store().and_then(|store| store.read().ok());
+            let name = |id: &ChannelId| {
+                store
+                    .as_ref()
+                    .and_then(|store| store.channel_name(id))
+                    .unwrap_or_else(|| id.to_string())
+            };
+            let mut others: Vec<(String, mm_sense::LabelSet)> = session
+                .sense()
+                .and_then(|sense| sense.read().ok())
+                .map(|sense| {
+                    sense
+                        .iter()
+                        .filter(|(id, _)| **id != channel)
+                        .filter_map(|(id, chat)| chat.labels.clone().map(|set| (name(id), set)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            others.sort_by_key(|(name, _)| name.to_lowercase());
+            (name(&channel), others)
+        };
+        let set = self.sense.as_ref().and_then(|sense| sense.labels.clone());
+        let editor = ctx.add_typed_action_view(|ctx| {
+            LabelEditor::new(channel.clone(), title, set, others, ctx)
+        });
+        ctx.subscribe_to_view(&editor, |me, editor, event, ctx| {
+            let channel = editor.as_ref(ctx).channel.clone();
+            if let LabelEditorEvent::Save(labels) = event {
+                log::info!(
+                    "sense: label set of {channel} saved ({} labels)",
+                    labels.as_ref().map_or(0, |set| set.len())
+                );
+                Session::as_ref(ctx).send(Command::SenseLabels {
+                    channel,
+                    labels: labels.clone(),
+                });
+            }
+            me.label_editor = None;
+            ctx.focus_self();
+            ctx.notify();
+        });
+        self.label_editor = Some(editor);
+        self.focus_menu = false;
+        self.show_menu = false;
+        self.segment_menu = None;
+        ctx.notify();
     }
 
     /// Shows the Calendar's tooltip once the pointer has rested long enough.
@@ -2464,6 +2523,20 @@ impl View for HistoryPane {
                     .on_click(|ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Reanalyse))
                     .finish(),
                 );
+                row.add_child(
+                    Hoverable::new(self.bar_states[4].clone(), move |_| {
+                        Container::new(
+                            Text::new_inline("Labels…", font, size)
+                                .with_color(link)
+                                .finish(),
+                        )
+                        .with_margin_left(8.)
+                        .finish()
+                    })
+                    .with_cursor(Cursor::PointingHand)
+                    .on_click(|ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Labels))
+                    .finish(),
+                );
             }
             Container::new(
                 Flex::column()
@@ -2482,6 +2555,10 @@ impl View for HistoryPane {
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(ChildView::new(&self.search).finish());
+        if let Some(editor) = &self.label_editor {
+            column.add_child(Shrinkable::new(1., ChildView::new(editor).finish()).finish());
+            return column.finish();
+        }
         if self.channel.is_some() {
             column.add_child(self.render_mode_bar(&history, &palette, appearance));
         }
@@ -2612,6 +2689,7 @@ impl TypedActionView for HistoryPane {
             HistoryAction::Reanalyse => {
                 Session::as_ref(ctx).send(Command::SenseReanalyse(channel));
             }
+            HistoryAction::Labels => self.open_label_editor(channel, ctx),
             HistoryAction::SetMode(mode) => {
                 let mut history = self.chat_history(&channel, ctx);
                 if history.mode == *mode {

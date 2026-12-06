@@ -103,6 +103,11 @@ impl Cache {
         sense::corrections(&mut self.conn)
     }
 
+    /// Every chat's Sense label set.
+    pub fn sense_labels(&mut self) -> Result<HashMap<ChannelId, mm_sense::LabelSet>, CacheError> {
+        sense::labels(&mut self.conn)
+    }
+
     /// Moves the connection to the writer thread.
     pub fn into_writer(self) -> Result<Writer, CacheError> {
         Writer::start(self.conn)

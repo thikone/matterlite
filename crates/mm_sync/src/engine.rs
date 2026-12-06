@@ -338,7 +338,7 @@ impl Engine {
     /// The cache's writer, and the Sense worker with the stored results (after the cache is
     /// open and hydrated).
     fn use_cache(&mut self, mut cache: Option<Cache>) {
-        let mut sense_load = (HashMap::new(), HashMap::new());
+        let mut sense_load = (HashMap::new(), HashMap::new(), HashMap::new());
         if self.config.sense
             && let Some(cache) = cache.as_mut()
         {
@@ -349,6 +349,10 @@ impl Engine {
                 }),
                 cache.sense_corrections().unwrap_or_else(|error| {
                     log::error!("sense corrections: {error}");
+                    HashMap::new()
+                }),
+                cache.sense_labels().unwrap_or_else(|error| {
+                    log::error!("sense labels: {error}");
                     HashMap::new()
                 }),
             );
@@ -367,10 +371,11 @@ impl Engine {
                 self.events.clone(),
                 self.account_dir.as_ref().map(|dir| dir.join("sense.json")),
             );
-            let (stored, corrections) = sense_load;
+            let (stored, corrections, labels) = sense_load;
             worker.send(sense::Request::Load {
                 stored,
                 corrections,
+                labels,
             });
             if let Some(open) = &self.open_channel {
                 worker.send(sense::Request::Active(Some(open.clone())));
@@ -426,6 +431,7 @@ impl Engine {
                 command @ (Command::CloseChannel
                 | Command::SenseReanalyse(_)
                 | Command::SenseCorrect { .. }
+                | Command::SenseLabels { .. }
                 | Command::SetUiState { .. }) => self.on_command(command).await,
                 _ => log::debug!("offline: a command for the server was dropped"),
             }
@@ -1052,6 +1058,11 @@ impl Engine {
             Command::SenseCorrect { channel, change } => {
                 if let Some(sense) = &self.sense {
                     sense.send(sense::Request::Correct { channel, change });
+                }
+            }
+            Command::SenseLabels { channel, labels } => {
+                if let Some(sense) = &self.sense {
+                    sense.send(sense::Request::Labels { channel, labels });
                 }
             }
             Command::SetFocused(focused) => {
