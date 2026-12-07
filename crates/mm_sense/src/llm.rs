@@ -401,7 +401,8 @@ pub fn topic_prompt(titles: &[String]) -> Prompt {
 const NAMED_FROM: usize = 12;
 
 /// Puts the answers there are into `sense`: segment titles (not over the user's, nor for
-/// segments too short for a title), then topic names (broad ones only without a label set).
+/// segments too short for a title or already titled by the model's segmentation), then,
+/// with `topics`, topic names (broad ones only without a label set).
 /// Returns the questions still open: titles first, topic names once every title is in (they
 /// are named from the titles), broad names once every topic is named. Questions asked twice
 /// (the same excerpt, the same titles) are listed once.
@@ -410,6 +411,7 @@ pub fn apply_names(
     messages: &[Message],
     endpoint: &Endpoint,
     answer: &dyn Fn(&str) -> Option<Value>,
+    topics: bool,
 ) -> Vec<Prompt> {
     let mut open = Vec::new();
     // Answered: the name, or none when the answer has none (asked once, not again).
@@ -417,7 +419,10 @@ pub fn apply_names(
         answer(&prompt.key(endpoint)).map(|a| Some(clean_name(&a)).filter(|n| !n.is_empty()))
     };
     for s in &mut sense.segments {
-        if matches!(s.title_source, TitleSource::User | TitleSource::Text) {
+        if matches!(
+            s.title_source,
+            TitleSource::User | TitleSource::Text | TitleSource::Llm
+        ) {
             continue;
         }
         let keywords: Vec<String> = s.analysed.title.split(" · ").map(str::to_owned).collect();
@@ -431,7 +436,7 @@ pub fn apply_names(
             None => open.push(prompt),
         }
     }
-    if !open.is_empty() {
+    if !open.is_empty() || !topics {
         return dedup(open, endpoint);
     }
     let largest = |segments: &[usize]| -> Vec<usize> {
@@ -780,6 +785,311 @@ pub fn read_suggestions(answer: &Value, set: &crate::labels::LabelSet) -> Vec<Su
         })
         .take(6)
         .collect()
+}
+
+// ---------------------------------------------------------------------------------------------
+// Segmentation and grouping (`sense/llm_compare.py`)
+// ---------------------------------------------------------------------------------------------
+
+const SEG_SYSTEM: &str = "You split a chat log into topic segments, to build a table of contents for it.
+A segment is a run of consecutive messages about one subject. Start a new segment where the subject changes.
+- A short side remark (a few messages) inside a subject that then continues does not start a segment.
+- A long pause often starts a new subject, but not always: the next day may continue the same one.
+- Greetings and small talk belong to the subject they lead into, or form their own short segment.
+For each segment give the index of its first message and a title of 2 to 5 words that names the concrete subject (a device, a bug, a plan, an event), not the mood. Use the language most of the messages are in.
+List segments in order; the first one starts at the first message shown.";
+
+const TOPIC_SYSTEM: &str = "You organise the segments of a chat into topics, for navigating the chat.
+Put segments about the same subject into one topic, also when they are months apart, and put topics into 3 to 8 broad groups (for example work, hobbies, family).
+Every segment belongs to exactly one topic. Name groups and topics in 2 to 4 plain words that name the subject, in the language of the titles.";
+
+/// Messages per segmentation window.
+pub const WINDOW: usize = 250;
+/// A chat's last window is asked once this quiet (ms), else only when it is full: a chat
+/// in progress doesn't ask again at every message.
+pub const SETTLED: i64 = 24 * 3600 * 1000;
+
+/// Consecutive windows of about `size` messages, each cut at the longest pause between
+/// 0.8 and 1.2 × `size`, so conversations are rarely split (`windows`).
+pub fn windows(messages: &[Message], size: usize) -> Vec<(usize, usize)> {
+    let n = messages.len();
+    let (mut out, mut a) = (Vec::new(), 0);
+    while a < n {
+        if n - a <= size * 12 / 10 {
+            out.push((a, n));
+            break;
+        }
+        let (lo, hi) = (a + size * 8 / 10, (a + size * 12 / 10).min(n - 1));
+        // The gap after message i is at[i + 1] - at[i]; the first longest wins.
+        let mut b = lo + 1;
+        let mut longest = i64::MIN;
+        for i in lo..hi {
+            let gap = messages[i + 1].at - messages[i].at;
+            if gap > longest {
+                longest = gap;
+                b = i + 1;
+            }
+        }
+        out.push((a, b));
+        a = b;
+    }
+    out
+}
+
+/// "index | time | sender | text" lines of messages `a..b`, text cut at 400 characters
+/// (`render`; times in UTC).
+fn render(messages: &[Message], a: usize, b: usize) -> String {
+    let lines: Vec<String> = (a..b)
+        .map(|i| {
+            let m = &messages[i];
+            let text: String = m.text.chars().take(400).collect();
+            let cut = if m.text.chars().count() > 400 {
+                " [...]"
+            } else {
+                ""
+            };
+            format!(
+                "{i} | {} {} | {} | {}{cut}",
+                date(m.at),
+                clock(m.at),
+                first_name(&m.user),
+                one_line(&text, 400)
+            )
+        })
+        .collect();
+    format!(
+        "Messages (index | time | sender | text):\n{}",
+        lines.join("\n")
+    )
+}
+
+/// "HH:MM" of `ms` in UTC.
+fn clock(ms: i64) -> String {
+    let minutes = ms.div_euclid(60_000).rem_euclid(1440);
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// Asks to split messages `a..b` into titled segments.
+pub fn segment_prompt(messages: &[Message], a: usize, b: usize) -> Prompt {
+    Prompt {
+        task: Task::Segments,
+        system: SEG_SYSTEM.to_owned(),
+        user: render(messages, a, b),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "segments": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "start": {"type": "integer"},
+                            "title": {"type": "string"},
+                        },
+                        "required": ["start", "title"],
+                        "additionalProperties": false,
+                    },
+                },
+            },
+            "required": ["segments"],
+            "additionalProperties": false,
+        }),
+    }
+}
+
+/// The segments a window's answer gives: (first message, title) in order, inside `a..b`,
+/// starting at `a` (with the first title when the model didn't start there).
+pub fn read_segments(answer: &Value, a: usize, b: usize) -> Vec<(usize, String)> {
+    let mut got: Vec<(usize, String)> = answer["segments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|s| {
+            let start = usize::try_from(s["start"].as_u64()?).ok()?;
+            let title = clean_name(&json!({"title": s["title"].as_str().unwrap_or_default()}));
+            (a <= start && start < b).then_some((start, title))
+        })
+        .collect();
+    got.sort_by_key(|(start, _)| *start);
+    got.dedup_by_key(|(start, _)| *start);
+    if got.first().is_none_or(|(start, _)| *start != a) {
+        let title = got.first().map(|(_, t)| t.clone()).unwrap_or_default();
+        got.insert(0, (a, title));
+    }
+    got
+}
+
+/// Asks to group the segments (first messages `starts`, with `titles`) into topics and
+/// broad groups.
+pub fn grouping_prompt(
+    messages: &[Message],
+    starts: &[usize],
+    titles: &[String],
+    end: usize,
+) -> Prompt {
+    let rows: Vec<String> = starts
+        .iter()
+        .enumerate()
+        .map(|(k, &s)| {
+            let e = starts.get(k + 1).copied().unwrap_or(end);
+            format!(
+                "{k} | {} | {} msgs | {} | {}",
+                date(messages[s].at),
+                e - s,
+                titles[k],
+                one_line(&messages[s].text, 120)
+            )
+        })
+        .collect();
+    Prompt {
+        task: Task::Grouping,
+        system: TOPIC_SYSTEM.to_owned(),
+        user: format!(
+            "Segments (id | date | size | title | first message):\n{}",
+            rows.join("\n")
+        ),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "groups": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "topics": {
+                                "type": "array",
+                                "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "name": {"type": "string"},
+                                        "segments": {"type": "array", "items": {"type": "integer"}},
+                                    },
+                                    "required": ["name", "segments"],
+                                    "additionalProperties": false,
+                                },
+                            },
+                        },
+                        "required": ["name", "topics"],
+                        "additionalProperties": false,
+                    },
+                },
+            },
+            "required": ["groups"],
+            "additionalProperties": false,
+        }),
+    }
+}
+
+/// Topics of `n` segments from a grouping answer: per segment its broad group and topic,
+/// with their names. Segments the model left out get a topic of their own (named by
+/// `titles`) in an "Other" group (`run_model`).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Grouping {
+    pub broad: Vec<usize>,
+    pub specific: Vec<usize>,
+    pub broad_names: Vec<String>,
+    pub specific_names: Vec<String>,
+}
+
+pub fn read_grouping(answer: &Value, titles: &[String]) -> Grouping {
+    let n = titles.len();
+    let mut out = Grouping {
+        broad: vec![usize::MAX; n],
+        specific: vec![usize::MAX; n],
+        ..Grouping::default()
+    };
+    for group in answer["groups"].as_array().into_iter().flatten() {
+        let b = out.broad_names.len();
+        out.broad_names.push(clean_name(
+            &json!({"name": group["name"].as_str().unwrap_or_default()}),
+        ));
+        for topic in group["topics"].as_array().into_iter().flatten() {
+            let t = out.specific_names.len();
+            out.specific_names.push(clean_name(
+                &json!({"name": topic["name"].as_str().unwrap_or_default()}),
+            ));
+            for k in topic["segments"].as_array().into_iter().flatten() {
+                if let Some(k) = k.as_u64().and_then(|k| usize::try_from(k).ok())
+                    && k < n
+                    && out.specific[k] == usize::MAX
+                {
+                    out.broad[k] = b;
+                    out.specific[k] = t;
+                }
+            }
+        }
+    }
+    if out.specific.contains(&usize::MAX) {
+        let b = out.broad_names.len();
+        out.broad_names.push("Other".to_owned());
+        for (k, title) in titles.iter().enumerate() {
+            if out.specific[k] == usize::MAX {
+                out.broad[k] = b;
+                out.specific[k] = out.specific_names.len();
+                out.specific_names.push(title.clone());
+            }
+        }
+    }
+    out
+}
+
+/// What the model said of a chat's segments, as far as it is answered: the messages its
+/// windows cover, the segments starting there with their titles, and their topics once the
+/// grouping is in.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Segmentation {
+    /// Messages `0..covered`.
+    pub covered: usize,
+    pub starts: Vec<usize>,
+    pub titles: Vec<String>,
+    pub grouping: Option<Grouping>,
+}
+
+/// The chat's segmentation questions and what their answers say: windows in order (the
+/// last only once full or settled at `now`), then the grouping once every window is
+/// answered. Returns the segmentation of the answered windows in a row from the start, and
+/// the questions still open.
+pub fn segmentation(
+    messages: &[Message],
+    endpoint: &Endpoint,
+    answer: &dyn Fn(&str) -> Option<Value>,
+    now: i64,
+) -> (Segmentation, Vec<Prompt>) {
+    let mut out = Segmentation::default();
+    let mut open = Vec::new();
+    let all = windows(messages, WINDOW);
+    let settled = messages.last().is_some_and(|m| now - m.at >= SETTLED);
+    let mut answered_in_a_row = true;
+    for (w, &(a, b)) in all.iter().enumerate() {
+        let last = w + 1 == all.len();
+        if last && b - a < WINDOW && !settled {
+            break;
+        }
+        let prompt = segment_prompt(messages, a, b);
+        match answer(&prompt.key(endpoint)) {
+            Some(data) if answered_in_a_row => {
+                for (start, title) in read_segments(&data, a, b) {
+                    out.starts.push(start);
+                    out.titles.push(title);
+                }
+                out.covered = b;
+            }
+            Some(_) => {}
+            None => {
+                answered_in_a_row = false;
+                open.push(prompt);
+            }
+        }
+    }
+    if open.is_empty() && !out.starts.is_empty() {
+        let prompt = grouping_prompt(messages, &out.starts, &out.titles, out.covered);
+        match answer(&prompt.key(endpoint)) {
+            Some(data) => out.grouping = Some(read_grouping(&data, &out.titles)),
+            None => open.push(prompt),
+        }
+    }
+    (out, open)
 }
 
 #[cfg(test)]

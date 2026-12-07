@@ -746,6 +746,18 @@ among the label's segments (and user topics added, §5.2).
   - Answers are cached under a 128-bit hash of the model and the whole question
     (`Prompt::key`; `sense_llm`), and loaded at start, so a restart asks nothing again.
   - No usage totals are shown yet.
+- As built (M5 steps 9b and 9c):
+  - Labels go in batches in order, so a new segment changes only the last batch's
+    question.
+  - Segmentation windows are asked in order, the last only once it is full (250 messages)
+    or the chat has been quiet for a day.
+  - The grouping is asked once every window is answered.
+  - Over what the model covered, its starts replace the automatic boundaries, and the
+    user's corrections still apply.
+  - Its titles and grouped topics come with them (topics only without a label set); later
+    segments join the nearest of its topics.
+  - Questions wait on what they depend on: names and labels on open windows, topic names
+    on open labels.
 
 ### 10.2 Tasks and prompts
 

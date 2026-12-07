@@ -37,6 +37,7 @@ pub enum LlmEditorAction {
     Protocol(Option<Protocol>),
     ToggleTitles,
     ToggleLabels,
+    ToggleSegments,
     Save,
     Cancel,
 }
@@ -59,8 +60,8 @@ pub struct LlmEditor {
     /// A key is stored: an empty field keeps it.
     has_key: bool,
     tasks: LlmTasks,
-    /// None, OpenAI, Anthropic, titles, labels.
-    states: [MouseStateHandle; 5],
+    /// None, OpenAI, Anthropic, titles, labels, segments.
+    states: [MouseStateHandle; 6],
     save: button::Button,
     cancel: button::Button,
 }
@@ -337,6 +338,12 @@ impl View for LlmEditor {
                 self.tasks.labels,
                 LlmEditorAction::ToggleLabels,
             ));
+            column.add_child(checkbox(
+                &self.states[5],
+                "Topic segments and grouping (a strong model)",
+                self.tasks.segments,
+                LlmEditorAction::ToggleSegments,
+            ));
             column.add_child(
                 Container::new(
                     Text::new(PRIVACY, font, size - 3.)
@@ -395,6 +402,7 @@ impl TypedActionView for LlmEditor {
             }
             LlmEditorAction::ToggleTitles => self.tasks.titles = !self.tasks.titles,
             LlmEditorAction::ToggleLabels => self.tasks.labels = !self.tasks.labels,
+            LlmEditorAction::ToggleSegments => self.tasks.segments = !self.tasks.segments,
             LlmEditorAction::Save => self.save(ctx),
             LlmEditorAction::Cancel => ctx.emit(LlmEditorEvent::Cancel),
         }

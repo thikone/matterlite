@@ -29,7 +29,7 @@ pub use chat::{
 pub use corrections::{Correction, CorrectionKind, Corrections, LabelChoice};
 pub use labels::{Label, LabelProblem, LabelSet};
 pub use message::Message;
-pub use model::{ChatModel, Source};
+pub use model::{ChatModel, LlmSegments, LlmTopics, Source};
 pub use segment::Params;
 pub use stored::{StoredChat, StoredSegment, StoredTopic};
 pub use topics::{Episode, Span};

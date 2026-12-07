@@ -717,3 +717,75 @@ fn a_language_model_labels_the_chat_and_suggests_labels() {
     // One labelling batch and one suggestion.
     assert_eq!(asked, 2);
 }
+
+#[test]
+fn a_language_model_segments_and_groups_the_chat() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let reply = |data: Value| {
+        wiremock::ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"message": {"content": data.to_string()}}],
+        }))
+    };
+    let server = runtime.block_on(async {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::body_string_contains(
+            "You split a chat log",
+        ))
+        .respond_with(reply(json!({"segments": [
+            {"start": 0, "title": "Pumps and pizza"},
+            {"start": 30, "title": "Second half"},
+        ]})))
+        .mount(&server)
+        .await;
+        wiremock::Mock::given(wiremock::matchers::body_string_contains("You organise"))
+            .respond_with(reply(json!({"groups": [
+                {"name": "Everyday", "topics": [{"name": "Chatter", "segments": [0, 1]}]},
+            ]})))
+            .mount(&server)
+            .await;
+        server
+    });
+    let s = setup(6);
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    assert_eq!(sense(&s.results).segments.len(), 6);
+    s.worker.send(Request::Llm(Some(LlmSetup {
+        endpoint: mm_sense::llm::Endpoint {
+            protocol: mm_sense::llm::Protocol::OpenAi,
+            url: format!("{}/v1", server.uri()),
+            model: "test".into(),
+            api_key: None,
+        },
+        tasks: LlmTasks {
+            titles: true,
+            segments: true,
+            ..LlmTasks::default()
+        },
+        consented: true,
+        excluded: HashSet::new(),
+    })));
+    let deadline = Instant::now() + WAIT;
+    let grouped = loop {
+        let sense = sense(&s.results);
+        if sense.specific.iter().any(|t| t.name == "Chatter") {
+            break sense;
+        }
+        assert!(Instant::now() < deadline, "not segmented by the model");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let asked = runtime
+        .block_on(server.received_requests())
+        .map_or(0, |r| r.len());
+    s.worker.stop();
+    let starts: Vec<usize> = grouped.segments.iter().map(|seg| seg.span.start).collect();
+    assert_eq!(starts, [0, 30]);
+    assert_eq!(grouped.segments[1].title, "Second half");
+    assert_eq!(grouped.segments[1].title_source, TitleSource::Llm);
+    assert_eq!(grouped.broad[grouped.segments[0].broad].name, "Everyday");
+    // One window and the grouping; the model's titles and names aren't asked again.
+    assert_eq!(asked, 2);
+}

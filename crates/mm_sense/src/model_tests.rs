@@ -492,3 +492,66 @@ fn a_language_models_labels_take_the_labellers_place() {
         .unwrap();
     assert_eq!(back.segments[2].broad, 2);
 }
+
+#[test]
+fn a_language_models_segmentation_replaces_the_boundaries_it_covers() {
+    let none = Corrections::default();
+    let (mut model, before) = run(chat(12));
+    assert_eq!(before.segments.len(), 12);
+    let id = |i: usize| -> PostId { format!("p{i:04}").into() };
+    // The model covers conversations 0..6, merges 2 and 3, and splits 4 in two.
+    let starts = [0, 12, 24, 48, 54, 60];
+    let segments = LlmSegments {
+        covered_to: Some(id(71)),
+        starts: starts.iter().map(|&i| id(i)).collect(),
+        titles: starts
+            .iter()
+            .enumerate()
+            .map(|(k, &i)| (id(i), format!("Part {k}")))
+            .collect(),
+        topics: Some(LlmTopics {
+            of: [
+                (id(0), (0, 0)),
+                (id(12), (1, 1)),
+                (id(24), (0, 2)),
+                (id(48), (0, 0)),
+                (id(54), (0, 0)),
+                (id(60), (1, 1)),
+            ]
+            .into(),
+            broad_names: vec!["Home".into(), "Food".into()],
+            specific_names: vec!["Pumps".into(), "Pizza".into(), "Garden".into()],
+        }),
+    };
+    let after = model
+        .set_llm_segments(Some(segments.clone()), &none, i64::MAX)
+        .unwrap();
+    let first: Vec<usize> = after.segments.iter().map(|s| s.span.start).collect();
+    // Its starts up to message 71, then the automatic ones.
+    assert_eq!(first, [0, 12, 24, 48, 54, 60, 72, 84, 96, 108, 120, 132]);
+    assert_eq!(after.segments[1].title, "Part 1");
+    assert_eq!(after.segments[1].title_source, chat::TitleSource::Llm);
+    assert_ne!(after.segments[6].title_source, chat::TitleSource::Llm);
+    // Its topics with their names; later segments join the nearest of them.
+    assert_eq!(after.specific[after.segments[1].specific].name, "Pizza");
+    assert_eq!(after.broad[after.segments[1].broad].name, "Food");
+    assert_eq!(after.segments[3].specific, after.segments[0].specific);
+    assert_eq!(after.segments[8].specific, after.segments[0].specific);
+    assert_eq!(after.segments[9].specific, after.segments[1].specific);
+    assert!(
+        model
+            .set_llm_segments(Some(segments), &none, i64::MAX)
+            .is_none()
+    );
+    // New messages: the covered part stays.
+    let updated = model.update(chat(13), &none, i64::MAX);
+    assert_eq!(updated.segments[2].span, after.segments[2].span);
+    assert_eq!(updated.segments[2].title, "Part 2");
+    // Without it: the automatic boundaries again.
+    let back = model.set_llm_segments(None, &none, i64::MAX).unwrap();
+    assert_eq!(back.segments.len(), 13);
+    // Discovered topics numbered afresh (from the first segment), not after the model's
+    // groups.
+    assert_eq!(back.segments[0].broad, 0);
+    assert_eq!(back.segments[0].specific, 0);
+}

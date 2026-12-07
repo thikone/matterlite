@@ -54,6 +54,26 @@ impl Source {
     }
 }
 
+/// A language model's segmentation of a chat, by post so it stays with its messages
+/// (MatterLite-Sense.md §8, "+ language model for segments"): it covers the messages up to
+/// `covered_to`, where its starts take the place of the automatic boundaries; titles by
+/// first post; and, once grouped, each segment's broad topic and topic with their names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LlmSegments {
+    pub covered_to: Option<PostId>,
+    pub starts: HashSet<PostId>,
+    pub titles: HashMap<PostId, String>,
+    pub topics: Option<LlmTopics>,
+}
+
+/// The model's grouping: per segment's first post, its broad topic and topic.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct LlmTopics {
+    pub of: HashMap<PostId, (usize, usize)>,
+    pub broad_names: Vec<String>,
+    pub specific_names: Vec<String>,
+}
+
 /// A new segment's specific topic when its label has none yet: [`ChatModel::refresh`] makes
 /// one.
 const NEW_TOPIC: usize = usize::MAX;
@@ -75,6 +95,8 @@ pub struct ChatModel {
     /// A language model's labels, by segment's first post (MatterLite-Sense.md §8): they
     /// take the place of the labeller's.
     llm_labels: HashMap<PostId, usize>,
+    /// A language model's segmentation, over the automatic boundaries it covers.
+    llm_segments: Option<LlmSegments>,
     stats: Stats,
     /// Boundaries before the user's corrections.
     automatic: Vec<bool>,
@@ -217,6 +239,7 @@ impl ChatModel {
             labels,
             labeller: None,
             llm_labels: HashMap::new(),
+            llm_segments: None,
             stats,
             automatic,
             names,
@@ -269,15 +292,28 @@ impl ChatModel {
                     topics::label_topics(spans, &centred, &broad, p.max_specific, p.min_messages);
                 (broad, specific, Some(labeller))
             }
-            None => {
-                let big = spans.iter().filter(|s| s.len() >= p.min_messages).count();
-                let (n_specific, n_broad) = topics::topic_counts(big, p.max_specific, p.max_broad);
-                let (broad, specific) =
-                    topics::topic_levels(spans, &centred, n_broad, n_specific, p.min_messages);
-                (broad, specific, None)
-            }
+            None => match self.llm_segments.as_ref().and_then(|s| s.topics.as_ref()) {
+                Some(grouped) => {
+                    let (broad, specific) = self.grouped_topics(grouped, &centred);
+                    (broad, specific, None)
+                }
+                None => {
+                    let big = spans.iter().filter(|s| s.len() >= p.min_messages).count();
+                    let (n_specific, n_broad) =
+                        topics::topic_counts(big, p.max_specific, p.max_broad);
+                    let (broad, specific) =
+                        topics::topic_levels(spans, &centred, n_broad, n_specific, p.min_messages);
+                    (broad, specific, None)
+                }
+            },
         };
-        if let Some(previous) = previous {
+        let grouped = self.labels.is_none()
+            && self
+                .llm_segments
+                .as_ref()
+                .is_some_and(|s| s.topics.is_some());
+        // The model's topics are numbered by its grouping.
+        if let Some(previous) = previous.filter(|_| !grouped) {
             let old = |of: fn(&chat::Segment) -> usize| -> Vec<Option<usize>> {
                 self.messages
                     .iter()
@@ -330,18 +366,34 @@ impl ChatModel {
         self.parent = parent;
         self.labeller = labeller;
         // Broad names use three of five keyphrases, specific names all four (`analysis.py`).
-        self.broad_names = match &self.labels {
-            Some(set) => set
-                .labels
+        let named = |names: &[String]| -> Vec<TopicName> {
+            names
                 .iter()
-                .map(|l| TopicName {
-                    name: l.name.clone(),
+                .map(|name| TopicName {
+                    name: name.clone(),
                     keywords: Vec::new(),
                 })
-                .collect(),
-            None => self.topic_names(&broad, 5, 3),
+                .collect()
         };
-        self.specific_names = self.topic_names(&specific, 4, 4);
+        let grouping = self
+            .llm_segments
+            .as_ref()
+            .and_then(|s| s.topics.as_ref())
+            .filter(|_| self.labels.is_none());
+        self.broad_names = match (&self.labels, grouping) {
+            (Some(set), _) => named(
+                &set.labels
+                    .iter()
+                    .map(|l| l.name.clone())
+                    .collect::<Vec<_>>(),
+            ),
+            (None, Some(grouped)) => named(&grouped.broad_names),
+            (None, None) => self.topic_names(&broad, 5, 3),
+        };
+        self.specific_names = match grouping {
+            Some(grouped) => named(&grouped.specific_names),
+            None => self.topic_names(&specific, 4, 4),
+        };
         for (info, (&b, &s)) in self.info.iter_mut().zip(broad.iter().zip(&specific)) {
             info.broad = b;
             info.specific = s;
@@ -388,6 +440,143 @@ impl ChatModel {
     /// Which method produced it.
     pub fn level(&self) -> Level {
         self.level
+    }
+
+    /// Topics from the model's grouping: segments it grouped keep theirs; the others (past
+    /// what it covers, or split since) join the nearest of its topics.
+    fn grouped_topics(
+        &self,
+        grouped: &LlmTopics,
+        centred: &[Vec<f64>],
+    ) -> (Vec<usize>, Vec<usize>) {
+        let n = self.spans.len();
+        let mut specific: Vec<Option<usize>> = self
+            .spans
+            .iter()
+            .map(|s| grouped.of.get(&self.messages[s.start].id).map(|&(_, t)| t))
+            .collect();
+        let topics = grouped.specific_names.len();
+        let mut parent = vec![0; topics];
+        for (b, t) in grouped.of.values() {
+            if *t < topics {
+                parent[*t] = *b;
+            }
+        }
+        let dim = self.vectors.dim;
+        let mut sums = vec![vec![0.0; dim]; topics];
+        for (k, t) in specific.iter().enumerate() {
+            if let Some(t) = t.filter(|&t| t < topics) {
+                sums[t]
+                    .iter_mut()
+                    .zip(&centred[k])
+                    .for_each(|(s, x)| *s += x);
+            }
+        }
+        let centroids: Vec<Option<Vec<f64>>> = sums
+            .into_iter()
+            .map(|s| (s.iter().any(|x| *x != 0.0)).then(|| unit(s)))
+            .collect();
+        for k in 0..n {
+            if specific[k].is_none_or(|t| t >= topics) {
+                specific[k] = Some(topics::nearest(&centred[k], &centroids).unwrap_or(0));
+            }
+        }
+        let specific: Vec<usize> = specific.into_iter().map(|t| t.unwrap_or(0)).collect();
+        let broad = specific
+            .iter()
+            .map(|&t| parent.get(t).copied().unwrap_or(0))
+            .collect();
+        (broad, specific)
+    }
+
+    /// The automatic boundaries with the model's segmentation over the messages it covers.
+    fn effective_automatic(&self) -> Vec<bool> {
+        let mut bounds = self.automatic.clone();
+        let Some(seg) = &self.llm_segments else {
+            return bounds;
+        };
+        let covered = seg
+            .covered_to
+            .as_ref()
+            .and_then(|id| self.messages.iter().position(|m| m.id == *id));
+        if let Some(c) = covered {
+            for (i, b) in bounds.iter_mut().enumerate().take(c + 1) {
+                *b = seg.starts.contains(&self.messages[i].id);
+            }
+        }
+        if let Some(first) = bounds.first_mut() {
+            *first = true;
+        }
+        bounds
+    }
+
+    /// The model's title of the segment `span`, when it starts where the model's does.
+    fn llm_title(&self, span: Span) -> Option<String> {
+        let seg = self.llm_segments.as_ref()?;
+        seg.titles
+            .get(&self.messages[span.start].id)
+            .filter(|t| !t.is_empty())
+            .cloned()
+    }
+
+    /// Takes a language model's segmentation (none: the automatic boundaries alone), and
+    /// the result when that changed it: boundaries, titles and topics again; the vectors
+    /// stay.
+    pub fn set_llm_segments(
+        &mut self,
+        segments: Option<LlmSegments>,
+        corrections: &Corrections,
+        now: i64,
+    ) -> Option<ChatSense> {
+        if segments == self.llm_segments {
+            return None;
+        }
+        let previous = self.snapshot(corrections, now);
+        let grouped = |s: &Option<LlmSegments>| s.as_ref().is_some_and(|s| s.topics.is_some());
+        // Topics numbered by the model's grouping give no numbers to discovered ones, nor
+        // take theirs.
+        let renumber = grouped(&self.llm_segments) || grouped(&segments);
+        self.llm_segments = segments;
+        let (bounds, pinned) = corrections::apply_boundaries(
+            &self.effective_automatic(),
+            &self.messages,
+            corrections,
+            self.params.min_gap,
+        );
+        let spans = topics::spans(&bounds);
+        let titles = keyphrases_in(
+            &spans.iter().map(|&s| vec![s]).collect::<Vec<_>>(),
+            &self.terms,
+            &self.names,
+            &self.corpus,
+            spans.len(),
+            4,
+            15,
+        );
+        self.info = spans
+            .iter()
+            .zip(&titles)
+            .map(|(&span, keyphrases)| {
+                let (title, title_source) = match self.llm_title(span) {
+                    Some(title) => (title, chat::TitleSource::Llm),
+                    None => generated_title(
+                        &self.messages[span.start..span.end],
+                        keyphrases,
+                        &self.params,
+                    ),
+                };
+                SegmentInfo {
+                    title,
+                    title_source,
+                    broad: 0,
+                    specific: 0,
+                }
+            })
+            .collect();
+        self.spans = spans;
+        self.pinned = pinned;
+        self.assign_topics((!renumber).then_some(&previous));
+        Some(self.snapshot(corrections, now))
     }
 
     /// Takes a language model's labels (by segment's first post; empty: none), and the
@@ -567,6 +756,7 @@ impl ChatModel {
             labels: labels.cloned(),
             labeller: None,
             llm_labels: HashMap::new(),
+            llm_segments: None,
             stats,
             automatic,
             names,
@@ -729,9 +919,16 @@ impl ChatModel {
             now,
             Some(&previous),
         );
-        // The model's labels stay with their segments' first posts.
+        // The model's labels and segmentation stay with their posts.
         let llm_labels = std::mem::take(&mut self.llm_labels);
+        let llm_segments = self.llm_segments.take();
         *self = model;
+        let mut sense = sense;
+        if llm_segments.is_some()
+            && let Some(again) = self.set_llm_segments(llm_segments, corrections, now)
+        {
+            sense = again;
+        }
         if llm_labels.is_empty() {
             return sense;
         }
@@ -764,8 +961,12 @@ impl ChatModel {
                 b,
             );
         }
-        let (bounds, pinned) =
-            corrections::apply_boundaries(&self.automatic, &self.messages, corrections, p.min_gap);
+        let (bounds, pinned) = corrections::apply_boundaries(
+            &self.effective_automatic(),
+            &self.messages,
+            corrections,
+            p.min_gap,
+        );
         let spans = topics::spans(&bounds);
         let mut changed = vec![false; n];
         dirty
@@ -858,11 +1059,14 @@ impl ChatModel {
             4,
             15,
         );
-        let (title, title_source) = generated_title(
-            &self.messages[span.start..span.end],
-            &keyphrases[0],
-            &self.params,
-        );
+        let (title, title_source) = match self.llm_title(span) {
+            Some(title) => (title, chat::TitleSource::Llm),
+            None => generated_title(
+                &self.messages[span.start..span.end],
+                &keyphrases[0],
+                &self.params,
+            ),
+        };
         SegmentInfo {
             title,
             title_source,

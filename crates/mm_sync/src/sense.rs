@@ -44,7 +44,7 @@ use mm_sense::embedding::{EmbedError, TextEmbedder, from_f16, text_hash, to_f16}
 use mm_sense::llm::{self, Answer, Endpoint, Prompt};
 use mm_sense::{
     ChatModel, ChatSense, Correction, CorrectionKind, Corrections, Label, LabelChoice, LabelSet,
-    Level, Message, Params, Rows, Source, StoredChat,
+    Level, LlmSegments, LlmTopics, Message, Params, Rows, Source, StoredChat,
 };
 use mm_store::Store;
 use serde_json::{Value, json};
@@ -765,10 +765,33 @@ impl Worker {
             }
         };
         let mut open: Vec<Prompt> = Vec::new();
-        // The model's labels first: they change the topics, which the names are made of.
+        // The model's segmentation first: the labels and names are of its segments.
+        let mut segments_open = false;
+        let mut grouped = false;
+        match setup.as_ref().filter(|s| s.tasks.segments) {
+            Some(setup) if self.models.contains_key(channel) => {
+                let answers = &self.answers;
+                let (seg, prompts) = llm::segmentation(
+                    &messages,
+                    &setup.endpoint,
+                    &|key| answers.get(key).cloned(),
+                    crate::engine::now_ms(),
+                );
+                segments_open = !prompts.is_empty();
+                grouped = seg.grouping.is_some();
+                open.extend(prompts);
+                self.set_llm_segments(channel, llm_segments_of(&seg, &messages));
+            }
+            // A chat shown from the cache gets a model to take it.
+            Some(_) => {
+                self.due.entry(channel.clone()).or_insert_with(Instant::now);
+            }
+            None => self.set_llm_segments(channel, None),
+        }
+        // Then the model's labels: they change the topics, which the names are made of.
         let labelling = setup
             .as_ref()
-            .filter(|s| s.tasks.labels)
+            .filter(|s| s.tasks.labels && !segments_open)
             .and_then(|s| Some((s, self.labels.get(channel)?.clone())));
         let mut labels_open = false;
         match (labelling, self.models.contains_key(channel)) {
@@ -808,15 +831,24 @@ impl Worker {
             && messages.len() == sense.posts.len()
         {
             let answers = &self.answers;
-            let names = llm::apply_names(&mut sense, &messages, &setup.endpoint, &|key| {
-                answers.get(key).cloned()
-            });
-            // Topic names wait for the labels.
-            open.extend(
-                names
-                    .into_iter()
-                    .filter(|p| !labels_open || p.task == llm::Task::Title),
+            // Topics the model grouped keep its names.
+            let name_topics = !(grouped && sense.labels.is_none());
+            let names = llm::apply_names(
+                &mut sense,
+                &messages,
+                &setup.endpoint,
+                &|key| answers.get(key).cloned(),
+                name_topics,
             );
+            // Names wait for the segmentation (its segments replace these), and topic
+            // names for the labels.
+            if !segments_open {
+                open.extend(
+                    names
+                        .into_iter()
+                        .filter(|p| !labels_open || p.task == llm::Task::Title),
+                );
+            }
         }
         let mut count = 0;
         if let Some(setup) = &setup {
@@ -868,6 +900,24 @@ impl Worker {
             }
         }
         waiting.insert(channel.clone());
+    }
+
+    /// The model's segmentation into the chat's model; a changed result is stored and
+    /// becomes the local one.
+    fn set_llm_segments(&mut self, channel: &ChannelId, segments: Option<LlmSegments>) {
+        let corrections = self.corrections.get(channel).cloned().unwrap_or_default();
+        let now = crate::engine::now_ms();
+        let Some(model) = self.models.get_mut(channel) else {
+            return;
+        };
+        if let Some(sense) = model.set_llm_segments(segments, &corrections, now) {
+            let stored = model.stored(&sense, now);
+            self.write(vec![Op::PutSense {
+                channel: channel.clone(),
+                chat: Box::new(stored),
+            }]);
+            self.locals.insert(channel.clone(), Arc::new(sense));
+        }
     }
 
     /// The model's labels into the chat's model; a changed result is stored and becomes the
@@ -1057,6 +1107,36 @@ impl Saved {
     fn is_empty(&self) -> bool {
         self.corrections.is_empty() && self.labels.is_empty()
     }
+}
+
+/// A language model's segmentation of `messages` by post; none until a window is answered.
+fn llm_segments_of(seg: &llm::Segmentation, messages: &[Message]) -> Option<LlmSegments> {
+    if seg.covered == 0 || seg.covered > messages.len() {
+        return None;
+    }
+    let ids: Vec<PostId> = seg
+        .starts
+        .iter()
+        .filter_map(|&i| messages.get(i).map(|m| m.id.clone()))
+        .collect();
+    Some(LlmSegments {
+        covered_to: Some(messages[seg.covered - 1].id.clone()),
+        starts: ids.iter().cloned().collect(),
+        titles: ids
+            .iter()
+            .cloned()
+            .zip(seg.titles.iter().cloned())
+            .collect(),
+        topics: seg.grouping.as_ref().map(|g| LlmTopics {
+            of: ids
+                .iter()
+                .enumerate()
+                .map(|(k, id)| (id.clone(), (g.broad[k], g.specific[k])))
+                .collect(),
+            broad_names: g.broad_names.clone(),
+            specific_names: g.specific_names.clone(),
+        }),
+    })
 }
 
 /// The corrections and label sets as `sense.json` keeps them: chats by id, each a list of

@@ -220,9 +220,13 @@ fn names_come_in_titles_then_topics_then_broad_topics() {
     let mut answers: HashMap<String, Value> = HashMap::new();
     let run = |answers: &HashMap<String, Value>| {
         let mut named = sense.clone();
-        let open = apply_names(&mut named, &messages, &endpoint, &|key| {
-            answers.get(key).cloned()
-        });
+        let open = apply_names(
+            &mut named,
+            &messages,
+            &endpoint,
+            &|key| answers.get(key).cloned(),
+            true,
+        );
         (named, open)
     };
     // Every title but the user's is asked first.
@@ -394,4 +398,121 @@ fn suggestions_are_asked_for_the_catch_alls_segments() {
     let mut none = sense.clone();
     none.segments.iter_mut().for_each(|s| s.broad = 9);
     assert!(suggest_prompt(&none, &messages, &everything).is_none());
+}
+
+/// `n` messages a minute apart, with an hour's pause before each index in `pauses`.
+fn timed(n: usize, pauses: &[usize]) -> Vec<Message> {
+    let mut at = 0;
+    (0..n)
+        .map(|i| {
+            at += if pauses.contains(&i) {
+                3_600_000
+            } else {
+                60_000
+            };
+            Message {
+                id: format!("m{i}").into(),
+                at,
+                user: "Ann Lee".into(),
+                text: format!("message {i}"),
+                root: None,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn windows_are_cut_at_the_longest_pause_near_their_size() {
+    // 600 messages: a pause before 230 (inside 200..300) cuts the first window there.
+    let messages = timed(600, &[230, 470]);
+    assert_eq!(windows(&messages, 250), [(0, 230), (230, 470), (470, 600)]);
+    // A short chat is one window; up to 1.2 × size too.
+    assert_eq!(windows(&timed(280, &[]), 250), [(0, 280)]);
+    assert!(windows(&[], 250).is_empty());
+}
+
+#[test]
+fn segment_answers_start_at_the_window_and_stay_inside_it() {
+    let answer = json!({"segments": [
+        {"start": 120, "title": "Second"},
+        {"start": 104, "title": "**First**"},
+        {"start": 300, "title": "Outside"},
+        {"start": 120, "title": "Twice"},
+    ]});
+    assert_eq!(
+        read_segments(&answer, 100, 200),
+        [
+            (100, "First".into()),
+            (104, "First".into()),
+            (120, "Second".into())
+        ]
+    );
+    let p = segment_prompt(&timed(3, &[]), 0, 3);
+    assert!(p.user.starts_with(
+        "Messages (index | time | sender | text):\n0 | 1970-01-01 00:01 | Ann | message 0"
+    ));
+}
+
+#[test]
+fn groupings_give_every_segment_a_topic() {
+    let titles: Vec<String> = ["Pump", "Valve", "Pizza", "Forgotten"]
+        .map(String::from)
+        .to_vec();
+    let answer = json!({"groups": [
+        {"name": "Home", "topics": [
+            {"name": "Plumbing", "segments": [0, 1]},
+        ]},
+        {"name": "Food", "topics": [
+            {"name": "Dinner", "segments": [2, 0, 9]},
+        ]},
+    ]});
+    let g = read_grouping(&answer, &titles);
+    assert_eq!(g.broad, [0, 0, 1, 2]);
+    assert_eq!(g.specific, [0, 0, 1, 2]);
+    assert_eq!(g.broad_names, ["Home", "Food", "Other"]);
+    assert_eq!(g.specific_names, ["Plumbing", "Dinner", "Forgotten"]);
+}
+
+#[test]
+fn segmentation_asks_window_by_window_then_groups() {
+    use std::collections::HashMap;
+    let messages = timed(600, &[230, 470]);
+    let endpoint = openai();
+    let now = messages.last().unwrap().at + 1000;
+    let mut answers: HashMap<String, Value> = HashMap::new();
+    let run = |answers: &HashMap<String, Value>, now: i64| {
+        segmentation(&messages, &endpoint, &|key| answers.get(key).cloned(), now)
+    };
+    // The last window (130 messages) waits while the chat is in progress.
+    let (seg, open) = run(&answers, now);
+    assert_eq!(seg, Segmentation::default());
+    assert_eq!(open.len(), 2);
+    assert!(open.iter().all(|p| p.task == Task::Segments));
+    // Only the second answered: nothing covered yet (they count from the start).
+    answers.insert(
+        open[1].key(&endpoint),
+        json!({"segments": [{"start": 300, "title": "B"}]}),
+    );
+    let (seg, _) = run(&answers, now);
+    assert_eq!(seg.covered, 0);
+    answers.insert(
+        open[0].key(&endpoint),
+        json!({"segments": [{"start": 0, "title": "A"}]}),
+    );
+    let (seg, open) = run(&answers, now);
+    assert_eq!(seg.covered, 470);
+    assert_eq!(seg.starts, [0, 230, 300]);
+    assert_eq!(seg.titles, ["A", "B", "B"]);
+    // Then the grouping of those segments.
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].task, Task::Grouping);
+    assert!(
+        open[0]
+            .user
+            .contains("\n2 | 1970-01-01 | 170 msgs | B | message 300")
+    );
+    // A day later the last window is asked too.
+    let (_, open) = run(&answers, now + SETTLED);
+    assert_eq!(open.len(), 1);
+    assert_eq!(open[0].task, Task::Segments);
 }
