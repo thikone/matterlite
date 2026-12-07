@@ -214,6 +214,9 @@ objc2-metal = { version = "0.3.2", default-features = false }
 objc2-quartz-core = { version = "0.3.2", default-features = false }
 openh264 = "0.8"
 ordered-float = { version = "3.0.0", features = ["serde"] }
+# ONNX Runtime loaded at run time (Microsoft's CPU build from script/fetch-models): nothing is
+# downloaded or linked at build time (MatterLite-Sense.md §13.3).
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-31"] }
 parking_lot = "0.12.1"
 pathfinder_color = "0.5"
 pathfinder_geometry = "0.5.1"
@@ -250,6 +253,8 @@ strum_macros = "0.27"
 tempfile = "3.8.0"
 thiserror = "2.0.17"
 tokio = "1.47.1"
+# The embedding model's tokenizer.json; pure-Rust regexes (no native oniguruma).
+tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
 toml_edit = "0.25.5"
 tracing = "0.1.40"
 typed-path = "0.10.0"

@@ -20,10 +20,42 @@ define_settings_group!(ChatSettings, settings: [
 
 /// Sense settings (`[sense]`, MatterLite-Sense.md §14).
 pub mod sense {
+    use serde::{Deserialize, Serialize};
     use settings::SupportedPlatforms;
     use settings::macros::define_settings_group;
 
+    /// How chats are analysed (`sense.method`, MatterLite-Sense.md §8).
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        Default,
+        Eq,
+        PartialEq,
+        Deserialize,
+        Serialize,
+        schemars::JsonSchema,
+        settings_value::SettingsValue,
+    )]
+    #[serde(rename_all = "snake_case")]
+    #[schemars(description = "How chats are analysed.", rename_all = "snake_case")]
+    pub enum SenseMethod {
+        /// The bundled embedding model (the words method while it is missing).
+        #[default]
+        Embedding,
+        /// No model: TF-IDF over the chat's words.
+        Words,
+    }
+
     define_settings_group!(SenseSettings, settings: [
+        method: Method {
+            type: SenseMethod,
+            default: SenseMethod::Embedding,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.method",
+            description: "How chats are analysed: embedding (the bundled model; words while it is missing) or words (no model). Takes effect at the next start.",
+        },
         show_map: ShowMap {
             type: bool,
             default: true,
@@ -59,7 +91,7 @@ pub mod sense {
     ]);
 }
 
-pub use sense::SenseSettings;
+pub use sense::{SenseMethod, SenseSettings};
 
 /// History settings (`[history]`, MatterLite-Calendar.md §14).
 pub mod history {

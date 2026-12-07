@@ -68,12 +68,27 @@ fn setup(conversations: usize) -> Setup {
 }
 
 fn setup_with(conversations: usize, export: Option<PathBuf>) -> Setup {
+    setup_full(conversations, export, None)
+}
+
+fn setup_full(
+    conversations: usize,
+    export: Option<PathBuf>,
+    embedder: Option<EmbedderLoader>,
+) -> Setup {
     let mut store = store();
     add_posts(&mut store, 0, conversations);
     let store = SharedStore::new(RwLock::new(store));
     let results = SharedSense::default();
     let (events_tx, events) = async_channel::unbounded();
-    let worker = SenseWorker::start(store.clone(), results.clone(), None, events_tx, export);
+    let worker = SenseWorker::start(
+        store.clone(),
+        results.clone(),
+        None,
+        events_tx,
+        export,
+        embedder,
+    );
     Setup {
         store,
         results,
@@ -87,6 +102,7 @@ fn load(worker: &SenseWorker, stored: HashMap<ChannelId, StoredChat>) {
         stored,
         corrections: HashMap::new(),
         labels: HashMap::new(),
+        vectors: HashMap::new(),
     });
 }
 
@@ -306,6 +322,7 @@ fn a_correction_newer_than_the_stored_result_is_applied_at_load() {
         )]
         .into(),
         labels: HashMap::new(),
+        vectors: HashMap::new(),
     });
     updated(&s.events);
     // Shown at once with the split, then analysed again.
@@ -377,4 +394,121 @@ fn a_label_set_relabels_the_chat_and_is_exported() {
     assert_eq!(restored.labels, Some(labels()));
     assert_eq!(plain.labels, None);
     assert_eq!(starts(&plain), starts(&before));
+}
+
+/// A stand-in for the model: words hashed into 16 dimensions, normalised; it fails on "boom".
+struct HashEmbedder;
+
+impl TextEmbedder for HashEmbedder {
+    fn model_id(&self) -> &str {
+        "hash"
+    }
+
+    fn embed(&mut self, text: &str) -> Result<Vec<f32>, EmbedError> {
+        if text.contains("boom") {
+            return Err(EmbedError::Runtime("boom".into()));
+        }
+        let mut v = [0.0f32; 16];
+        for word in text.split_whitespace() {
+            v[(text_hash(word) as u64 % 16) as usize] += 1.0;
+        }
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt().max(1e-6);
+        Ok(v.iter().map(|x| x / norm).collect())
+    }
+}
+
+fn hash_embedder() -> Option<EmbedderLoader> {
+    Some(Box::new(|| {
+        Ok(Box::new(HashEmbedder) as Box<dyn TextEmbedder>)
+    }))
+}
+
+/// The next event of the chat that `pick` takes, skipping others.
+fn next<T>(events: &async_channel::Receiver<Event>, pick: impl Fn(&Event) -> Option<T>) -> T {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        match events.try_recv() {
+            Ok(event) => {
+                if let Some(found) = pick(&event) {
+                    return found;
+                }
+            }
+            Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => panic!("no such event"),
+        }
+    }
+}
+
+#[test]
+fn a_small_chat_is_embedded_at_once() {
+    let s = setup_full(6, None, hash_embedder());
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    let first = sense(&s.results);
+    // New posts are embedded and folded in, at the embedding level.
+    add_posts(&mut s.store.write().unwrap(), 6, 7);
+    s.worker.send(Request::Changed(vec!["c".into()]));
+    updated(&s.events);
+    let second = sense(&s.results);
+    s.worker.stop();
+    assert_eq!(first.level, Level::Embedding);
+    assert_eq!(first.segments.len(), 6);
+    assert_eq!((second.level, second.segments.len()), (Level::Embedding, 7));
+}
+
+#[test]
+fn a_big_chat_shows_the_no_model_result_while_it_is_embedded() {
+    // 250 messages: more than are embedded at once.
+    let s = setup_full(25, None, hash_embedder());
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    let meanwhile = sense(&s.results);
+    let progress = next(&s.events, |event| match event {
+        Event::SenseProgress { done, total, .. } => Some((*done, *total)),
+        _ => None,
+    });
+    updated(&s.events);
+    let embedded = sense(&s.results);
+    s.worker.stop();
+    assert_eq!(meanwhile.level, Level::Words);
+    assert_eq!(progress, (250, 250));
+    assert_eq!(embedded.level, Level::Embedding);
+    assert_eq!(embedded.segments.len(), 25);
+}
+
+#[test]
+fn without_a_working_model_chats_are_analysed_without_one() {
+    let missing: Option<EmbedderLoader> =
+        Some(Box::new(|| Err(EmbedError::Missing("models".into()))));
+    let s = setup_full(6, None, missing);
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    let words = sense(&s.results);
+    s.worker.stop();
+    assert_eq!(words.level, Level::Words);
+
+    // A model that fails on a message: words from then on.
+    let s = setup_full(6, None, hash_embedder());
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    s.store.write().unwrap().add_posts(
+        &"c".into(),
+        &serde_json::from_value(json!({
+            "order": ["boom"],
+            "posts": {"boom": {"id": "boom", "channel_id": "c", "user_id": "me",
+                "create_at": 99 * 3_600_000, "message": "boom goes the pump"}},
+            "next_post_id": "", "prev_post_id": ""
+        }))
+        .unwrap(),
+        PageRequest::Newest,
+    );
+    s.worker.send(Request::Changed(vec!["c".into()]));
+    updated(&s.events);
+    let after = sense(&s.results);
+    s.worker.stop();
+    assert_eq!(after.level, Level::Words);
 }

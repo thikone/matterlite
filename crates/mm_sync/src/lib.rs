@@ -38,7 +38,7 @@ pub use bootstrap::{SINCE_CAP, SINCE_MARGIN};
 pub use images::ImageKey;
 pub use limiter::{Limiter, Rate};
 pub use scheduler::Priority;
-pub use sense::{SenseChange, SharedSense};
+pub use sense::{EmbedderLoader, SenseChange, SharedSense};
 
 /// The state the UI reads. The engine holds the write lock only while applying one change.
 pub type SharedStore = Arc<RwLock<Store>>;
@@ -60,6 +60,9 @@ pub struct EngineConfig {
     pub sync: SyncSettings,
     /// Analyse chats into topic segments (`sense.enabled`, MatterLite-Sense.md).
     pub sense: bool,
+    /// The embedding model's folder (`script/fetch-models`); none analyses without a model
+    /// (`sense.method = "words"`, or no folder).
+    pub sense_models: Option<PathBuf>,
     /// Never contact the server: show the cached account (`user_id`) as it is, with Sense,
     /// and drop every command that needs the server (`MATTERLITE_OFFLINE=1`, for trying a
     /// copy of real data without touching its server).
@@ -138,6 +141,7 @@ impl EngineConfig {
             save_interval: Duration::from_secs(30),
             sync: SyncSettings::default(),
             sense: true,
+            sense_models: None,
             offline: false,
         }
     }
@@ -354,6 +358,13 @@ pub enum Event {
     /// A chat's topic analysis changed: read it with [`EngineHandle::sense`].
     SenseUpdated {
         channel: ChannelId,
+    },
+    /// A chat's messages are being embedded: `done` of its `total` messages have their
+    /// vectors (`done == total` when it finished).
+    SenseProgress {
+        channel: ChannelId,
+        done: usize,
+        total: usize,
     },
     Connection(ConnectionState),
     /// The eager sync's progress (at most every half second, and when it goes idle).

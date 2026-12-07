@@ -163,3 +163,39 @@ fn label_sets_are_read_back_in_order_and_removed() {
         .unwrap();
     assert!(cache.sense_labels().unwrap().is_empty());
 }
+
+#[test]
+fn message_vectors_are_read_back_by_model_and_go_with_their_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut cache, _) = Cache::open(&dir.path().join("cache.sqlite")).unwrap();
+    let vector = |x: u8| vec![x; 8];
+    cache
+        .apply(&[
+            Op::PutSenseVectors {
+                model: "m1".into(),
+                vectors: vec![("p1".into(), 11, vector(1)), ("p2".into(), 22, vector(2))],
+            },
+            Op::PutSenseVectors {
+                model: "m2".into(),
+                vectors: vec![("p1".into(), 33, vector(3))],
+            },
+        ])
+        .unwrap();
+    let m1 = cache.sense_vectors("m1").unwrap();
+    assert_eq!(m1.len(), 2);
+    assert_eq!(m1[&mm_model::PostId::from("p2")], (22, vector(2)));
+    // An edit replaces the vector; a deleted post takes its vectors along.
+    cache
+        .apply(&[
+            Op::PutSenseVectors {
+                model: "m1".into(),
+                vectors: vec![("p1".into(), 44, vector(4))],
+            },
+            Op::DeletePost("p2".into()),
+        ])
+        .unwrap();
+    let m1 = cache.sense_vectors("m1").unwrap();
+    assert_eq!(m1.len(), 1);
+    assert_eq!(m1[&mm_model::PostId::from("p1")], (44, vector(4)));
+    assert_eq!(cache.sense_vectors("m2").unwrap().len(), 1);
+}

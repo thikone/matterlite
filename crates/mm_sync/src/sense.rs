@@ -13,6 +13,14 @@
 //! the cache they go to `sense.json` in the account's directory after each change, and a
 //! cache that has none (a fresh one after the old one was moved aside) gets them back from it
 //! (MatterLite-Sense.md §12). A changed label set relabels its chat: the segments stay.
+//!
+//! With the embedding model (MatterLite-Sense.md §8, §11.3), a chat's messages get their
+//! vectors once, stored in the cache by the hash of their text. A chat with many messages
+//! still to embed shows the no-model result meanwhile and is embedded in slices of
+//! [`EMBED_SLICE`], so corrections, label sets and other chats aren't held up; its progress
+//! goes out as [`Event::SenseProgress`]. When every message has its vector, the embedding
+//! result replaces the no-model one. A model that fails to load or run leaves the worker
+//! analysing without one.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -24,9 +32,10 @@ use std::time::{Duration, Instant};
 use async_channel::Sender as EventSender;
 use mm_cache::{Op, Writer};
 use mm_model::{ChannelId, PostId};
+use mm_sense::embedding::{EmbedError, TextEmbedder, from_f16, text_hash, to_f16};
 use mm_sense::{
     ChatModel, ChatSense, Correction, CorrectionKind, Corrections, Label, LabelChoice, LabelSet,
-    Message, Params, StoredChat,
+    Level, Message, Params, Rows, Source, StoredChat,
 };
 use mm_store::Store;
 use serde_json::{Value, json};
@@ -47,17 +56,31 @@ pub enum SenseChange {
     },
 }
 
+/// Loads the embedding model, on the Sense thread when it is first needed.
+pub type EmbedderLoader = Box<dyn FnOnce() -> Result<Box<dyn TextEmbedder>, EmbedError> + Send>;
+
+/// Stored message vectors: by post, the hash of the text embedded and the half floats.
+pub type StoredVectors = HashMap<PostId, (i64, Vec<u8>)>;
+
+/// A chat with more messages than this to embed shows the no-model result meanwhile (at
+/// about 3 ms a message, these take well under a second).
+const EMBED_AT_ONCE: usize = 200;
+/// How long one slice of embedding runs before the worker looks at its requests again.
+const EMBED_SLICE: Duration = Duration::from_millis(1500);
+
 /// How long changes to the open chat wait for more before it is analysed again.
 const OPEN_DELAY: Duration = Duration::from_millis(400);
 /// The same for other chats (eager sync fills them page by page).
 const BACKGROUND_DELAY: Duration = Duration::from_secs(3);
 
 pub(crate) enum Request {
-    /// The stored results, corrections and label sets, once the cache is open.
+    /// The stored results, corrections, label sets and message vectors, once the cache is
+    /// open.
     Load {
         stored: HashMap<ChannelId, StoredChat>,
         corrections: HashMap<ChannelId, Corrections>,
         labels: HashMap<ChannelId, LabelSet>,
+        vectors: StoredVectors,
     },
     /// Posts of these chats were added or changed.
     Changed(Vec<ChannelId>),
@@ -91,6 +114,7 @@ impl SenseWorker {
         writer: Option<Writer>,
         events: EventSender<Event>,
         export: Option<PathBuf>,
+        embedder: Option<EmbedderLoader>,
     ) -> SenseWorker {
         let (requests, receiver) = mpsc::channel();
         let thread = std::thread::Builder::new()
@@ -107,6 +131,11 @@ impl SenseWorker {
                     stored: HashMap::new(),
                     corrections: HashMap::new(),
                     labels: HashMap::new(),
+                    embedding: match embedder {
+                        Some(load) => Embedding::Pending(load),
+                        None => Embedding::Off,
+                    },
+                    vectors: HashMap::new(),
                     due: HashMap::new(),
                     full: HashSet::new(),
                     active: None,
@@ -131,6 +160,15 @@ impl SenseWorker {
     }
 }
 
+/// The embedding model's state.
+enum Embedding {
+    /// No model: off, missing, or it failed.
+    Off,
+    /// Loaded when first needed.
+    Pending(EmbedderLoader),
+    Ready(Box<dyn TextEmbedder>),
+}
+
 struct Worker {
     store: SharedStore,
     results: SharedSense,
@@ -144,6 +182,9 @@ struct Worker {
     stored: HashMap<ChannelId, StoredChat>,
     corrections: HashMap<ChannelId, Corrections>,
     labels: HashMap<ChannelId, LabelSet>,
+    embedding: Embedding,
+    /// Message vectors of the embedding model, as stored.
+    vectors: StoredVectors,
     /// Chats to analyse, and from when.
     due: HashMap<ChannelId, Instant>,
     /// Chats to analyse from scratch.
@@ -195,7 +236,11 @@ impl Worker {
                 stored,
                 corrections,
                 labels,
-            } => self.load(stored, corrections, labels),
+                vectors,
+            } => {
+                self.vectors = vectors;
+                self.load(stored, corrections, labels);
+            }
             Request::Changed(channels) => {
                 for channel in channels {
                     self.mark(channel, now);
@@ -363,7 +408,9 @@ impl Worker {
                         && chat.analysed_to.as_ref() == messages.last().map(|m| &m.id)
                         && analysed == messages.len()
                         && same_bounds
-                        && chat.labelled_by(labels);
+                        && chat.labelled_by(labels)
+                        && (chat.level == Level::Embedding
+                            || matches!(self.embedding, Embedding::Off));
                     if !current {
                         self.due.insert(channel.clone(), now);
                     }
@@ -406,6 +453,118 @@ impl Worker {
         if messages.is_empty() {
             return;
         }
+        if !self.embedding_ready() {
+            return self.analyse_with(channel, messages, Source::Words);
+        }
+        let missing: Vec<usize> = messages
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| {
+                self.vectors
+                    .get(&m.id)
+                    .is_none_or(|(hash, _)| *hash != text_hash(&m.text))
+            })
+            .map(|(i, _)| i)
+            .collect();
+        let sliced = missing.len() > EMBED_AT_ONCE;
+        if sliced
+            && self
+                .models
+                .get(channel)
+                .is_none_or(|model| model.level() != Level::Embedding)
+        {
+            // The no-model result meanwhile (MatterLite-Sense.md §11.3).
+            self.analyse_with(channel, messages.clone(), Source::Words);
+        }
+        let started = Instant::now();
+        let mut written = Vec::new();
+        for &i in &missing {
+            if sliced && started.elapsed() >= EMBED_SLICE {
+                break;
+            }
+            let message = &messages[i];
+            let Some(vector) = self.embed(&message.text) else {
+                return self.analyse_with(channel, messages, Source::Words);
+            };
+            let entry = (text_hash(&message.text), to_f16(&vector));
+            written.push((message.id.clone(), entry.0, entry.1.clone()));
+            self.vectors.insert(message.id.clone(), entry);
+        }
+        let embedded = written.len();
+        if let Embedding::Ready(embedder) = &self.embedding
+            && !written.is_empty()
+        {
+            let model = embedder.model_id().to_owned();
+            self.write(vec![Op::PutSenseVectors {
+                model,
+                vectors: written,
+            }]);
+        }
+        let total = messages.len();
+        if sliced {
+            let done = total - missing.len() + embedded;
+            log::debug!(
+                "sense of {channel}: embedded {embedded} messages in {:?}, {done} of {total}",
+                started.elapsed()
+            );
+            let _ = self.events.try_send(Event::SenseProgress {
+                channel: channel.clone(),
+                done,
+                total,
+            });
+            if embedded < missing.len() {
+                self.due.insert(channel.clone(), Instant::now());
+                return;
+            }
+        }
+        let rows: Vec<Vec<f32>> = messages
+            .iter()
+            .map(|m| from_f16(&self.vectors[&m.id].1))
+            .collect();
+        self.analyse_with(channel, messages, Source::Embedded(Rows::from_rows(&rows)));
+    }
+
+    /// Whether the embedding model is there, loading it the first time.
+    fn embedding_ready(&mut self) -> bool {
+        if matches!(self.embedding, Embedding::Pending(_)) {
+            let Embedding::Pending(load) = std::mem::replace(&mut self.embedding, Embedding::Off)
+            else {
+                unreachable!("checked above");
+            };
+            let started = Instant::now();
+            match load() {
+                Ok(embedder) => {
+                    log::info!(
+                        "sense: embedding model {} loaded in {:?}",
+                        embedder.model_id(),
+                        started.elapsed()
+                    );
+                    self.embedding = Embedding::Ready(embedder);
+                }
+                Err(error) => log::warn!("sense: no embedding model ({error}); words only"),
+            }
+        }
+        matches!(self.embedding, Embedding::Ready(_))
+    }
+
+    /// The vector of `text`; a model that fails is switched off.
+    fn embed(&mut self, text: &str) -> Option<Vec<f32>> {
+        let Embedding::Ready(embedder) = &mut self.embedding else {
+            return None;
+        };
+        match embedder.embed(text) {
+            Ok(vector) => Some(vector),
+            Err(error) => {
+                log::error!("sense: embedding failed ({error}); words only from now on");
+                self.embedding = Embedding::Off;
+                None
+            }
+        }
+    }
+
+    /// The analysis of `messages` (the chat's, in order) with the vectors of `source`, shown
+    /// and stored when it differs from the shown one.
+    fn analyse_with(&mut self, channel: &ChannelId, messages: Vec<Message>, source: Source) {
         let started = Instant::now();
         let corrections = self.corrections.get(channel).cloned().unwrap_or_default();
         let now = crate::engine::now_ms();
@@ -417,26 +576,29 @@ impl Worker {
             .get(channel)
             .cloned();
         let labels = self.labels.get(channel);
+        let level = source.level();
         let sense = match self.models.get_mut(channel) {
-            Some(model) if !full => {
+            Some(model) if !full && model.level() == level => {
                 // A changed label set relabels: the segments stay.
                 if model.labels() != labels {
                     model.relabel(labels.cloned(), &corrections, now);
                 }
-                model.update(messages, &corrections, now)
+                model.update_with(messages, source, &corrections, now)
             }
             _ => {
                 let (model, sense) = match self.stored.remove(channel) {
-                    Some(stored) if !full => ChatModel::restore_labelled(
+                    Some(stored) if !full => ChatModel::restore_with(
                         &stored,
                         messages,
+                        source,
                         &corrections,
                         labels,
                         &self.params,
                         now,
                     ),
-                    _ => ChatModel::analyse_labelled(
+                    _ => ChatModel::analyse_with(
                         messages,
+                        source,
                         &corrections,
                         labels,
                         &self.params,
@@ -449,7 +611,8 @@ impl Worker {
             }
         };
         log::debug!(
-            "sense of {channel}: {} segments in {:?}",
+            "sense of {channel} ({}): {} segments in {:?}",
+            level.as_str(),
             sense.segments.len(),
             started.elapsed()
         );

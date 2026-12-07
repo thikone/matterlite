@@ -14,7 +14,8 @@
        program (PE subsystem 2: no console window), and it is large enough to hold the
        embedded assets (fonts, themes, the emoji images).
     3. Stages matterlite.exe, an empty `data` folder (which makes it portable) with a
-       README, and the licences; checks that no user data got into `data`.
+       README, the licences, and the `models` folder (the Sense embedding model and ONNX
+       Runtime, from script/fetch-models.ps1); checks that no user data got into `data`.
     4. Writes dist\matterlite-<tag>-windows-x64.zip and prints its SHA-256.
 
 .PARAMETER Tag
@@ -91,6 +92,14 @@ try {
     foreach ($file in 'LICENSE', 'LICENSE-MIT', 'LICENSE-APACHE', 'README.md', 'PROVENANCE.md') {
         Copy-Item $file $stage
     }
+    # The Sense embedding model and ONNX Runtime (MatterLite-Sense.md §13.4), checksums checked.
+    & (Join-Path $PSScriptRoot 'fetch-models.ps1')
+    $models = Join-Path $stage 'models'
+    New-Item -ItemType Directory -Force $models | Out-Null
+    Get-ChildItem (Join-Path $RepoRoot 'models') -File |
+        Where-Object { -not $_.Name.StartsWith('.') } |
+        Copy-Item -Destination $models
+    if (-not (Test-Path (Join-Path $models 'onnxruntime.dll'))) { throw 'models\onnxruntime.dll is missing' }
 
     # No user data from test runs in the archive.
     $extra = Get-ChildItem -Recurse -Force (Join-Path $stage 'data') |

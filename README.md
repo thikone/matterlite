@@ -39,7 +39,13 @@ cargo run -p warpui --example list   # WarpUI smoke test
 cargo run -p mm_cli -- https://chat.example.com bootstrap --login alice   # protocol harness
 ```
 
-Portable archives (the same as the releases), into `dist/`:
+The topic analysis uses an embedding model and ONNX Runtime (about 135 MB with the
+runtime) in `models/`, which isn't in git. Fetch the pinned, checksummed files once with
+`script/fetch-models.sh` (or `script\fetch-models.ps1`). Without them MatterLite analyses
+chats without a model. `MATTERLITE_MODELS` points at another folder, and `sense.method =
+"words"` in the settings turns the model off.
+
+Portable archives (the same as the releases, with `models/`), into `dist/`:
 
 ```sh
 script/build-portable.sh [v0.3.0]          # Linux x64, macOS arm64

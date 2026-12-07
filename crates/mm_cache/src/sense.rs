@@ -14,7 +14,9 @@ use mm_sense::{
 };
 
 use crate::error::CacheError;
-use crate::schema::{sense_chats, sense_corrections, sense_labels, sense_segments, sense_topics};
+use crate::schema::{
+    sense_chats, sense_corrections, sense_labels, sense_segments, sense_topics, sense_vectors,
+};
 
 /// Rows per insert statement (SQLite's bound-variable limit).
 const CHUNK: usize = 500;
@@ -190,6 +192,50 @@ pub(crate) fn labels(
             });
     }
     Ok(out)
+}
+
+/// Message vectors of `model`, replacing those of the same posts.
+pub(crate) fn put_vectors(
+    conn: &mut SqliteConnection,
+    model: &str,
+    vectors: &[(PostId, i64, Vec<u8>)],
+) -> QueryResult<()> {
+    let rows: Vec<_> = vectors
+        .iter()
+        .map(|(post, hash, vec)| {
+            (
+                sense_vectors::post_id.eq(post.as_str()),
+                sense_vectors::model.eq(model),
+                sense_vectors::update_at.eq(hash),
+                sense_vectors::vec.eq(vec),
+            )
+        })
+        .collect();
+    for chunk in rows.chunks(CHUNK) {
+        diesel::replace_into(sense_vectors::table)
+            .values(chunk)
+            .execute(conn)?;
+    }
+    Ok(())
+}
+
+/// Every stored vector of `model`: by post, the hash of its text and the half floats.
+pub(crate) fn vectors(
+    conn: &mut SqliteConnection,
+    model: &str,
+) -> Result<HashMap<PostId, (i64, Vec<u8>)>, CacheError> {
+    let rows: Vec<(String, i64, Vec<u8>)> = sense_vectors::table
+        .filter(sense_vectors::model.eq(model))
+        .select((
+            sense_vectors::post_id,
+            sense_vectors::update_at,
+            sense_vectors::vec,
+        ))
+        .load(conn)?;
+    Ok(rows
+        .into_iter()
+        .map(|(post, hash, vec)| (PostId::new(post), (hash, vec)))
+        .collect())
 }
 
 /// Everything Sense keeps of a purged chat, its corrections and its posts' vectors too.

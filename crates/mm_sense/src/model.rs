@@ -36,6 +36,24 @@ pub const FULL_AFTER_SEGMENTS: usize = 50;
 /// A segment's first and last post and what it keeps while they and its messages stay.
 type Known = HashMap<PostId, (PostId, SegmentInfo)>;
 
+/// Where a chat's message vectors come from (MatterLite-Sense.md §8).
+#[derive(Clone, Debug)]
+pub enum Source {
+    /// TF-IDF/LSA fitted on the chat: no model.
+    Words,
+    /// The embedding model's vectors, one row per message in chat order.
+    Embedded(Rows),
+}
+
+impl Source {
+    pub fn level(&self) -> Level {
+        match self {
+            Source::Words => Level::Words,
+            Source::Embedded(_) => Level::Embedding,
+        }
+    }
+}
+
 /// A new segment's specific topic when its label has none yet: [`ChatModel::refresh`] makes
 /// one.
 const NEW_TOPIC: usize = usize::MAX;
@@ -94,14 +112,42 @@ impl ChatModel {
         now: i64,
         previous: Option<&ChatSense>,
     ) -> (ChatModel, ChatSense) {
+        Self::analyse_with(
+            messages,
+            Source::Words,
+            corrections,
+            labels,
+            params,
+            now,
+            previous,
+        )
+    }
+
+    /// A full analysis with the vectors of `source` (the level follows from it).
+    pub fn analyse_with(
+        messages: Vec<Message>,
+        source: Source,
+        corrections: &Corrections,
+        labels: Option<&LabelSet>,
+        params: &Params,
+        now: i64,
+        previous: Option<&ChatSense>,
+    ) -> (ChatModel, ChatSense) {
         let terms: Vec<Vec<String>> = messages.iter().map(|m| text::terms(&m.text)).collect();
-        let (vectors, lexical) = vectors::fit_lexical(&terms, params.lexical_dims);
+        let level = source.level();
+        let (vectors, lexical) = match source {
+            Source::Words => {
+                let (vectors, lexical) = vectors::fit_lexical(&terms, params.lexical_dims);
+                (vectors, Some(lexical))
+            }
+            Source::Embedded(rows) => (rows, None),
+        };
         let model = Self::full(
             messages,
             terms,
             vectors,
-            Some(lexical),
-            Level::Words,
+            lexical,
+            level,
             corrections,
             labels.cloned(),
             params,
@@ -325,6 +371,11 @@ impl ChatModel {
         self.snapshot(corrections, now)
     }
 
+    /// Which method produced it.
+    pub fn level(&self) -> Level {
+        self.level
+    }
+
     /// The chat's label set.
     pub fn labels(&self) -> Option<&LabelSet> {
         self.labels.as_ref()
@@ -354,6 +405,28 @@ impl ChatModel {
         params: &Params,
         now: i64,
     ) -> (ChatModel, ChatSense) {
+        Self::restore_with(
+            stored,
+            messages,
+            Source::Words,
+            corrections,
+            labels,
+            params,
+            now,
+        )
+    }
+
+    /// [`ChatModel::restore_labelled`] with the vectors of `source`; a result stored at
+    /// another level is analysed again.
+    pub fn restore_with(
+        stored: &StoredChat,
+        messages: Vec<Message>,
+        source: Source,
+        corrections: &Corrections,
+        labels: Option<&LabelSet>,
+        params: &Params,
+        now: i64,
+    ) -> (ChatModel, ChatSense) {
         let previous = stored.snapshot(&messages, corrections, labels, params, now);
         let terms: Vec<Vec<String>> = messages.iter().map(|m| text::terms(&m.text)).collect();
         let index: HashMap<&PostId, usize> = messages
@@ -367,14 +440,16 @@ impl ChatModel {
             .and_then(|s| index.get(&s.last_post))
             .map_or(0, |&i| i + 1);
         let new = messages.len().saturating_sub(analysed_to);
+        let level = source.level();
         if stored.params_version != Params::VERSION
-            || stored.level != Level::Words
+            || stored.level != level
             || stored.segments.is_empty()
             || stored.since_full + new >= FULL_AFTER_MESSAGES
             || !stored.labelled_by(labels)
         {
-            return Self::analyse_labelled(
+            return Self::analyse_with(
                 messages,
+                source,
                 corrections,
                 labels,
                 params,
@@ -383,7 +458,13 @@ impl ChatModel {
             );
         }
 
-        let (vectors, lexical) = vectors::fit_lexical(&terms, params.lexical_dims);
+        let (vectors, lexical) = match source {
+            Source::Words => {
+                let (vectors, lexical) = vectors::fit_lexical(&terms, params.lexical_dims);
+                (vectors, Some(lexical))
+            }
+            Source::Embedded(rows) => (rows, None),
+        };
         let n = messages.len();
         let p = params.clone();
         let weights = segment::weights(&messages, &p);
@@ -444,13 +525,13 @@ impl ChatModel {
             parent[t.idx] = t.parent.unwrap_or(0);
         }
         let mut model = ChatModel {
-            level: Level::Words,
+            level,
             params: p,
             messages,
             terms,
             weights,
             vectors,
-            lexical: Some(lexical),
+            lexical,
             labels: labels.cloned(),
             labeller: None,
             stats,
@@ -505,23 +586,36 @@ impl ChatModel {
     }
 
     /// The analysis after the chat's messages became `messages` (all of them, in chat order)
-    /// or the corrections changed.
+    /// or the corrections changed, without a model.
     pub fn update(
         &mut self,
         messages: Vec<Message>,
         corrections: &Corrections,
         now: i64,
     ) -> ChatSense {
+        self.update_with(messages, Source::Words, corrections, now)
+    }
+
+    /// [`ChatModel::update`] with the vectors of `source` (all messages' rows, in chat order):
+    /// new and changed messages take their rows from it. Another level than this model's
+    /// analyses again from scratch.
+    pub fn update_with(
+        &mut self,
+        messages: Vec<Message>,
+        source: Source,
+        corrections: &Corrections,
+        now: i64,
+    ) -> ChatSense {
         let changes = diff(&self.messages, &messages);
         let names = name_words(messages.iter().map(|m| m.user.as_str()));
-        if self.lexical.is_none()
-            || self.since_full + changes.added >= FULL_AFTER_MESSAGES
-            || names != self.names
+        let unusable = source.level() != self.level
+            || (matches!(source, Source::Words) && self.lexical.is_none());
+        if unusable || self.since_full + changes.added >= FULL_AFTER_MESSAGES || names != self.names
         {
             let previous = self.snapshot(corrections, now);
-            return self.again(messages, corrections, now, previous);
+            return self.again(messages, source, corrections, now, previous);
         }
-        let lexical = self.lexical.take().expect("a fitted model");
+        let lexical = self.lexical.take();
         let known: Known = self
             .spans
             .iter()
@@ -548,7 +642,11 @@ impl ChatModel {
                 None => {
                     let t = text::terms(&m.text);
                     self.corpus.add(&t, &names);
-                    vectors.push(&lexical.fold(&t));
+                    match (&source, &lexical) {
+                        (Source::Embedded(rows), _) => vectors.push(rows.row(j)),
+                        (Source::Words, Some(lexical)) => vectors.push(&lexical.fold(&t)),
+                        (Source::Words, None) => unreachable!("checked above"),
+                    }
                     terms.push(t);
                 }
             }
@@ -559,7 +657,7 @@ impl ChatModel {
         if let Some(first) = automatic.first_mut() {
             *first = true;
         }
-        self.lexical = Some(lexical);
+        self.lexical = lexical;
         self.weights = segment::weights(&messages, &self.params);
         self.messages = messages;
         self.terms = terms;
@@ -571,7 +669,11 @@ impl ChatModel {
         let growth = FULL_AFTER_SEGMENTS.min((self.segments_at_full / 2).max(2));
         if self.spans.len() >= self.segments_at_full + growth {
             let messages = self.messages.clone();
-            return self.again(messages, corrections, now, sense);
+            let source = match self.level {
+                Level::Words => Source::Words,
+                Level::Embedding => Source::Embedded(self.vectors.clone()),
+            };
+            return self.again(messages, source, corrections, now, sense);
         }
         sense
     }
@@ -580,12 +682,14 @@ impl ChatModel {
     fn again(
         &mut self,
         messages: Vec<Message>,
+        source: Source,
         corrections: &Corrections,
         now: i64,
         previous: ChatSense,
     ) -> ChatSense {
-        let (model, sense) = Self::analyse_labelled(
+        let (model, sense) = Self::analyse_with(
             messages,
+            source,
             corrections,
             self.labels.as_ref(),
             &self.params,

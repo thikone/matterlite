@@ -370,3 +370,85 @@ fn a_result_stored_with_other_labels_is_analysed_again() {
     assert_eq!(plain.labels, None);
     assert_ne!(plain.broad[0].name, "Plumbing");
 }
+
+/// Given vectors for [`chat`]: one direction per subject, with a wobble.
+fn rows(conversations: usize) -> Rows {
+    let rows: Vec<Vec<f32>> = (0..conversations * 12)
+        .map(|i| {
+            let mut row = vec![((i as f32) * 0.37).sin() * 0.1; 8];
+            row[(i / 12) % 4] = 1.0;
+            row
+        })
+        .collect();
+    Rows::from_rows(&rows)
+}
+
+fn run_embedded(conversations: usize) -> (ChatModel, ChatSense) {
+    ChatModel::analyse_with(
+        chat(conversations),
+        Source::Embedded(rows(conversations)),
+        &Corrections::default(),
+        None,
+        &Params::default(),
+        i64::MAX,
+        None,
+    )
+}
+
+#[test]
+fn embedded_vectors_give_an_embedding_result_kept_up_to_date() {
+    let (mut model, before) = run_embedded(10);
+    assert_eq!(before.level, Level::Embedding);
+    assert_eq!(model.level(), Level::Embedding);
+    assert_eq!(starts(&before), (0..10).map(|c| c * 12).collect::<Vec<_>>());
+    assert!(before.has_lanes());
+    let after = model.update_with(
+        chat(11),
+        Source::Embedded(rows(11)),
+        &Corrections::default(),
+        i64::MAX,
+    );
+    assert_eq!(after.level, Level::Embedding);
+    assert_eq!(model.since_full(), 12);
+    for k in 0..10 {
+        assert_eq!(kept(&after.segments[k]), kept(&before.segments[k]), "{k}");
+    }
+    // Conversation 10 is on the subject of conversation 2.
+    assert_eq!(after.segments[10].specific, after.segments[2].specific);
+    // Without a model again: analysed from scratch at that level.
+    let words = model.update(chat(11), &Corrections::default(), i64::MAX);
+    assert_eq!(words.level, Level::Words);
+    assert_eq!(model.level(), Level::Words);
+    assert_eq!(model.since_full(), 0);
+}
+
+#[test]
+fn a_result_stored_at_another_level_is_analysed_again() {
+    let none = Corrections::default();
+    let p = Params::default();
+    let (model, words) = run(chat(10));
+    let stored = model.stored(&words, 0);
+    let (model, sense) = ChatModel::restore_with(
+        &stored,
+        chat(10),
+        Source::Embedded(rows(10)),
+        &none,
+        None,
+        &p,
+        i64::MAX,
+    );
+    assert_eq!((sense.level, model.since_full()), (Level::Embedding, 0));
+    // Stored at the embedding level: it continues from there.
+    let stored = model.stored(&sense, 0);
+    let (model, again) = ChatModel::restore_with(
+        &stored,
+        chat(11),
+        Source::Embedded(rows(11)),
+        &none,
+        None,
+        &p,
+        i64::MAX,
+    );
+    assert_eq!((again.level, model.since_full()), (Level::Embedding, 12));
+    assert_eq!(again.segments.len(), 11);
+}

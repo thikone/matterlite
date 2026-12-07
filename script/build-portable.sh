@@ -14,8 +14,9 @@
 # 2. Verifies the binary: the tag is in it (the archive name can't lie) and it is large enough
 #    to hold the embedded assets. On macOS it is signed ad hoc (Apple Silicon runs nothing
 #    unsigned).
-# 3. Stages the binary, an empty `data` folder (which makes it portable) with a README, and
-#    the licences; checks that no user data got into `data`.
+# 3. Stages the binary, an empty `data` folder (which makes it portable) with a README, the
+#    licences, and the `models` folder (the Sense embedding model and ONNX Runtime, from
+#    script/fetch-models.sh); checks that no user data got into `data`.
 # 4. Writes dist/matterlite-<tag>-<platform>.tar.gz (the executable bit survives) and prints
 #    its SHA-256. OUT_DIR overrides dist.
 
@@ -76,6 +77,14 @@ printf '%s\n' \
     "Delete the folder to use the per-user folders of your system instead." \
     > "$stage/data/README.txt"
 cp LICENSE LICENSE-MIT LICENSE-APACHE README.md PROVENANCE.md "$stage/"
+# The Sense embedding model and ONNX Runtime (MatterLite-Sense.md §13.4), checksums checked.
+script/fetch-models.sh || fail "fetching the models failed"
+mkdir -p "$stage/models"
+find models -maxdepth 1 -type f ! -name '.*' -exec cp {} "$stage/models/" \;
+if [ "$platform" = macos-arm64 ]; then
+    codesign --force --sign - "$stage/models/libonnxruntime.dylib" ||
+        fail "ad-hoc signing of ONNX Runtime failed"
+fi
 
 # No user data from test runs in the archive.
 extra=$(find "$stage/data" -mindepth 1 ! -name README.txt)

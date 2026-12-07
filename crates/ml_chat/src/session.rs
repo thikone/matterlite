@@ -130,9 +130,27 @@ pub enum SessionEvent {
     DraftsChanged,
     /// A chat's topic analysis changed ([`Session::sense`]).
     SenseUpdated(mm_model::ChannelId),
+    /// A chat's messages are being embedded: done, total (equal when finished).
+    SenseProgress(mm_model::ChannelId, usize, usize),
     /// A chat's topic focus changed ([`Session::focus`]).
     FocusChanged(mm_model::ChannelId),
     Error(String),
+}
+
+/// The embedding model's folder (`script/fetch-models`): `MATTERLITE_MODELS`, else `models`
+/// next to the executable (the portable archive), else in a folder above it (a build in
+/// `target/`, from the repository's `models`). None when it has no model.
+fn models_dir() -> Option<PathBuf> {
+    let has_model = |dir: &Path| dir.join(mm_sense::embedding::MODEL_FILE).is_file();
+    if let Some(dir) = std::env::var_os("MATTERLITE_MODELS").map(PathBuf::from) {
+        return has_model(&dir).then_some(dir);
+    }
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .skip(1)
+        .take(4)
+        .map(|dir| dir.join("models"))
+        .find(|dir| has_model(dir))
 }
 
 /// `MATTERLITE_OFFLINE=1`: the cached account only, nothing sent to its server
@@ -436,6 +454,22 @@ impl Session {
         self.stop_engine();
         let mut config = EngineConfig::new(server.clone(), token, self.servers_dir.clone());
         config.offline = offline();
+        // Settings aren't registered in every app (tests): the default then.
+        let method = if ctx.has_singleton_model::<crate::settings::SenseSettings>() {
+            *settings::Setting::value(&crate::settings::SenseSettings::as_ref(ctx).method)
+        } else {
+            crate::settings::SenseMethod::default()
+        };
+        config.sense_models = match method {
+            crate::settings::SenseMethod::Embedding => {
+                let dir = models_dir();
+                if dir.is_none() {
+                    log::info!("sense: no models folder (script/fetch-models); words only");
+                }
+                dir
+            }
+            crate::settings::SenseMethod::Words => None,
+        };
         let account_dir = self.servers_dir.join(&account_id);
         let ui_state = mm_cache::ui_state(&account_dir);
         let drafts = mm_cache::drafts(&account_dir)
@@ -563,6 +597,11 @@ impl Session {
             }),
             Event::ImageReady(key) => ctx.emit(SessionEvent::ImageReady(key)),
             Event::SenseUpdated { channel } => ctx.emit(SessionEvent::SenseUpdated(channel)),
+            Event::SenseProgress {
+                channel,
+                done,
+                total,
+            } => ctx.emit(SessionEvent::SenseProgress(channel, done, total)),
             Event::Connection(connection) => {
                 active.connection = connection;
                 // Back online after a drop: the WebSocket session resumes with the missed

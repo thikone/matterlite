@@ -290,6 +290,8 @@ pub struct HistoryPane {
     footer: String,
     /// "Sense: no model · 37 segments".
     sense_footer: String,
+    /// Chats being embedded: done, total.
+    embedding: HashMap<ChannelId, (usize, usize)>,
     open: HashMap<ChannelId, OpenMonths>,
     /// Matches of the current message query in the current chat; `None` without one.
     matches: Option<Arc<HashSet<PostId>>>,
@@ -427,6 +429,16 @@ impl HistoryPane {
             {
                 me.refresh(ctx)
             }
+            SessionEvent::SenseProgress(channel, done, total) => {
+                if done < total {
+                    me.embedding.insert(channel.clone(), (*done, *total));
+                } else {
+                    me.embedding.remove(channel);
+                }
+                if me.channel.as_ref() == Some(channel) {
+                    me.refresh(ctx);
+                }
+            }
             _ => {}
         });
         Self {
@@ -437,6 +449,7 @@ impl HistoryPane {
             dim: Rc::default(),
             footer: String::new(),
             sense_footer: String::new(),
+            embedding: HashMap::new(),
             open: HashMap::new(),
             matches: None,
             total: 0,
@@ -1312,6 +1325,11 @@ impl HistoryPane {
             None if self.total > 0 => "Sense: not analysed yet".to_owned(),
             None => String::new(),
         };
+        // While the model reads the chat (MatterLite-Sense.md §6, footer progress).
+        if let Some((done, total)) = self.embedding.get(&channel) {
+            self.sense_footer
+                .push_str(&format!(" · embedding {done} of {total}"));
+        }
         // Faint: rows outside the focus.
         let dim: Vec<bool> = lines
             .iter()

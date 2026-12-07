@@ -103,6 +103,14 @@ impl Cache {
         sense::corrections(&mut self.conn)
     }
 
+    /// Every stored message vector of the embedding model `model`.
+    pub fn sense_vectors(
+        &mut self,
+        model: &str,
+    ) -> Result<HashMap<mm_model::PostId, (i64, Vec<u8>)>, CacheError> {
+        sense::vectors(&mut self.conn, model)
+    }
+
     /// Every chat's Sense label set.
     pub fn sense_labels(&mut self) -> Result<HashMap<ChannelId, mm_sense::LabelSet>, CacheError> {
         sense::labels(&mut self.conn)

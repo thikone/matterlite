@@ -338,7 +338,12 @@ impl Engine {
     /// The cache's writer, and the Sense worker with the stored results (after the cache is
     /// open and hydrated).
     fn use_cache(&mut self, mut cache: Option<Cache>) {
-        let mut sense_load = (HashMap::new(), HashMap::new(), HashMap::new());
+        let mut sense_load = (
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+            HashMap::new(),
+        );
         if self.config.sense
             && let Some(cache) = cache.as_mut()
         {
@@ -355,6 +360,15 @@ impl Engine {
                     log::error!("sense labels: {error}");
                     HashMap::new()
                 }),
+                match &self.config.sense_models {
+                    Some(_) => cache
+                        .sense_vectors(mm_sense::embedding::MODEL_ID)
+                        .unwrap_or_else(|error| {
+                            log::error!("sense vectors: {error}");
+                            HashMap::new()
+                        }),
+                    None => HashMap::new(),
+                },
             );
         }
         if let Some(cache) = cache {
@@ -370,12 +384,26 @@ impl Engine {
                 self.writer.clone(),
                 self.events.clone(),
                 self.account_dir.as_ref().map(|dir| dir.join("sense.json")),
+                self.config
+                    .sense_models
+                    .clone()
+                    .map(|dir| -> sense::EmbedderLoader {
+                        Box::new(move || {
+                            // Half the cores at most; more threads don't help one message at a
+                            // time (M5 step 8).
+                            let threads = std::thread::available_parallelism()
+                                .map_or(1, |n| (n.get() / 2).clamp(1, 2));
+                            mm_sense::embedding::Embedder::load(&dir, threads)
+                                .map(|e| Box::new(e) as Box<dyn mm_sense::embedding::TextEmbedder>)
+                        })
+                    }),
             );
-            let (stored, corrections, labels) = sense_load;
+            let (stored, corrections, labels, vectors) = sense_load;
             worker.send(sense::Request::Load {
                 stored,
                 corrections,
                 labels,
+                vectors,
             });
             if let Some(open) = &self.open_channel {
                 worker.send(sense::Request::Active(Some(open.clone())));

@@ -643,7 +643,12 @@ Every level produces the same data (§3); levels differ in which stages a model 
 ### 9.2 Message vectors
 
 - **Embedding**: `paraphrase-multilingual-MiniLM-L12-v2` (384 dimensions, mean pooling,
-  L2-normalised; `embed.py`). Computed once per post and stored (§12).
+  L2-normalised; `embed.py`). Computed once per post and stored (§12). As built
+  (`mm_sense::embedding`):
+  - the int8 export on ONNX Runtime, one message per run, truncated to 128 tokens;
+  - the text is the analysed message text (with attachment names);
+  - vectors match sentence-transformers' f32 ones at cosine ≥ 0.985 (the test fixture) and
+    0.989–0.999 on 512 test sentences.
 - **No model**: TF-IDF over content words and bigrams (`sublinear_tf`, `min_df` 2), reduced to
   128 dimensions by truncated SVD fitted on the chat (`embed.py`, `lexical`). Refitted with
   the full recompute (§11.2); new posts are folded in with the stored basis in between.
@@ -795,6 +800,18 @@ messages or 50 new segments (topics). The Ward tree is O(n²) in segments: milli
 - First analysis of the long chat: embedding takes a few minutes on CPU (Python prototype;
   measure in Rust); the no-model result first, in about a second, so MapWrap fills in at once
   and improves when the embedding pass finishes.
+- As built (M5 step 8, `mm_sync::sense`):
+  - The model loads on the Sense thread when first needed.
+  - A message whose vector is missing, or was made from other text, is embedded. A chat
+    with more than 200 such messages shows its no-model result meanwhile and is embedded in
+    slices of 1.5 s; between slices the worker takes its requests, and other chats can go
+    first (the open chat still does).
+  - Progress goes to the UI as `Event::SenseProgress { channel, done, total }`, and the
+    History footer adds "embedding 1,200 of 24,538".
+  - When all vectors are there, the embedding result replaces the no-model one, its topics
+    matched to it. Incremental updates take the new messages' vectors from the embedder.
+  - A model that fails to load or run leaves the worker without one.
+  - A stored no-model result is analysed again when the model is on.
 - Results go to the UI as `Event::SenseUpdated { channel }`; the chat's `MapModel`, Outline
   rows and divider set are rebuilt from a snapshot (`Arc<ChatSense>`), never on the UI thread.
 - A job copies what it reads out of the store (the chat's `Arc<Post>`s and timeline keys) and
@@ -842,6 +859,8 @@ CREATE TABLE sense_corrections (channel_id TEXT NOT NULL, post_id TEXT NOT NULL,
                         label TEXT, topic TEXT, title TEXT, created_at INTEGER NOT NULL,
                         PRIMARY KEY (channel_id, post_id, kind));
 -- Message vectors: 384 × f16 = 768 bytes per post (~19 MB for 24.5k posts).
+-- As built (M5 step 8): update_at holds the FNV-1a hash of the text embedded, so an edit
+-- embeds again and a reaction doesn't; model is mm_sense::embedding::MODEL_ID.
 CREATE TABLE sense_vectors (post_id TEXT NOT NULL, model TEXT NOT NULL, update_at INTEGER NOT NULL,
                         vec BLOB NOT NULL, PRIMARY KEY (post_id, model));
 -- Language-model answers, by hash of model + prompt inputs.
@@ -913,6 +932,20 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
   everything else are plain loops (M5 step 1).
 - No Warp code is involved; no PROVENANCE rows. The model's licence (Apache-2.0) goes into
   the third-party notices.
+- As built (M5 step 8), decided by the spike with the user: **`ort`** (2.0.0-rc.15) with
+  `load-dynamic`, loading Microsoft's CPU build of ONNX Runtime 1.31.1 from the models
+  folder. Nothing is downloaded or linked at build time. The spike, on the same int8 export
+  and 512 test sentences:
+  - tract 0.21 matched (cosine ≥ 0.990) but took 60 ms a message, even after a
+    constant-folding pass of its own; without it, 95 ms, since tract repacks the int8
+    weights on every run. tract 0.23 was slower per token.
+  - ONNX Runtime took 2.8 ms (1 thread; 2 threads 2.3 ms, more don't help). That is about
+    70 s for the long chat against 25 minutes.
+  - The int8 export quantises activations per tensor, so a batch changes each message's
+    vector: messages are embedded one at a time.
+
+  The Windows library needs the Visual C++ runtime, which MatterLite already needs
+  (`VCRUNTIME140.dll`). `tokenizers` 0.21 runs with `fancy-regex` (no native oniguruma).
 
 ### 13.4 The bundled model
 
@@ -924,6 +957,24 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
 - Most of the model is the 250k-token vocabulary (96M of 118M parameters). Pruning it to the
   tokens of the languages in use would cut the size several times but may hurt quality;
   measure before deciding (§18).
+- As built (M5 step 8):
+  - `script/fetch-models.sh` and `.ps1` fetch `model_qint8.onnx` (the export's
+    `model_qint8_avx512.onnx`, the same file as its arm64 one) and `tokenizer.json` at
+    revision `e8f8c21` from Hugging Face.
+  - They fetch ONNX Runtime from the NuGet package `Microsoft.ML.OnnxRuntime` 1.31.1,
+    because its GitHub repository answered 404 when this was built. Only the platform's
+    library is kept, with its licence and third-party notices, and a README.txt names the
+    licences.
+  - Every file is checked against a pinned SHA-256.
+  - The package has builds for Windows x64 and arm64, Linux x64 and arm64, and macOS
+    arm64. Intel Macs get no runtime and analyse without a model.
+  - The portable scripts call it and copy `models/` into the archive (ad-hoc signing the
+    dylib on macOS).
+  - The app looks for the folder in `MATTERLITE_MODELS`, else `models` next to the
+    executable, else up to four folders above it (a build in `target/` finds the
+    repository's).
+  - The model isn't memory-mapped by us (ONNX Runtime loads it).
+  - Pruning isn't measured yet.
 
 ---
 
@@ -936,7 +987,7 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
 | `sense.enabled` | `true` | Analyse chats at all |
 | `sense.show_map` | `true` | MapWrap instead of the scrollbar |
 | `sense.show_dividers` | `true` | Topic divider rows in the chat |
-| `sense.method` | `"embedding"` | `"embedding"` or `"words"` (no model) |
+| `sense.method` | `"embedding"` | `"embedding"` or `"words"` (no model); read at start (M5 step 8) |
 | `sense.map_width` | `72` | MapWrap width in pixels |
 | `sense.show_confidence` | `true` | Strip width shows confidence (§4.4); off draws every strip full width |
 | `sense.llm_protocol` | `"none"` | `"none"`, `"openai"` or `"anthropic"` |

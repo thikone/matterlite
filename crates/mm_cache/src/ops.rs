@@ -127,6 +127,13 @@ pub enum Op {
         post: PostId,
         kind: mm_sense::CorrectionKind,
     },
+    /// Message vectors of the embedding model `model` (MatterLite-Sense.md §12): post, the
+    /// hash of the text embedded (`mm_sense::embedding::text_hash`, in `update_at`) and the
+    /// vector as half floats (`mm_sense::embedding::to_f16`).
+    PutSenseVectors {
+        model: String,
+        vectors: Vec<(PostId, i64, Vec<u8>)>,
+    },
     /// A chat's label set in place of the stored one; none removes it (MatterLite-Sense.md
     /// §7).
     PutSenseLabels {

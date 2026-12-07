@@ -209,6 +209,15 @@ diesel::table! {
 }
 
 diesel::table! {
+    sense_vectors (post_id, model) {
+        post_id -> Text,
+        model -> Text,
+        update_at -> BigInt,
+        vec -> Binary,
+    }
+}
+
+diesel::table! {
     sense_corrections (channel_id, post_id, kind) {
         channel_id -> Text,
         post_id -> Text,

@@ -251,6 +251,9 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
             )
             .bind::<Text, _>(id.as_str())
             .execute(conn)?;
+            diesel::sql_query("DELETE FROM sense_vectors WHERE post_id = ?")
+                .bind::<Text, _>(id.as_str())
+                .execute(conn)?;
             diesel::delete(posts::table.find(id.as_str())).execute(conn)?;
         }
         Op::SetRanges {
@@ -374,6 +377,7 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
         Op::PutSenseLabels { channel, labels } => {
             crate::sense::put_labels(conn, channel, labels.as_ref())?
         }
+        Op::PutSenseVectors { model, vectors } => crate::sense::put_vectors(conn, model, vectors)?,
     }
     Ok(())
 }
