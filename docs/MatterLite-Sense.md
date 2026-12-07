@@ -621,6 +621,16 @@ Every level produces the same data (§3); levels differ in which stages a model 
   **and** the user has allowed it for this server (a one-time consent per server: "Send chat
   text to <endpoint> for topic analysis?"). Single chats can be excluded. A LAN endpoint is
   still "sending". The Outline footer says when results came from an endpoint.
+- As built (M5 step 9a):
+  - The consent is per endpoint address, not per server: changing the address asks again.
+    It is kept in the account's UI state (`sense_llm_consent`, with the endpoint's
+    protocol and base URL).
+  - Until it is given, the footer asks "Send chat text to localhost:1234/v1 for topic
+    titles? Allow" and nothing is sent.
+  - "Not here" in the footer excludes the chat (`sense_llm_excluded.<channel>`), and its
+    own titles come back. "Use it" undoes that.
+  - In offline mode (`MATTERLITE_OFFLINE=1`) the model is off whatever the settings say.
+  - The footer names the model and the questions still to ask.
 
 ---
 
@@ -716,6 +726,22 @@ among the label's segments (and user topics added, §5.2).
   batches) so a looping local model can't run for hours (`llm_compare.py`, `LmStudio.ask`).
 - Some local servers put the JSON answer in `reasoning_content` instead of `content`; the
   client reads either and tolerates text around the JSON.
+- As built (M5 step 9a, `mm_sense::llm`, `mm_sync::sense_llm`):
+  - Requests are built and answers read in `mm_sense::llm`.
+  - They are sent by a "sense-llm" thread with blocking `reqwest`: a 10 s connect timeout,
+    600 s per request, and output caps of 256 tokens for titles and names, 4k for
+    segmentation and 8k otherwise.
+  - Anthropic gets `anthropic-version: 2026-10-21`, JSON output through
+    `output_config.format`, no `temperature` (that version rejects it), and
+    `claude-opus-5-5` when no model is set.
+  - Errors are logged as "HTTP 404 not_found_error" or "can't connect", never with the
+    response's text, which may quote the chat. The key is never logged.
+  - Questions go one at a time, the open chat's first.
+  - Three failures in a row pause the model until its setup changes, and the footer says
+    why.
+  - Answers are cached under a 128-bit hash of the model and the whole question
+    (`Prompt::key`; `sense_llm`), and loaded at start, so a restart asks nothing again.
+  - No usage totals are shown yet.
 
 ### 10.2 Tasks and prompts
 
@@ -994,6 +1020,11 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
 | `sense.llm_url` | `""` | Endpoint base URL, e.g. `http://localhost:1234/v1` |
 | `sense.llm_model` | `""` | Model name at the endpoint |
 | `sense.llm_tasks` | `["titles"]` | Any of `"titles"`, `"labels"`, `"segments"` |
+
+As built (M5 step 9a): the four `llm_*` settings are written by the History pane's
+"Language model…" editor (protocol, URL, model, API key, tasks), and the key goes to secure
+storage as `sense-llm-key`. A change takes effect at once (`Command::SenseLlm`). Labels and
+segments arrive with 9b and 9c.
 
 The per-server consent and per-chat exclusion are in the cache (`kv`, `sense_chats`), the API
 key in secure storage. Until the Settings view (M9) exists, the Outline's footer menu offers

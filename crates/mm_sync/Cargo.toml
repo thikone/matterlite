@@ -16,6 +16,7 @@ mm_model.workspace = true
 mm_sense.workspace = true
 mm_store.workspace = true
 mm_ws.workspace = true
+reqwest.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "time", "sync"] }
 

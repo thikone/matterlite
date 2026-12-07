@@ -20,6 +20,7 @@ pub mod images;
 mod limiter;
 mod scheduler;
 mod sense;
+mod sense_llm;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -38,7 +39,7 @@ pub use bootstrap::{SINCE_CAP, SINCE_MARGIN};
 pub use images::ImageKey;
 pub use limiter::{Limiter, Rate};
 pub use scheduler::Priority;
-pub use sense::{EmbedderLoader, SenseChange, SharedSense};
+pub use sense::{EmbedderLoader, LlmSetup, LlmTasks, SenseChange, SharedSense};
 
 /// The state the UI reads. The engine holds the write lock only while applying one change.
 pub type SharedStore = Arc<RwLock<Store>>;
@@ -63,6 +64,8 @@ pub struct EngineConfig {
     /// The embedding model's folder (`script/fetch-models`); none analyses without a model
     /// (`sense.method = "words"`, or no folder).
     pub sense_models: Option<PathBuf>,
+    /// The language model at start ([`Command::SenseLlm`] changes it).
+    pub sense_llm: Option<LlmSetup>,
     /// Never contact the server: show the cached account (`user_id`) as it is, with Sense,
     /// and drop every command that needs the server (`MATTERLITE_OFFLINE=1`, for trying a
     /// copy of real data without touching its server).
@@ -142,6 +145,7 @@ impl EngineConfig {
             sync: SyncSettings::default(),
             sense: true,
             sense_models: None,
+            sense_llm: None,
             offline: false,
         }
     }
@@ -310,6 +314,9 @@ pub enum Command {
         channel: ChannelId,
         change: SenseChange,
     },
+    /// Sets up the language model for Sense (none: off); the chats are shown with its answers
+    /// and the open questions asked (MatterLite-Sense.md §10).
+    SenseLlm(Option<LlmSetup>),
     /// Replaces a chat's label set (none: discovered topics again); the chat is relabelled,
     /// its segments stay (MatterLite-Sense.md §7).
     SenseLabels {
@@ -358,6 +365,12 @@ pub enum Event {
     /// A chat's topic analysis changed: read it with [`EngineHandle::sense`].
     SenseUpdated {
         channel: ChannelId,
+    },
+    /// A chat's questions to the language model still open, or why the model was paused.
+    SenseLlm {
+        channel: ChannelId,
+        open: usize,
+        error: Option<String>,
     },
     /// A chat's messages are being embedded: `done` of its `total` messages have their
     /// vectors (`done == total` when it finished).

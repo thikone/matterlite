@@ -51,6 +51,8 @@ pub enum TitleSource {
     Text,
     /// Renamed by the user.
     User,
+    /// A language model's (over the analysis's, never stored: MatterLite-Sense.md §10).
+    Llm,
 }
 
 impl TitleSource {
@@ -59,6 +61,7 @@ impl TitleSource {
             TitleSource::Keyphrases => "keyphrases",
             TitleSource::Text => "text",
             TitleSource::User => "user",
+            TitleSource::Llm => "llm",
         }
     }
 
@@ -67,6 +70,7 @@ impl TitleSource {
             "keyphrases" => Some(TitleSource::Keyphrases),
             "text" => Some(TitleSource::Text),
             "user" => Some(TitleSource::User),
+            "llm" => Some(TitleSource::Llm),
             _ => None,
         }
     }

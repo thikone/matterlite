@@ -111,6 +111,11 @@ impl Cache {
         sense::vectors(&mut self.conn, model)
     }
 
+    /// Every stored language-model answer of Sense, by key (its JSON as stored).
+    pub fn sense_llm_answers(&mut self) -> Result<HashMap<String, String>, CacheError> {
+        sense::llm_answers(&mut self.conn)
+    }
+
     /// Every chat's Sense label set.
     pub fn sense_labels(&mut self) -> Result<HashMap<ChannelId, mm_sense::LabelSet>, CacheError> {
         sense::labels(&mut self.conn)

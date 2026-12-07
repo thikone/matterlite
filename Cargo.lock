@@ -4959,6 +4959,7 @@ dependencies = [
  "mm_sense",
  "mm_store",
  "mm_ws",
+ "reqwest",
  "serde_json",
  "tempfile",
  "tokio",

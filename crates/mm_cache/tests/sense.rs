@@ -199,3 +199,27 @@ fn message_vectors_are_read_back_by_model_and_go_with_their_post() {
     assert_eq!(m1[&mm_model::PostId::from("p1")], (44, vector(4)));
     assert_eq!(cache.sense_vectors("m2").unwrap().len(), 1);
 }
+
+#[test]
+fn language_model_answers_are_read_back_by_key() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut cache, _) = Cache::open(&dir.path().join("cache.sqlite")).unwrap();
+    let put = |key: &str, json: &str| Op::PutSenseLlm {
+        key: key.into(),
+        model: "openai:qwen3".into(),
+        created_at: 1,
+        tokens_in: 120,
+        tokens_out: 8,
+        json: json.into(),
+    };
+    cache
+        .apply(&[
+            put("k1", r#"{"title":"Pumps"}"#),
+            put("k2", r#"{"name":"Garden"}"#),
+        ])
+        .unwrap();
+    cache.apply(&[put("k1", r#"{"title":"Valves"}"#)]).unwrap();
+    let answers = cache.sense_llm_answers().unwrap();
+    assert_eq!(answers.len(), 2);
+    assert_eq!(answers["k1"], r#"{"title":"Valves"}"#);
+}

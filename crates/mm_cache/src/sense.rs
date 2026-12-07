@@ -15,7 +15,8 @@ use mm_sense::{
 
 use crate::error::CacheError;
 use crate::schema::{
-    sense_chats, sense_corrections, sense_labels, sense_segments, sense_topics, sense_vectors,
+    sense_chats, sense_corrections, sense_labels, sense_llm, sense_segments, sense_topics,
+    sense_vectors,
 };
 
 /// Rows per insert statement (SQLite's bound-variable limit).
@@ -235,6 +236,17 @@ pub(crate) fn vectors(
     Ok(rows
         .into_iter()
         .map(|(post, hash, vec)| (PostId::new(post), (hash, vec)))
+        .collect())
+}
+
+/// Every stored language-model answer, by key: its JSON as stored.
+pub(crate) fn llm_answers(
+    conn: &mut SqliteConnection,
+) -> Result<HashMap<String, String>, CacheError> {
+    Ok(sense_llm::table
+        .select((sense_llm::key, sense_llm::json))
+        .load::<(String, String)>(conn)?
+        .into_iter()
         .collect())
 }
 

@@ -68,6 +68,7 @@ use crate::calendar_view::{
 use crate::chats_view::{fade, icon};
 use crate::history;
 use crate::label_editor::{LabelEditor, LabelEditorEvent};
+use crate::llm_editor::{LlmEditor, LlmEditorEvent};
 use crate::map_wrap::{is_dark, topic_color};
 use crate::message::Palette;
 use crate::outline::{self, Entry, Month, OpenMonths, TopicFocus};
@@ -168,6 +169,11 @@ pub enum HistoryAction {
     Reanalyse,
     /// Opens the label set editor of the chat (MatterLite-Sense.md §7).
     Labels,
+    /// The language model (MatterLite-Sense.md §10): its setup, the consent to send chat
+    /// text, keeping this chat from it.
+    LlmSetup,
+    LlmAllow(bool),
+    LlmExclude(bool),
     SetMode(Mode),
     SetLevel(Level),
     Calendar(CalendarAction),
@@ -324,10 +330,12 @@ pub struct HistoryPane {
     focus_list_state: UniformListState,
     focus_scroll_state: ScrollStateHandle,
     focus_states: Vec<MouseStateHandle>,
-    bar_states: [MouseStateHandle; 5],
+    bar_states: [MouseStateHandle; 8],
     histories: HashMap<ChannelId, ChatHistory>,
     /// The label set editor, in place of the Outline or Calendar while open.
     label_editor: Option<ViewHandle<LabelEditor>>,
+    /// The language model's setup, likewise.
+    llm_editor: Option<ViewHandle<LlmEditor>>,
     /// The Calendar of the chat, while it is shown.
     calendar: Option<Rc<CalendarModel>>,
     calendar_state: CalendarState,
@@ -429,6 +437,11 @@ impl HistoryPane {
             {
                 me.refresh(ctx)
             }
+            SessionEvent::SenseLlm(channel)
+                if channel.is_none() || channel.as_ref() == me.channel.as_ref() =>
+            {
+                ctx.notify()
+            }
             SessionEvent::SenseProgress(channel, done, total) => {
                 if done < total {
                     me.embedding.insert(channel.clone(), (*done, *total));
@@ -477,6 +490,7 @@ impl HistoryPane {
             bar_states: Default::default(),
             histories: HashMap::new(),
             label_editor: None,
+            llm_editor: None,
             calendar: None,
             calendar_state: CalendarState::default(),
             marking: Marking::default(),
@@ -502,6 +516,7 @@ impl HistoryPane {
         if channel != self.channel {
             self.channel = channel;
             self.label_editor = None;
+            self.llm_editor = None;
             self.selected = None;
             self.current_post = None;
             self.current = None;
@@ -795,6 +810,123 @@ impl HistoryPane {
         self.focus_menu = false;
         self.show_menu = false;
         self.segment_menu = None;
+        ctx.notify();
+    }
+
+    /// The language model's line in the footer: asking to allow it, its state in this
+    /// chat, or (without one) a link to set one up.
+    fn render_llm_line(&self, palette: &Palette, app: &AppContext) -> Option<Box<dyn Element>> {
+        let channel = self.channel.as_ref()?;
+        let session = Session::as_ref(app);
+        let (font, size, link, muted) =
+            (palette.font, palette.size - 3., palette.link, palette.muted);
+        let action_link = |state: &MouseStateHandle, label: &'static str, action: HistoryAction| {
+            Hoverable::new(state.clone(), move |_| {
+                Container::new(
+                    Text::new_inline(label, font, size)
+                        .with_color(link)
+                        .finish(),
+                )
+                .with_margin_left(8.)
+                .finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+            .finish()
+        };
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center);
+        let text = |text: String| {
+            Expanded::new(
+                1.,
+                Text::new_inline(text, font, size)
+                    .with_color(muted)
+                    .with_clip(ClipConfig::ellipsis())
+                    .finish(),
+            )
+            .finish()
+        };
+        match session.llm() {
+            None => {
+                row.add_child(text(String::new()));
+                row.add_child(action_link(
+                    &self.bar_states[5],
+                    "Language model…",
+                    HistoryAction::LlmSetup,
+                ));
+            }
+            Some(setup) if !setup.consented => {
+                let host = setup.endpoint.base();
+                let host = host
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://");
+                row.add_child(text(format!("Send chat text to {host} for topic titles?")));
+                row.add_child(action_link(
+                    &self.bar_states[6],
+                    "Allow",
+                    HistoryAction::LlmAllow(true),
+                ));
+                row.add_child(action_link(
+                    &self.bar_states[5],
+                    "Set up…",
+                    HistoryAction::LlmSetup,
+                ));
+            }
+            Some(setup) if setup.excluded.contains(channel) => {
+                row.add_child(text("Language model: off for this chat".to_owned()));
+                row.add_child(action_link(
+                    &self.bar_states[7],
+                    "Use it",
+                    HistoryAction::LlmExclude(false),
+                ));
+            }
+            Some(setup) => {
+                let (open, error) = session.llm_status(channel);
+                let mut state = format!("Language model: {}", setup.endpoint.model_name());
+                if let Some(error) = error {
+                    state.push_str(&format!(" · paused ({error})"));
+                } else if open > 0 {
+                    state.push_str(&format!(" · {open} to ask"));
+                }
+                row.add_child(text(state));
+                row.add_child(action_link(
+                    &self.bar_states[7],
+                    "Not here",
+                    HistoryAction::LlmExclude(true),
+                ));
+                row.add_child(action_link(
+                    &self.bar_states[5],
+                    "Set up…",
+                    HistoryAction::LlmSetup,
+                ));
+            }
+        }
+        Some(row.finish())
+    }
+
+    /// The language model's setup, in place of the Outline or Calendar.
+    fn open_llm_editor(&mut self, ctx: &mut ViewContext<Self>) {
+        let setup = Session::as_ref(ctx).llm().cloned();
+        let editor = ctx.add_typed_action_view(|ctx| LlmEditor::new(setup.as_ref(), ctx));
+        ctx.subscribe_to_view(&editor, |me, _, event, ctx| {
+            if let LlmEditorEvent::Save {
+                endpoint,
+                tasks,
+                key,
+            } = event
+            {
+                let (endpoint, tasks, key) = (endpoint.clone(), *tasks, key.clone());
+                Session::handle(ctx).update(ctx, |session, ctx| {
+                    session.configure_llm(endpoint, tasks, key, ctx)
+                });
+            }
+            me.llm_editor = None;
+            ctx.focus_self();
+            ctx.notify();
+        });
+        self.llm_editor = Some(editor);
+        self.label_editor = None;
         ctx.notify();
     }
 
@@ -2556,24 +2688,29 @@ impl View for HistoryPane {
                     .finish(),
                 );
             }
-            Container::new(
-                Flex::column()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .with_spacing(3.)
-                    .with_child(line(&self.footer))
-                    .with_child(row.finish())
-                    .finish(),
-            )
-            .with_horizontal_padding(12.)
-            .with_vertical_padding(6.)
-            .with_border(warpui::elements::Border::top(1.).with_border_color(palette.border))
-            .finish()
+            let mut lines = Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_spacing(3.)
+                .with_child(line(&self.footer))
+                .with_child(row.finish());
+            if let Some(model_line) = self.render_llm_line(&palette, app) {
+                lines.add_child(model_line);
+            }
+            Container::new(lines.finish())
+                .with_horizontal_padding(12.)
+                .with_vertical_padding(6.)
+                .with_border(warpui::elements::Border::top(1.).with_border_color(palette.border))
+                .finish()
         };
         let mut column = Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(ChildView::new(&self.search).finish());
         if let Some(editor) = &self.label_editor {
+            column.add_child(Shrinkable::new(1., ChildView::new(editor).finish()).finish());
+            return column.finish();
+        }
+        if let Some(editor) = &self.llm_editor {
             column.add_child(Shrinkable::new(1., ChildView::new(editor).finish()).finish());
             return column.finish();
         }
@@ -2708,6 +2845,15 @@ impl TypedActionView for HistoryPane {
                 Session::as_ref(ctx).send(Command::SenseReanalyse(channel));
             }
             HistoryAction::Labels => self.open_label_editor(channel, ctx),
+            HistoryAction::LlmSetup => self.open_llm_editor(ctx),
+            HistoryAction::LlmAllow(allowed) => {
+                Session::handle(ctx).update(ctx, |session, ctx| session.allow_llm(*allowed, ctx));
+            }
+            HistoryAction::LlmExclude(excluded) => {
+                Session::handle(ctx).update(ctx, |session, ctx| {
+                    session.exclude_from_llm(&channel, *excluded, ctx)
+                });
+            }
             HistoryAction::SetMode(mode) => {
                 let mut history = self.chat_history(&channel, ctx);
                 if history.mode == *mode {

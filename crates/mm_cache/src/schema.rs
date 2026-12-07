@@ -218,6 +218,17 @@ diesel::table! {
 }
 
 diesel::table! {
+    sense_llm (key) {
+        key -> Text,
+        model -> Text,
+        created_at -> BigInt,
+        tokens_in -> Nullable<BigInt>,
+        tokens_out -> Nullable<BigInt>,
+        json -> Text,
+    }
+}
+
+diesel::table! {
     sense_corrections (channel_id, post_id, kind) {
         channel_id -> Text,
         post_id -> Text,

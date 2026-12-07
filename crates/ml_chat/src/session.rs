@@ -73,6 +73,10 @@ pub struct Active {
     typing_timer: bool,
     /// UI state saved in the account's cache (last team, collapsed groups, …).
     ui_state: std::collections::HashMap<String, String>,
+    /// The language model for Sense, as set up (none in offline mode).
+    llm: Option<mm_sync::LlmSetup>,
+    /// Per chat: questions to the model still open, and why it was paused.
+    llm_status: HashMap<ChannelId, (usize, Option<String>)>,
 }
 
 impl Active {
@@ -132,9 +136,63 @@ pub enum SessionEvent {
     SenseUpdated(mm_model::ChannelId),
     /// A chat's messages are being embedded: done, total (equal when finished).
     SenseProgress(mm_model::ChannelId, usize, usize),
+    /// The language model's state changed for a chat ([`Session::llm_status`]) or in all.
+    SenseLlm(Option<mm_model::ChannelId>),
     /// A chat's topic focus changed ([`Session::focus`]).
     FocusChanged(mm_model::ChannelId),
     Error(String),
+}
+
+/// The secure-storage key of the language model's API key (one for the app).
+const LLM_KEY: &str = "sense-llm-key";
+/// UI state: the endpoint the user allowed chat text to go to (`Endpoint::consent_id`).
+const LLM_CONSENT: &str = "sense_llm_consent";
+/// UI state: `sense_llm_excluded.<channel>` keeps a chat from the model.
+const LLM_EXCLUDED: &str = "sense_llm_excluded.";
+
+/// The language model as the settings, the stored key and the account's UI state set it up;
+/// none without one (or without settings, in tests).
+fn llm_setup(
+    ctx: &warpui::AppContext,
+    ui_state: &HashMap<String, String>,
+) -> Option<mm_sync::LlmSetup> {
+    use crate::settings::{LlmProtocol, LlmTask, SenseSettings};
+    use settings::Setting as _;
+    if !ctx.has_singleton_model::<SenseSettings>() {
+        return None;
+    }
+    let settings = SenseSettings::as_ref(ctx);
+    let protocol = match settings.llm_protocol.value() {
+        LlmProtocol::None => return None,
+        LlmProtocol::Openai => mm_sense::llm::Protocol::OpenAi,
+        LlmProtocol::Anthropic => mm_sense::llm::Protocol::Anthropic,
+    };
+    let api_key = ctx
+        .secure_storage()
+        .read_value(LLM_KEY)
+        .ok()
+        .filter(|key| !key.is_empty());
+    let endpoint = mm_sense::llm::Endpoint {
+        protocol,
+        url: settings.llm_url.value().clone(),
+        model: settings.llm_model.value().clone(),
+        api_key,
+    };
+    let tasks = settings.llm_tasks.value();
+    Some(mm_sync::LlmSetup {
+        consented: ui_state.get(LLM_CONSENT) == Some(&endpoint.consent_id()),
+        excluded: ui_state
+            .iter()
+            .filter(|(key, value)| key.starts_with(LLM_EXCLUDED) && value.as_str() == "1")
+            .map(|(key, _)| ChannelId::from(&key[LLM_EXCLUDED.len()..]))
+            .collect(),
+        tasks: mm_sync::LlmTasks {
+            titles: tasks.contains(&LlmTask::Titles),
+            labels: tasks.contains(&LlmTask::Labels),
+            segments: tasks.contains(&LlmTask::Segments),
+        },
+        endpoint,
+    })
 }
 
 /// The embedding model's folder (`script/fetch-models`): `MATTERLITE_MODELS`, else `models`
@@ -236,6 +294,135 @@ impl Session {
         if let Some(active) = self.active() {
             active.engine.send(command);
         }
+    }
+
+    /// The language model for Sense, as set up.
+    pub fn llm(&self) -> Option<&mm_sync::LlmSetup> {
+        self.active().and_then(|active| active.llm.as_ref())
+    }
+
+    /// A chat's questions to the language model still open, and why the model was paused.
+    pub fn llm_status(&self, channel: &ChannelId) -> (usize, Option<&str>) {
+        self.active()
+            .and_then(|active| active.llm_status.get(channel))
+            .map_or((0, None), |(open, error)| (*open, error.as_deref()))
+    }
+
+    /// Allows sending chat text to the set-up endpoint, or withdraws that.
+    pub fn allow_llm(&mut self, allowed: bool, ctx: &mut ModelContext<Self>) {
+        let Some(id) = self.llm().map(|setup| setup.endpoint.consent_id()) else {
+            return;
+        };
+        self.set_ui_state(LLM_CONSENT, allowed.then_some(id));
+        self.change_llm(|setup| setup.consented = allowed, ctx);
+    }
+
+    /// Keeps a chat from the language model, or lets it go there again.
+    pub fn exclude_from_llm(
+        &mut self,
+        channel: &ChannelId,
+        excluded: bool,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.set_ui_state(
+            &format!("{LLM_EXCLUDED}{channel}"),
+            excluded.then(|| "1".to_owned()),
+        );
+        self.change_llm(
+            |setup| {
+                if excluded {
+                    setup.excluded.insert(channel.clone());
+                } else {
+                    setup.excluded.remove(channel);
+                }
+            },
+            ctx,
+        );
+    }
+
+    /// Sets up the language model (none: off): the settings, and the API key in secure
+    /// storage when one is given (`Some("")` removes it). A new endpoint asks for consent
+    /// again.
+    pub fn configure_llm(
+        &mut self,
+        endpoint: Option<mm_sense::llm::Endpoint>,
+        tasks: mm_sync::LlmTasks,
+        key: Option<String>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        use crate::settings::{LlmProtocol, LlmTask, SenseSettings};
+        use settings::Setting as _;
+        if let Some(key) = &key {
+            let stored = if key.is_empty() {
+                ctx.secure_storage().remove_value(LLM_KEY)
+            } else {
+                ctx.secure_storage().write_value(LLM_KEY, key)
+            };
+            match stored {
+                Ok(()) | Err(warpui_extras::secure_storage::Error::NotFound) => {}
+                Err(error) => log::warn!("saving the language model's key: {error}"),
+            }
+        }
+        if ctx.has_singleton_model::<SenseSettings>() {
+            let protocol = match endpoint.as_ref().map(|e| e.protocol) {
+                None => LlmProtocol::None,
+                Some(mm_sense::llm::Protocol::OpenAi) => LlmProtocol::Openai,
+                Some(mm_sense::llm::Protocol::Anthropic) => LlmProtocol::Anthropic,
+            };
+            let (url, model) = endpoint
+                .as_ref()
+                .map(|e| (e.url.clone(), e.model.clone()))
+                .unwrap_or_default();
+            let list: Vec<LlmTask> = [
+                (tasks.titles, LlmTask::Titles),
+                (tasks.labels, LlmTask::Labels),
+                (tasks.segments, LlmTask::Segments),
+            ]
+            .into_iter()
+            .filter(|(on, _)| *on)
+            .map(|(_, task)| task)
+            .collect();
+            SenseSettings::handle(ctx).update(ctx, |settings, ctx| {
+                let results = [
+                    settings.llm_protocol.set_value(protocol, ctx),
+                    settings.llm_url.set_value(url, ctx),
+                    settings.llm_model.set_value(model, ctx),
+                    settings.llm_tasks.set_value(list, ctx),
+                ];
+                for error in results.into_iter().filter_map(Result::err) {
+                    log::warn!("saving the language model's settings: {error}");
+                }
+            });
+        }
+        let offline = offline();
+        let Some(active) = self.active_mut() else {
+            return;
+        };
+        let ui_state = active.ui_state.clone();
+        let setup = (!offline).then(|| llm_setup(ctx, &ui_state)).flatten();
+        if let Some(active) = self.active_mut() {
+            active.llm = setup.clone();
+            active.llm_status.clear();
+            active.engine.send(Command::SenseLlm(setup));
+        }
+        ctx.emit(SessionEvent::SenseLlm(None));
+    }
+
+    fn change_llm(
+        &mut self,
+        change: impl FnOnce(&mut mm_sync::LlmSetup),
+        ctx: &mut ModelContext<Self>,
+    ) {
+        let Some(active) = self.active_mut() else {
+            return;
+        };
+        let Some(setup) = active.llm.as_mut() else {
+            return;
+        };
+        change(setup);
+        let setup = setup.clone();
+        active.engine.send(Command::SenseLlm(Some(setup)));
+        ctx.emit(SessionEvent::SenseLlm(None));
     }
 
     /// Saves a piece of UI state in the account's cache (`None` removes it).
@@ -472,6 +659,11 @@ impl Session {
         };
         let account_dir = self.servers_dir.join(&account_id);
         let ui_state = mm_cache::ui_state(&account_dir);
+        // Offline sends nothing anywhere, chat text to a model included.
+        let llm = (!config.offline)
+            .then(|| llm_setup(ctx, &ui_state))
+            .flatten();
+        config.sense_llm = llm.clone();
         let drafts = mm_cache::drafts(&account_dir)
             .into_iter()
             .filter(|draft| !draft.message.trim().is_empty())
@@ -507,6 +699,8 @@ impl Session {
             typing: TypingUsers::default(),
             typing_timer: false,
             ui_state,
+            llm,
+            llm_status: HashMap::new(),
         }));
         ctx.emit(SessionEvent::StateChanged);
     }
@@ -602,6 +796,14 @@ impl Session {
                 done,
                 total,
             } => ctx.emit(SessionEvent::SenseProgress(channel, done, total)),
+            Event::SenseLlm {
+                channel,
+                open,
+                error,
+            } => {
+                active.llm_status.insert(channel.clone(), (open, error));
+                ctx.emit(SessionEvent::SenseLlm(Some(channel)));
+            }
             Event::Connection(connection) => {
                 active.connection = connection;
                 // Back online after a drop: the WebSocket session resumes with the missed

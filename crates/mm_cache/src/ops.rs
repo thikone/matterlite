@@ -134,6 +134,16 @@ pub enum Op {
         model: String,
         vectors: Vec<(PostId, i64, Vec<u8>)>,
     },
+    /// A language model's answer, by the hash of its question (`mm_sense::llm::Prompt::key`;
+    /// MatterLite-Sense.md §10.2).
+    PutSenseLlm {
+        key: String,
+        model: String,
+        created_at: i64,
+        tokens_in: u64,
+        tokens_out: u64,
+        json: String,
+    },
     /// A chat's label set in place of the stored one; none removes it (MatterLite-Sense.md
     /// §7).
     PutSenseLabels {

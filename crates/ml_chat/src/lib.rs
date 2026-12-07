@@ -21,6 +21,7 @@ mod format;
 pub mod history;
 mod history_pane;
 mod label_editor;
+mod llm_editor;
 mod login_view;
 mod map_wrap;
 mod message;

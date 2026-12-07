@@ -21,6 +21,14 @@
 //! goes out as [`Event::SenseProgress`]. When every message has its vector, the embedding
 //! result replaces the no-model one. A model that fails to load or run leaves the worker
 //! analysing without one.
+//!
+//! With a language model (MatterLite-Sense.md §10), once the user has allowed sending chat
+//! text to its endpoint and for chats they haven't excluded: each chat's local result is
+//! shown with the model's answers there are (titles and topic names, `llm::apply_names`),
+//! and the questions still open are asked one at a time on a thread of their own
+//! ([`crate::sense_llm`]), the open chat's first. Answers are cached by their question's
+//! hash, in memory and in the cache. Three failures in a row pause the model until its
+//! setup changes.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -33,6 +41,7 @@ use async_channel::Sender as EventSender;
 use mm_cache::{Op, Writer};
 use mm_model::{ChannelId, PostId};
 use mm_sense::embedding::{EmbedError, TextEmbedder, from_f16, text_hash, to_f16};
+use mm_sense::llm::{self, Answer, Endpoint, Prompt};
 use mm_sense::{
     ChatModel, ChatSense, Correction, CorrectionKind, Corrections, Label, LabelChoice, LabelSet,
     Level, Message, Params, Rows, Source, StoredChat,
@@ -62,6 +71,37 @@ pub type EmbedderLoader = Box<dyn FnOnce() -> Result<Box<dyn TextEmbedder>, Embe
 /// Stored message vectors: by post, the hash of the text embedded and the half floats.
 pub type StoredVectors = HashMap<PostId, (i64, Vec<u8>)>;
 
+/// Which language-model tasks run (`sense.llm_tasks`, MatterLite-Sense.md §8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LlmTasks {
+    /// Segment titles and topic names.
+    pub titles: bool,
+    pub labels: bool,
+    pub segments: bool,
+}
+
+/// The language model, as the user set it up ([`crate::Command::SenseLlm`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LlmSetup {
+    pub endpoint: Endpoint,
+    pub tasks: LlmTasks,
+    /// The user allowed sending chat text to this endpoint (MatterLite-Sense.md §8,
+    /// "Privacy"): nothing is sent before.
+    pub consented: bool,
+    /// Chats the user keeps from the model.
+    pub excluded: HashSet<ChannelId>,
+}
+
+impl LlmSetup {
+    /// Whether `channel`'s text may go to the model.
+    pub fn allowed(&self, channel: &ChannelId) -> bool {
+        self.consented && !self.excluded.contains(channel)
+    }
+}
+
+/// Failures in a row after which the model is paused until its setup changes.
+const LLM_FAILURES: u32 = 3;
+
 /// A chat with more messages than this to embed shows the no-model result meanwhile (at
 /// about 3 ms a message, these take well under a second).
 const EMBED_AT_ONCE: usize = 200;
@@ -74,13 +114,22 @@ const OPEN_DELAY: Duration = Duration::from_millis(400);
 const BACKGROUND_DELAY: Duration = Duration::from_secs(3);
 
 pub(crate) enum Request {
-    /// The stored results, corrections, label sets and message vectors, once the cache is
-    /// open.
+    /// The stored results, corrections, label sets, message vectors and language-model
+    /// answers, once the cache is open.
     Load {
         stored: HashMap<ChannelId, StoredChat>,
         corrections: HashMap<ChannelId, Corrections>,
         labels: HashMap<ChannelId, LabelSet>,
         vectors: StoredVectors,
+        answers: HashMap<String, String>,
+    },
+    /// The language model's setup (none: off).
+    Llm(Option<LlmSetup>),
+    /// A question's answer from the language-model thread.
+    LlmAnswer {
+        key: String,
+        model: String,
+        result: Result<Answer, String>,
     },
     /// Posts of these chats were added or changed.
     Changed(Vec<ChannelId>),
@@ -117,10 +166,23 @@ impl SenseWorker {
         embedder: Option<EmbedderLoader>,
     ) -> SenseWorker {
         let (requests, receiver) = mpsc::channel();
+        let replies = requests.clone();
         let thread = std::thread::Builder::new()
             .name("sense".into())
             .spawn(move || {
                 Worker {
+                    replies,
+                    llm: None,
+                    llm_client: None,
+                    answers: HashMap::new(),
+                    locals: HashMap::new(),
+                    asking: Vec::new(),
+                    waiting: HashMap::new(),
+                    in_flight: None,
+                    paused: false,
+                    failed: HashSet::new(),
+                    failures: 0,
+                    open: HashMap::new(),
                     store,
                     results,
                     writer,
@@ -170,6 +232,25 @@ enum Embedding {
 }
 
 struct Worker {
+    /// The worker's own requests: the language-model thread answers through them.
+    replies: Sender<Request>,
+    llm: Option<LlmSetup>,
+    llm_client: Option<crate::sense_llm::LlmClient>,
+    /// Language-model answers by question key.
+    answers: HashMap<String, serde_json::Value>,
+    /// Each chat's result before the model's answers are put in (what the cache keeps).
+    locals: HashMap<ChannelId, Arc<ChatSense>>,
+    /// Questions to ask, in order, and the chats waiting for each.
+    asking: Vec<(ChannelId, String, Prompt)>,
+    waiting: HashMap<String, HashSet<ChannelId>>,
+    in_flight: Option<String>,
+    /// Paused after failures in a row, until the setup changes.
+    paused: bool,
+    /// Questions that got no answer this session, and the failures in a row.
+    failed: HashSet<String>,
+    failures: u32,
+    /// Open questions per chat, as last announced.
+    open: HashMap<ChannelId, usize>,
     store: SharedStore,
     results: SharedSense,
     writer: Option<Writer>,
@@ -237,10 +318,39 @@ impl Worker {
                 corrections,
                 labels,
                 vectors,
+                answers,
             } => {
                 self.vectors = vectors;
+                self.answers = answers
+                    .into_iter()
+                    .filter_map(|(key, json)| Some((key, serde_json::from_str(&json).ok()?)))
+                    .collect();
                 self.load(stored, corrections, labels);
             }
+            Request::Llm(setup) => {
+                if setup != self.llm {
+                    log::info!(
+                        "sense: language model {}",
+                        match &setup {
+                            Some(s) if s.consented => format!("{} allowed", s.endpoint.model_id()),
+                            Some(s) => format!("{} set up, not allowed yet", s.endpoint.model_id()),
+                            None => "off".to_owned(),
+                        }
+                    );
+                    self.llm = setup;
+                    self.asking.clear();
+                    self.waiting.clear();
+                    self.failed.clear();
+                    self.failures = 0;
+                    self.paused = false;
+                    let channels: Vec<ChannelId> = self.locals.keys().cloned().collect();
+                    for channel in channels {
+                        self.show(&channel);
+                    }
+                    self.ask_next();
+                }
+            }
+            Request::LlmAnswer { key, model, result } => self.on_answer(key, model, result),
             Request::Changed(channels) => {
                 for channel in channels {
                     self.mark(channel, now);
@@ -422,11 +532,11 @@ impl Worker {
             }
         }
         self.stored = stored;
-        let mut results = self.results.write().expect("sense lock");
         for (channel, sense) in shown {
-            results.insert(channel.clone(), Arc::new(sense));
-            let _ = self.events.try_send(Event::SenseUpdated { channel });
+            self.locals.insert(channel.clone(), Arc::new(sense));
+            self.show(&channel);
         }
+        self.ask_next();
     }
 
     /// The open chat when it is due, else the most recently active due chat.
@@ -616,15 +726,76 @@ impl Worker {
             sense.segments.len(),
             started.elapsed()
         );
-        if previous.as_deref() == Some(&sense) {
-            return;
+        let _ = previous;
+        if self.locals.get(channel).map(|local| local.as_ref()) != Some(&sense) {
+            if let Some(model) = self.models.get(channel) {
+                let stored = model.stored(&sense, now);
+                self.write(vec![Op::PutSense {
+                    channel: channel.clone(),
+                    chat: Box::new(stored),
+                }]);
+            }
+            self.locals.insert(channel.clone(), Arc::new(sense));
         }
-        if let Some(model) = self.models.get(channel) {
-            let stored = model.stored(&sense, now);
-            self.write(vec![Op::PutSense {
+        self.show(channel);
+        self.ask_next();
+    }
+
+    /// Shows `channel`'s local result with the language model's answers put in, when that
+    /// differs from what is shown; the questions still open join the queue.
+    fn show(&mut self, channel: &ChannelId) {
+        let Some(local) = self.locals.get(channel).cloned() else {
+            return;
+        };
+        let mut sense = local.as_ref().clone();
+        let mut open = 0;
+        let setup = self
+            .llm
+            .clone()
+            .filter(|s| !self.paused && s.allowed(channel));
+        if let Some(setup) = setup.filter(|s| s.tasks.titles) {
+            let messages: Vec<Message> = match self.models.get(channel) {
+                Some(model) => model.messages().to_vec(),
+                None => {
+                    let store = self.store.read().expect("store lock");
+                    messages_of(&store, channel)
+                }
+            };
+            if messages.len() == sense.posts.len() {
+                let answers = &self.answers;
+                let prompts = llm::apply_names(&mut sense, &messages, &setup.endpoint, &|key| {
+                    answers.get(key).cloned()
+                });
+                for prompt in prompts {
+                    let key = prompt.key(&setup.endpoint);
+                    if self.failed.contains(&key) {
+                        continue;
+                    }
+                    open += 1;
+                    let waiting = self.waiting.entry(key.clone()).or_default();
+                    if waiting.is_empty() && self.in_flight.as_ref() != Some(&key) {
+                        self.asking.push((channel.clone(), key.clone(), prompt));
+                    }
+                    waiting.insert(channel.clone());
+                }
+            }
+        }
+        if self.open.get(channel).copied().unwrap_or(0) != open {
+            self.open.insert(channel.clone(), open);
+            let _ = self.events.try_send(Event::SenseLlm {
                 channel: channel.clone(),
-                chat: Box::new(stored),
-            }]);
+                open,
+                error: None,
+            });
+        }
+        let shown = self
+            .results
+            .read()
+            .expect("sense lock")
+            .get(channel)
+            .cloned();
+        if shown.as_deref() == Some(&sense) {
+            return;
         }
         self.results
             .write()
@@ -633,6 +804,86 @@ impl Worker {
         let _ = self.events.try_send(Event::SenseUpdated {
             channel: channel.clone(),
         });
+    }
+
+    /// Sends the next question, the open chat's first, unless one is out.
+    fn ask_next(&mut self) {
+        if self.in_flight.is_some() {
+            return;
+        }
+        let Some(setup) = self.llm.clone().filter(|_| !self.paused) else {
+            return;
+        };
+        // Questions of chats that no longer want them (their segments changed) are dropped.
+        self.asking
+            .retain(|(_, key, _)| self.waiting.get(key).is_some_and(|w| !w.is_empty()));
+        let next = self
+            .asking
+            .iter()
+            .position(|(channel, _, _)| Some(channel) == self.active.as_ref())
+            .or((!self.asking.is_empty()).then_some(0));
+        let Some(next) = next else {
+            return;
+        };
+        let (_, key, prompt) = self.asking.remove(next);
+        let replies = self.replies.clone();
+        let client = self
+            .llm_client
+            .get_or_insert_with(|| crate::sense_llm::LlmClient::start(replies));
+        if client.send(crate::sense_llm::LlmJob {
+            key: key.clone(),
+            endpoint: setup.endpoint,
+            prompt,
+        }) {
+            self.in_flight = Some(key);
+        }
+    }
+
+    /// A question's answer: kept, written to the cache, and shown in the chats waiting for
+    /// it; failures in a row pause the model.
+    fn on_answer(&mut self, key: String, model: String, result: Result<Answer, String>) {
+        if self.in_flight.as_ref() == Some(&key) {
+            self.in_flight = None;
+        }
+        let channels = self.waiting.remove(&key).unwrap_or_default();
+        match result {
+            Ok(answer) => {
+                self.failures = 0;
+                self.write(vec![Op::PutSenseLlm {
+                    key: key.clone(),
+                    model,
+                    created_at: crate::engine::now_ms(),
+                    tokens_in: answer.tokens_in,
+                    tokens_out: answer.tokens_out,
+                    json: answer.data.to_string(),
+                }]);
+                self.answers.insert(key, answer.data);
+            }
+            Err(error) => {
+                self.failed.insert(key);
+                self.failures += 1;
+                if self.failures >= LLM_FAILURES {
+                    log::warn!("sense: the language model is paused after {LLM_FAILURES} failures");
+                    self.asking.clear();
+                    self.waiting.clear();
+                    let channels: Vec<ChannelId> = self.open.keys().cloned().collect();
+                    for channel in channels {
+                        self.open.insert(channel.clone(), 0);
+                        let _ = self.events.try_send(Event::SenseLlm {
+                            channel,
+                            open: 0,
+                            error: Some(error.clone()),
+                        });
+                    }
+                    self.paused = true;
+                    return;
+                }
+            }
+        }
+        for channel in channels {
+            self.show(&channel);
+        }
+        self.ask_next();
     }
 
     /// All chats' corrections and label sets to `sense.json` (written aside, then moved in

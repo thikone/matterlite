@@ -343,6 +343,7 @@ impl Engine {
             HashMap::new(),
             HashMap::new(),
             HashMap::new(),
+            HashMap::new(),
         );
         if self.config.sense
             && let Some(cache) = cache.as_mut()
@@ -369,6 +370,10 @@ impl Engine {
                         }),
                     None => HashMap::new(),
                 },
+                cache.sense_llm_answers().unwrap_or_else(|error| {
+                    log::error!("sense answers: {error}");
+                    HashMap::new()
+                }),
             );
         }
         if let Some(cache) = cache {
@@ -398,13 +403,18 @@ impl Engine {
                         })
                     }),
             );
-            let (stored, corrections, labels, vectors) = sense_load;
+            let (stored, corrections, labels, vectors, answers) = sense_load;
             worker.send(sense::Request::Load {
                 stored,
                 corrections,
                 labels,
                 vectors,
+                answers,
             });
+            // Never in offline mode: it sends nothing anywhere.
+            if !self.config.offline {
+                worker.send(sense::Request::Llm(self.config.sense_llm.clone()));
+            }
             if let Some(open) = &self.open_channel {
                 worker.send(sense::Request::Active(Some(open.clone())));
             }
@@ -1086,6 +1096,11 @@ impl Engine {
             Command::SenseCorrect { channel, change } => {
                 if let Some(sense) = &self.sense {
                     sense.send(sense::Request::Correct { channel, change });
+                }
+            }
+            Command::SenseLlm(setup) => {
+                if let Some(sense) = &self.sense {
+                    sense.send(sense::Request::Llm(setup));
                 }
             }
             Command::SenseLabels { channel, labels } => {

@@ -378,6 +378,26 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
             crate::sense::put_labels(conn, channel, labels.as_ref())?
         }
         Op::PutSenseVectors { model, vectors } => crate::sense::put_vectors(conn, model, vectors)?,
+        Op::PutSenseLlm {
+            key,
+            model,
+            created_at,
+            tokens_in,
+            tokens_out,
+            json,
+        } => {
+            use schema::sense_llm;
+            diesel::replace_into(sense_llm::table)
+                .values((
+                    sense_llm::key.eq(key),
+                    sense_llm::model.eq(model),
+                    sense_llm::created_at.eq(created_at),
+                    sense_llm::tokens_in.eq(*tokens_in as i64),
+                    sense_llm::tokens_out.eq(*tokens_out as i64),
+                    sense_llm::json.eq(json),
+                ))
+                .execute(conn)?;
+        }
     }
     Ok(())
 }

@@ -47,6 +47,57 @@ pub mod sense {
         Words,
     }
 
+    /// The language model's protocol (`sense.llm_protocol`, MatterLite-Sense.md §10.1).
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        Default,
+        Eq,
+        PartialEq,
+        Deserialize,
+        Serialize,
+        schemars::JsonSchema,
+        settings_value::SettingsValue,
+    )]
+    #[serde(rename_all = "snake_case")]
+    #[schemars(
+        description = "The language model's protocol.",
+        rename_all = "snake_case"
+    )]
+    pub enum LlmProtocol {
+        /// No language model.
+        #[default]
+        None,
+        /// OpenAI-compatible: LM Studio, Ollama, llama.cpp server, vLLM, cloud services.
+        Openai,
+        /// Anthropic's Messages API.
+        Anthropic,
+    }
+
+    /// A language-model task (`sense.llm_tasks`, MatterLite-Sense.md §8).
+    #[derive(
+        Clone,
+        Copy,
+        Debug,
+        Eq,
+        PartialEq,
+        Deserialize,
+        Serialize,
+        schemars::JsonSchema,
+        settings_value::SettingsValue,
+    )]
+    #[serde(rename_all = "snake_case")]
+    #[schemars(description = "A language-model task.", rename_all = "snake_case")]
+    pub enum LlmTask {
+        /// Segment titles and topic names.
+        Titles,
+        /// Labels of a chat with a label set.
+        Labels,
+        /// Segmentation and grouping.
+        Segments,
+    }
+
     define_settings_group!(SenseSettings, settings: [
         method: Method {
             type: SenseMethod,
@@ -55,6 +106,38 @@ pub mod sense {
             private: false,
             toml_path: "sense.method",
             description: "How chats are analysed: embedding (the bundled model; words while it is missing) or words (no model). Takes effect at the next start.",
+        },
+        llm_protocol: SenseLlmProtocol {
+            type: LlmProtocol,
+            default: LlmProtocol::None,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.llm_protocol",
+            description: "A language model for topic titles: none, openai (OpenAI-compatible, e.g. LM Studio) or anthropic. Chat text is sent only after you allow it.",
+        },
+        llm_url: SenseLlmUrl {
+            type: String,
+            default: String::new(),
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.llm_url",
+            description: "The language model's base URL, e.g. http://localhost:1234/v1; empty for Anthropic's own.",
+        },
+        llm_model: SenseLlmModel {
+            type: String,
+            default: String::new(),
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.llm_model",
+            description: "The model's name at the endpoint.",
+        },
+        llm_tasks: SenseLlmTasks {
+            type: Vec<LlmTask>,
+            default: vec![LlmTask::Titles],
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.llm_tasks",
+            description: "What the language model does: titles, labels, segments.",
         },
         show_map: ShowMap {
             type: bool,
@@ -91,7 +174,7 @@ pub mod sense {
     ]);
 }
 
-pub use sense::{SenseMethod, SenseSettings};
+pub use sense::{LlmProtocol, LlmTask, SenseMethod, SenseSettings};
 
 /// History settings (`[history]`, MatterLite-Calendar.md §14).
 pub mod history {

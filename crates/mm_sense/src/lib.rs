@@ -13,6 +13,7 @@ pub mod corrections;
 pub mod embedding;
 pub mod keyphrases;
 pub mod labels;
+pub mod llm;
 pub mod message;
 pub mod metrics;
 pub mod model;

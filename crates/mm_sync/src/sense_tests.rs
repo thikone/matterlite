@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use mm_model::{Channel, ChannelMember, PostList, User};
+use mm_sense::TitleSource;
 use mm_store::PageRequest;
 use serde_json::{Value, json};
 
@@ -103,6 +104,7 @@ fn load(worker: &SenseWorker, stored: HashMap<ChannelId, StoredChat>) {
         corrections: HashMap::new(),
         labels: HashMap::new(),
         vectors: HashMap::new(),
+        answers: HashMap::new(),
     });
 }
 
@@ -323,6 +325,7 @@ fn a_correction_newer_than_the_stored_result_is_applied_at_load() {
         .into(),
         labels: HashMap::new(),
         vectors: HashMap::new(),
+        answers: HashMap::new(),
     });
     updated(&s.events);
     // Shown at once with the split, then analysed again.
@@ -511,4 +514,124 @@ fn without_a_working_model_chats_are_analysed_without_one() {
     let after = sense(&s.results);
     s.worker.stop();
     assert_eq!(after.level, Level::Words);
+}
+
+/// A mock OpenAI-compatible server answering every question with `body` (its runtime kept
+/// alive with it), and the setup pointing at it.
+fn llm_server(
+    status: u16,
+    body: Value,
+) -> (tokio::runtime::Runtime, wiremock::MockServer, LlmSetup) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let server = runtime.block_on(async {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(wiremock::ResponseTemplate::new(status).set_body_json(body))
+            .mount(&server)
+            .await;
+        server
+    });
+    let setup = LlmSetup {
+        endpoint: mm_sense::llm::Endpoint {
+            protocol: mm_sense::llm::Protocol::OpenAi,
+            url: format!("{}/v1", server.uri()),
+            model: "test".into(),
+            api_key: None,
+        },
+        tasks: LlmTasks {
+            titles: true,
+            ..LlmTasks::default()
+        },
+        consented: false,
+        excluded: HashSet::new(),
+    };
+    (runtime, server, setup)
+}
+
+fn requests(runtime: &tokio::runtime::Runtime, server: &wiremock::MockServer) -> usize {
+    runtime
+        .block_on(server.received_requests())
+        .map_or(0, |r| r.len())
+}
+
+#[test]
+fn titles_come_from_the_language_model_once_it_is_allowed() {
+    let answer =
+        json!({"choices": [{"message": {"content": "{\"title\": \"Pumps and valves\"}"}}]});
+    let (runtime, server, llm) = llm_server(200, answer);
+    let s = setup(6);
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    // Set up but not allowed: nothing is sent.
+    s.worker.send(Request::Llm(Some(llm.clone())));
+    updated(&s.events);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(requests(&runtime, &server), 0);
+    assert!(
+        sense(&s.results)
+            .segments
+            .iter()
+            .all(|seg| seg.title_source != TitleSource::Llm)
+    );
+    // Allowed: titles, then topic names, as they come.
+    s.worker.send(Request::Llm(Some(LlmSetup {
+        consented: true,
+        ..llm.clone()
+    })));
+    let deadline = Instant::now() + WAIT;
+    let named = loop {
+        let sense = sense(&s.results);
+        if sense.specific.iter().any(|t| t.name == "Pumps and valves") {
+            break sense;
+        }
+        assert!(Instant::now() < deadline, "no topic names");
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert!(
+        named
+            .segments
+            .iter()
+            .all(|seg| seg.title == "Pumps and valves" && seg.title_source == TitleSource::Llm)
+    );
+    let asked = requests(&runtime, &server);
+    // An excluded chat goes back to its own titles and asks nothing more.
+    s.worker.send(Request::Llm(Some(LlmSetup {
+        consented: true,
+        excluded: ["c".into()].into(),
+        ..llm
+    })));
+    let deadline = Instant::now() + WAIT;
+    while sense(&s.results).segments[0].title_source == TitleSource::Llm {
+        assert!(Instant::now() < deadline, "still the model's titles");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.worker.stop();
+    assert_eq!(requests(&runtime, &server), asked);
+    // Identical segments ask once: one question per distinct excerpt, then the names.
+    assert!(asked <= 6 + 3 + 3, "{asked}");
+}
+
+#[test]
+fn a_failing_model_is_paused() {
+    let (runtime, server, llm) = llm_server(500, json!({"error": {"type": "server_error"}}));
+    let s = setup(6);
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    s.worker.send(Request::Llm(Some(LlmSetup {
+        consented: true,
+        ..llm
+    })));
+    let error = next(&s.events, |event| match event {
+        Event::SenseLlm {
+            error: Some(error), ..
+        } => Some(error.clone()),
+        _ => None,
+    });
+    std::thread::sleep(Duration::from_millis(300));
+    s.worker.stop();
+    assert_eq!(error, "HTTP 500 server_error");
+    assert_eq!(requests(&runtime, &server), 3);
 }
