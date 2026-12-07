@@ -4,10 +4,12 @@
 //! "Labels…": rows of name, description and the catch-all switch (exactly one), moved up and
 //! down with their buttons, "Copy from another chat" to start from an existing set. Saving
 //! sends the set ([`mm_sync::Command::SenseLabels`] through the pane) and the chat is
-//! relabelled; its segments stay.
+//! relabelled; its segments stay. With a language model allowed in the chat, "Suggest
+//! labels for Other" asks it for labels for the catch-all's segments; each can be added.
 
 use ml_editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
 use mm_model::ChannelId;
+use mm_sense::llm::Suggestion;
 use mm_sense::{Label, LabelSet};
 use ui_components::{Component as _, Options as _, button};
 use warp_core::ui::appearance::Appearance;
@@ -50,6 +52,20 @@ pub enum LabelEditorAction {
     Cancel,
     /// Removes the chat's label set: discovered topics again.
     Clear,
+    /// Asks the language model for labels for the catch-all's segments.
+    Suggest,
+    /// Adds a suggested label (by its position in the list).
+    TakeSuggestion(usize),
+}
+
+/// Where "Suggest labels" stands.
+#[derive(Clone, Debug, PartialEq)]
+enum Suggesting {
+    /// Offered: the model's name.
+    Offer(String),
+    Asking(String),
+    Got(Vec<Suggestion>),
+    Failed(String),
 }
 
 pub enum LabelEditorEvent {
@@ -57,6 +73,8 @@ pub enum LabelEditorEvent {
     Cancel,
     /// The set to save (none: removed); the editor is done.
     Save(Option<LabelSet>),
+    /// Asks the language model for labels for the catch-all's segments.
+    Suggest,
 }
 
 struct Row {
@@ -84,6 +102,9 @@ pub struct LabelEditor {
     links: Vec<MouseStateHandle>,
     save: button::Button,
     cancel: button::Button,
+    /// Suggestions from the language model; none when it isn't allowed here.
+    suggesting: Option<Suggesting>,
+    suggest_states: Vec<MouseStateHandle>,
 }
 
 impl Entity for LabelEditor {
@@ -93,15 +114,19 @@ impl Entity for LabelEditor {
 impl LabelEditor {
     /// The editor of `channel` (named `title`), starting from its `set`; without one, an empty
     /// label and the catch-all "Other".
+    /// `model` is the language model's name when it may be asked for suggestions here.
     pub fn new(
         channel: ChannelId,
         title: String,
         set: Option<LabelSet>,
         others: Vec<OtherSet>,
+        model: Option<String>,
         ctx: &mut ViewContext<Self>,
     ) -> Self {
         let had_set = set.is_some();
         let mut editor = LabelEditor {
+            suggesting: model.filter(|_| had_set).map(Suggesting::Offer),
+            suggest_states: (0..7).map(|_| MouseStateHandle::default()).collect(),
             channel,
             title,
             rows: Vec::new(),
@@ -313,6 +338,99 @@ impl LabelEditor {
         .finish()
     }
 
+    /// "Suggest labels for Other", then what the model proposes, each with "+ Add".
+    fn render_suggestions(&self, suggesting: &Suggesting, palette: &Palette) -> Box<dyn Element> {
+        let note = |text: String| {
+            Container::new(
+                Text::new(text, palette.font, palette.size - 3.)
+                    .with_color(palette.muted)
+                    .finish(),
+            )
+            .with_vertical_padding(3.)
+            .finish()
+        };
+        match suggesting {
+            Suggesting::Offer(model) => self.render_link(
+                &self.suggest_states[6],
+                format!("Suggest labels for the catch-all ({model})"),
+                LabelEditorAction::Suggest,
+                palette,
+            ),
+            Suggesting::Asking(model) => note(format!("Asking {model} for labels…")),
+            Suggesting::Failed(error) => note(format!("No suggestions: {error}")),
+            Suggesting::Got(list) if list.is_empty() => {
+                note("No suggestions: nothing in the catch-all calls for a label.".to_owned())
+            }
+            Suggesting::Got(list) => {
+                let mut column = Flex::column()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_child(note("Suggested for the catch-all's segments:".to_owned()));
+                for (k, s) in list.iter().enumerate().take(6) {
+                    let detail = format!(
+                        "{} ({} segment{})",
+                        s.description,
+                        s.segments.len(),
+                        if s.segments.len() == 1 { "" } else { "s" }
+                    );
+                    column.add_child(
+                        Flex::row()
+                            .with_main_axis_size(MainAxisSize::Max)
+                            .with_cross_axis_alignment(CrossAxisAlignment::Start)
+                            .with_spacing(6.)
+                            .with_child(
+                                Expanded::new(
+                                    1.,
+                                    Flex::column()
+                                        .with_child(
+                                            Text::new_inline(
+                                                s.name.clone(),
+                                                palette.font,
+                                                palette.size - 2.,
+                                            )
+                                            .with_color(palette.text)
+                                            .with_style(
+                                                Properties::default().weight(Weight::Medium),
+                                            )
+                                            .finish(),
+                                        )
+                                        .with_child(
+                                            Text::new(detail, palette.font, palette.size - 3.)
+                                                .with_color(palette.muted)
+                                                .finish(),
+                                        )
+                                        .finish(),
+                                )
+                                .finish(),
+                            )
+                            .with_child(self.render_link(
+                                &self.suggest_states[k],
+                                "+ Add".to_owned(),
+                                LabelEditorAction::TakeSuggestion(k),
+                                palette,
+                            ))
+                            .finish(),
+                    );
+                }
+                Container::new(column.finish())
+                    .with_vertical_padding(4.)
+                    .finish()
+            }
+        }
+    }
+
+    /// What the language model answered to "Suggest labels".
+    pub fn set_suggestions(
+        &mut self,
+        result: Result<Vec<Suggestion>, String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.suggesting = Some(match result {
+            Ok(list) => Suggesting::Got(list),
+            Err(error) => Suggesting::Failed(error),
+        });
+        ctx.notify();
+    }
+
     fn render_link(
         &self,
         state: &MouseStateHandle,
@@ -416,6 +534,9 @@ impl View for LabelEditor {
             ));
         }
         body.add_child(Container::new(links.finish()).with_margin_top(6.).finish());
+        if let Some(suggesting) = &self.suggesting {
+            body.add_child(self.render_suggestions(suggesting, &palette));
+        }
         if self.had_set {
             let k = self.links.len() - 1;
             body.add_child(self.render_link(
@@ -540,6 +661,37 @@ impl TypedActionView for LabelEditor {
             LabelEditorAction::Save => self.save(ctx),
             LabelEditorAction::Cancel => ctx.emit(LabelEditorEvent::Cancel),
             LabelEditorAction::Clear => ctx.emit(LabelEditorEvent::Save(None)),
+            LabelEditorAction::Suggest => {
+                if let Some(Suggesting::Offer(model)) = self.suggesting.take() {
+                    self.suggesting = Some(Suggesting::Asking(model));
+                    ctx.emit(LabelEditorEvent::Suggest);
+                }
+            }
+            LabelEditorAction::TakeSuggestion(k) => {
+                if let Some(Suggesting::Got(list)) = &mut self.suggesting
+                    && *k < list.len()
+                {
+                    let s = list.remove(*k);
+                    let row = self.make_row(
+                        &Label {
+                            name: s.name,
+                            description: s.description,
+                            catch_all: false,
+                        },
+                        ctx,
+                    );
+                    let at = self
+                        .rows
+                        .iter()
+                        .position(|r| r.catch_all)
+                        .unwrap_or(self.rows.len());
+                    self.rows.insert(at, row);
+                }
+                // All taken: nothing more to show.
+                if matches!(&self.suggesting, Some(Suggesting::Got(list)) if list.is_empty()) {
+                    self.suggesting = None;
+                }
+            }
         }
         ctx.notify();
     }

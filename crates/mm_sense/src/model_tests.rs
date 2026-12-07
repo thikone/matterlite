@@ -452,3 +452,43 @@ fn a_result_stored_at_another_level_is_analysed_again() {
     assert_eq!((again.level, model.since_full()), (Level::Embedding, 12));
     assert_eq!(again.segments.len(), 11);
 }
+
+#[test]
+fn a_language_models_labels_take_the_labellers_place() {
+    let set = labels();
+    let (mut model, before) = run_labelled(chat(12), Some(&set));
+    assert_eq!(before.segments[2].broad, 2);
+    let none = Corrections::default();
+    // Conversation 2 (gardens: the catch-all) filed under Food by the model.
+    let labels: HashMap<PostId, usize> = [(before.segments[2].first_post.clone(), 1)].into();
+    let after = model
+        .set_llm_labels(labels.clone(), &none, i64::MAX)
+        .unwrap();
+    assert_eq!(after.segments[2].broad, 1);
+    assert_eq!(after.specific[after.segments[2].specific].parent, Some(1));
+    assert_eq!(starts(&after), starts(&before));
+    // The same labels again change nothing.
+    assert!(model.set_llm_labels(labels, &none, i64::MAX).is_none());
+    // They survive updates and full analyses alike.
+    let updated = model.update(chat(13), &none, i64::MAX);
+    assert_eq!(updated.segments[2].broad, 1);
+    // The user's label still wins.
+    let corrections = Corrections {
+        labels: [(
+            before.segments[2].first_post.clone(),
+            LabelChoice {
+                label: "Plumbing".into(),
+                topic: None,
+            },
+        )]
+        .into(),
+        ..Corrections::default()
+    };
+    let mine = model.update(chat(13), &corrections, i64::MAX);
+    assert_eq!(mine.segments[2].broad, 0);
+    // Without them: the labeller's label again.
+    let back = model
+        .set_llm_labels(HashMap::new(), &none, i64::MAX)
+        .unwrap();
+    assert_eq!(back.segments[2].broad, 2);
+}

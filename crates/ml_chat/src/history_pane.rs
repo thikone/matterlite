@@ -442,6 +442,14 @@ impl HistoryPane {
             {
                 ctx.notify()
             }
+            SessionEvent::SenseSuggestions(channel, result) => {
+                if let Some(editor) = &me.label_editor
+                    && editor.as_ref(ctx).channel == *channel
+                {
+                    let result = result.clone();
+                    editor.update(ctx, |editor, ctx| editor.set_suggestions(result, ctx));
+                }
+            }
             SessionEvent::SenseProgress(channel, done, total) => {
                 if done < total {
                     me.embedding.insert(channel.clone(), (*done, *total));
@@ -787,11 +795,20 @@ impl HistoryPane {
             (name(&channel), others)
         };
         let set = self.sense.as_ref().and_then(|sense| sense.labels.clone());
+        // Suggestions where the model may read this chat.
+        let model = Session::as_ref(ctx)
+            .llm()
+            .filter(|setup| setup.allowed(&channel))
+            .map(|setup| setup.endpoint.model_name());
         let editor = ctx.add_typed_action_view(|ctx| {
-            LabelEditor::new(channel.clone(), title, set, others, ctx)
+            LabelEditor::new(channel.clone(), title, set, others, model, ctx)
         });
         ctx.subscribe_to_view(&editor, |me, editor, event, ctx| {
             let channel = editor.as_ref(ctx).channel.clone();
+            if let LabelEditorEvent::Suggest = event {
+                Session::as_ref(ctx).send(Command::SenseSuggest(channel));
+                return;
+            }
             if let LabelEditorEvent::Save(labels) = event {
                 log::info!(
                     "sense: label set of {channel} saved ({} labels)",

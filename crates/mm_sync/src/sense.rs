@@ -125,6 +125,8 @@ pub(crate) enum Request {
     },
     /// The language model's setup (none: off).
     Llm(Option<LlmSetup>),
+    /// Asks for labels for a chat's catch-all segments.
+    Suggest(ChannelId),
     /// A question's answer from the language-model thread.
     LlmAnswer {
         key: String,
@@ -183,6 +185,7 @@ impl SenseWorker {
                     failed: HashSet::new(),
                     failures: 0,
                     open: HashMap::new(),
+                    suggesting: HashMap::new(),
                     store,
                     results,
                     writer,
@@ -251,6 +254,8 @@ struct Worker {
     failures: u32,
     /// Open questions per chat, as last announced.
     open: HashMap<ChannelId, usize>,
+    /// Suggestion questions and the chat that asked.
+    suggesting: HashMap<String, ChannelId>,
     store: SharedStore,
     results: SharedSense,
     writer: Option<Writer>,
@@ -351,6 +356,7 @@ impl Worker {
                 }
             }
             Request::LlmAnswer { key, model, result } => self.on_answer(key, model, result),
+            Request::Suggest(channel) => self.suggest(channel),
             Request::Changed(channels) => {
                 for channel in channels {
                     self.mark(channel, now);
@@ -744,47 +750,90 @@ impl Worker {
     /// Shows `channel`'s local result with the language model's answers put in, when that
     /// differs from what is shown; the questions still open join the queue.
     fn show(&mut self, channel: &ChannelId) {
-        let Some(local) = self.locals.get(channel).cloned() else {
+        if !self.locals.contains_key(channel) {
             return;
-        };
-        let mut sense = local.as_ref().clone();
-        let mut open = 0;
+        }
         let setup = self
             .llm
             .clone()
             .filter(|s| !self.paused && s.allowed(channel));
-        if let Some(setup) = setup.filter(|s| s.tasks.titles) {
-            let messages: Vec<Message> = match self.models.get(channel) {
-                Some(model) => model.messages().to_vec(),
-                None => {
-                    let store = self.store.read().expect("store lock");
-                    messages_of(&store, channel)
-                }
-            };
-            if messages.len() == sense.posts.len() {
-                let answers = &self.answers;
-                let prompts = llm::apply_names(&mut sense, &messages, &setup.endpoint, &|key| {
-                    answers.get(key).cloned()
-                });
-                for prompt in prompts {
-                    let key = prompt.key(&setup.endpoint);
-                    if self.failed.contains(&key) {
-                        continue;
+        let messages: Vec<Message> = match self.models.get(channel) {
+            Some(model) => model.messages().to_vec(),
+            None => {
+                let store = self.store.read().expect("store lock");
+                messages_of(&store, channel)
+            }
+        };
+        let mut open: Vec<Prompt> = Vec::new();
+        // The model's labels first: they change the topics, which the names are made of.
+        let labelling = setup
+            .as_ref()
+            .filter(|s| s.tasks.labels)
+            .and_then(|s| Some((s, self.labels.get(channel)?.clone())));
+        let mut labels_open = false;
+        match (labelling, self.models.contains_key(channel)) {
+            (Some((setup, set)), true) => {
+                let local = self.locals[channel].clone();
+                let mut chosen: HashMap<PostId, usize> = HashMap::new();
+                if messages.len() == local.posts.len() {
+                    for prompt in llm::label_prompts(&local, &messages, &set, &setup.endpoint) {
+                        match self.answers.get(&prompt.key(&setup.endpoint)) {
+                            Some(answer) => {
+                                for (k, label) in
+                                    llm::read_labels(answer, &set, local.segments.len())
+                                {
+                                    chosen.insert(local.segments[k].first_post.clone(), label);
+                                }
+                            }
+                            None => {
+                                labels_open = true;
+                                open.push(prompt);
+                            }
+                        }
                     }
-                    open += 1;
-                    let waiting = self.waiting.entry(key.clone()).or_default();
-                    if waiting.is_empty() && self.in_flight.as_ref() != Some(&key) {
-                        self.asking.push((channel.clone(), key.clone(), prompt));
-                    }
-                    waiting.insert(channel.clone());
                 }
+                self.set_llm_labels(channel, chosen);
+            }
+            // A chat shown from the cache gets a model to take the labels.
+            (Some(_), false) => {
+                self.due.entry(channel.clone()).or_insert_with(Instant::now);
+            }
+            (None, _) => self.set_llm_labels(channel, HashMap::new()),
+        }
+        let Some(local) = self.locals.get(channel).cloned() else {
+            return;
+        };
+        let mut sense = local.as_ref().clone();
+        if let Some(setup) = setup.as_ref().filter(|s| s.tasks.titles)
+            && messages.len() == sense.posts.len()
+        {
+            let answers = &self.answers;
+            let names = llm::apply_names(&mut sense, &messages, &setup.endpoint, &|key| {
+                answers.get(key).cloned()
+            });
+            // Topic names wait for the labels.
+            open.extend(
+                names
+                    .into_iter()
+                    .filter(|p| !labels_open || p.task == llm::Task::Title),
+            );
+        }
+        let mut count = 0;
+        if let Some(setup) = &setup {
+            for prompt in open {
+                let key = prompt.key(&setup.endpoint);
+                if self.failed.contains(&key) {
+                    continue;
+                }
+                count += 1;
+                self.queue(channel, key, prompt, false);
             }
         }
-        if self.open.get(channel).copied().unwrap_or(0) != open {
-            self.open.insert(channel.clone(), open);
+        if self.open.get(channel).copied().unwrap_or(0) != count {
+            self.open.insert(channel.clone(), count);
             let _ = self.events.try_send(Event::SenseLlm {
                 channel: channel.clone(),
-                open,
+                open: count,
                 error: None,
             });
         }
@@ -804,6 +853,86 @@ impl Worker {
         let _ = self.events.try_send(Event::SenseUpdated {
             channel: channel.clone(),
         });
+    }
+
+    /// A question `channel` waits for, asked once however many chats wait for it; `first`
+    /// puts it at the front.
+    fn queue(&mut self, channel: &ChannelId, key: String, prompt: Prompt, first: bool) {
+        let waiting = self.waiting.entry(key.clone()).or_default();
+        if waiting.is_empty() && self.in_flight.as_ref() != Some(&key) {
+            let entry = (channel.clone(), key, prompt);
+            if first {
+                self.asking.insert(0, entry);
+            } else {
+                self.asking.push(entry);
+            }
+        }
+        waiting.insert(channel.clone());
+    }
+
+    /// The model's labels into the chat's model; a changed result is stored and becomes the
+    /// local one.
+    fn set_llm_labels(&mut self, channel: &ChannelId, labels: HashMap<PostId, usize>) {
+        let corrections = self.corrections.get(channel).cloned().unwrap_or_default();
+        let now = crate::engine::now_ms();
+        let Some(model) = self.models.get_mut(channel) else {
+            return;
+        };
+        if let Some(sense) = model.set_llm_labels(labels, &corrections, now) {
+            let stored = model.stored(&sense, now);
+            self.write(vec![Op::PutSense {
+                channel: channel.clone(),
+                chat: Box::new(stored),
+            }]);
+            self.locals.insert(channel.clone(), Arc::new(sense));
+        }
+    }
+
+    /// Asks for labels for the catch-all's segments ("Suggest labels"); the answer goes out
+    /// as [`Event::SenseSuggestions`], at once when it is cached.
+    fn suggest(&mut self, channel: ChannelId) {
+        let reply = |me: &Self, result: Result<Vec<llm::Suggestion>, String>| {
+            let _ = me.events.try_send(Event::SenseSuggestions {
+                channel: channel.clone(),
+                result,
+            });
+        };
+        let Some(setup) = self
+            .llm
+            .clone()
+            .filter(|s| !self.paused && s.allowed(&channel))
+        else {
+            return reply(
+                self,
+                Err("the language model isn't allowed here".to_owned()),
+            );
+        };
+        let (Some(local), Some(set)) = (self.locals.get(&channel), self.labels.get(&channel))
+        else {
+            return reply(self, Err("the chat has no label set".to_owned()));
+        };
+        let messages: Vec<Message> = match self.models.get(&channel) {
+            Some(model) => model.messages().to_vec(),
+            None => {
+                let store = self.store.read().expect("store lock");
+                messages_of(&store, &channel)
+            }
+        };
+        let Some(prompt) = (messages.len() == local.posts.len())
+            .then(|| llm::suggest_prompt(local, &messages, set))
+            .flatten()
+        else {
+            return reply(self, Ok(Vec::new()));
+        };
+        let key = prompt.key(&setup.endpoint);
+        if let Some(answer) = self.answers.get(&key) {
+            let suggestions = llm::read_suggestions(answer, set);
+            return reply(self, Ok(suggestions));
+        }
+        self.failed.remove(&key);
+        self.suggesting.insert(key.clone(), channel.clone());
+        self.queue(&channel, key, prompt, true);
+        self.ask_next();
     }
 
     /// Sends the next question, the open chat's first, unless one is out.
@@ -846,6 +975,16 @@ impl Worker {
             self.in_flight = None;
         }
         let channels = self.waiting.remove(&key).unwrap_or_default();
+        if let Some(channel) = self.suggesting.remove(&key) {
+            let result = match (&result, self.labels.get(&channel)) {
+                (Ok(answer), Some(set)) => Ok(llm::read_suggestions(&answer.data, set)),
+                (Ok(_), None) => Ok(Vec::new()),
+                (Err(error), _) => Err(error.clone()),
+            };
+            let _ = self
+                .events
+                .try_send(Event::SenseSuggestions { channel, result });
+        }
         match result {
             Ok(answer) => {
                 self.failures = 0;

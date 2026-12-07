@@ -314,6 +314,9 @@ pub enum Command {
         channel: ChannelId,
         change: SenseChange,
     },
+    /// Asks the language model for labels for a chat's catch-all segments; answered with
+    /// [`Event::SenseSuggestions`] (MatterLite-Sense.md §7).
+    SenseSuggest(ChannelId),
     /// Sets up the language model for Sense (none: off); the chats are shown with its answers
     /// and the open questions asked (MatterLite-Sense.md §10).
     SenseLlm(Option<LlmSetup>),
@@ -365,6 +368,12 @@ pub enum Event {
     /// A chat's topic analysis changed: read it with [`EngineHandle::sense`].
     SenseUpdated {
         channel: ChannelId,
+    },
+    /// Labels the language model proposes for a chat's catch-all segments
+    /// ([`Command::SenseSuggest`]), or why there are none.
+    SenseSuggestions {
+        channel: ChannelId,
+        result: Result<Vec<mm_sense::llm::Suggestion>, String>,
     },
     /// A chat's questions to the language model still open, or why the model was paused.
     SenseLlm {

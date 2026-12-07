@@ -72,6 +72,9 @@ pub struct ChatModel {
     /// labels new segments.
     labels: Option<LabelSet>,
     labeller: Option<Labeller>,
+    /// A language model's labels, by segment's first post (MatterLite-Sense.md §8): they
+    /// take the place of the labeller's.
+    llm_labels: HashMap<PostId, usize>,
     stats: Stats,
     /// Boundaries before the user's corrections.
     automatic: Vec<bool>,
@@ -213,6 +216,7 @@ impl ChatModel {
             lexical,
             labels,
             labeller: None,
+            llm_labels: HashMap::new(),
             stats,
             automatic,
             names,
@@ -250,7 +254,17 @@ impl ChatModel {
                     .map(|s| self.terms[s.start..s.end].concat())
                     .collect();
                 let (labeller, labelled) = Labeller::fit(&docs, set, true);
-                let broad: Vec<usize> = labelled.iter().map(|l| l.label).collect();
+                let broad: Vec<usize> = spans
+                    .iter()
+                    .zip(&labelled)
+                    .map(|(s, l)| {
+                        self.llm_labels
+                            .get(&self.messages[s.start].id)
+                            .copied()
+                            .filter(|&k| k < set.len())
+                            .unwrap_or(l.label)
+                    })
+                    .collect();
                 let (specific, _) =
                     topics::label_topics(spans, &centred, &broad, p.max_specific, p.min_messages);
                 (broad, specific, Some(labeller))
@@ -374,6 +388,24 @@ impl ChatModel {
     /// Which method produced it.
     pub fn level(&self) -> Level {
         self.level
+    }
+
+    /// Takes a language model's labels (by segment's first post; empty: none), and the
+    /// result when that changed the topics.
+    pub fn set_llm_labels(
+        &mut self,
+        labels: HashMap<PostId, usize>,
+        corrections: &Corrections,
+        now: i64,
+    ) -> Option<ChatSense> {
+        if labels == self.llm_labels {
+            return None;
+        }
+        let previous = self.snapshot(corrections, now);
+        self.llm_labels = labels;
+        self.labels.as_ref()?;
+        self.assign_topics(Some(&previous));
+        Some(self.snapshot(corrections, now))
     }
 
     /// The chat's label set.
@@ -534,6 +566,7 @@ impl ChatModel {
             lexical,
             labels: labels.cloned(),
             labeller: None,
+            llm_labels: HashMap::new(),
             stats,
             automatic,
             names,
@@ -696,8 +729,14 @@ impl ChatModel {
             now,
             Some(&previous),
         );
+        // The model's labels stay with their segments' first posts.
+        let llm_labels = std::mem::take(&mut self.llm_labels);
         *self = model;
-        sense
+        if llm_labels.is_empty() {
+            return sense;
+        }
+        self.set_llm_labels(llm_labels, corrections, now)
+            .unwrap_or(sense)
     }
 
     /// Boundaries again around the `dirty` messages, then the segments: unchanged ones keep
@@ -784,9 +823,14 @@ impl ChatModel {
         let v = topics::centred_vector(span, &self.vectors, &self.weights, &self.mean);
         let (broad, specific) = match &self.labeller {
             Some(labeller) => {
-                let label = labeller
-                    .label(self.terms[span.start..span.end].iter().flatten())
-                    .label;
+                let label = match self.llm_labels.get(&self.messages[span.start].id) {
+                    Some(&label) => label,
+                    None => {
+                        labeller
+                            .label(self.terms[span.start..span.end].iter().flatten())
+                            .label
+                    }
+                };
                 let nearest = self
                     .centroids
                     .iter()

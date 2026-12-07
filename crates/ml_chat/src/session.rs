@@ -138,6 +138,11 @@ pub enum SessionEvent {
     SenseProgress(mm_model::ChannelId, usize, usize),
     /// The language model's state changed for a chat ([`Session::llm_status`]) or in all.
     SenseLlm(Option<mm_model::ChannelId>),
+    /// Labels the language model proposes for a chat's catch-all, or why there are none.
+    SenseSuggestions(
+        mm_model::ChannelId,
+        Result<Vec<mm_sense::llm::Suggestion>, String>,
+    ),
     /// A chat's topic focus changed ([`Session::focus`]).
     FocusChanged(mm_model::ChannelId),
     Error(String),
@@ -796,6 +801,9 @@ impl Session {
                 done,
                 total,
             } => ctx.emit(SessionEvent::SenseProgress(channel, done, total)),
+            Event::SenseSuggestions { channel, result } => {
+                ctx.emit(SessionEvent::SenseSuggestions(channel, result))
+            }
             Event::SenseLlm {
                 channel,
                 open,

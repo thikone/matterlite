@@ -1098,6 +1098,11 @@ impl Engine {
                     sense.send(sense::Request::Correct { channel, change });
                 }
             }
+            Command::SenseSuggest(channel) => {
+                if let Some(sense) = &self.sense {
+                    sense.send(sense::Request::Suggest(channel));
+                }
+            }
             Command::SenseLlm(setup) => {
                 if let Some(sense) = &self.sense {
                     sense.send(sense::Request::Llm(setup));

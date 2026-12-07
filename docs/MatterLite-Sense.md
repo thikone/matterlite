@@ -597,7 +597,11 @@ As built (M5 step 7, `mm_sense::labels`, `label_editor.rs`):
 - "New label…" in the divider's "Set label…" adds a label before the catch-all.
 - Removing the set gives back the discovered topics with their earlier numbers.
 - The sets are exported to `sense.json` with the corrections.
-- Embedding labels and suggestions wait for steps 8 and 9.
+- Embedding labels wait for the embedding labeller (not in step 8).
+- With a language model (M5 step 9b), "Suggest labels for the catch-all (<model>)" appears
+  in the editor where the model may read the chat; each suggestion has "+ Add". The
+  model's labels take the labeller's place segment by segment
+  (`ChatModel::set_llm_labels`), and the user's labels still win.
 
 ---
 

@@ -36,6 +36,7 @@ pub enum LlmEditorAction {
     /// None, OpenAI-compatible, Anthropic.
     Protocol(Option<Protocol>),
     ToggleTitles,
+    ToggleLabels,
     Save,
     Cancel,
 }
@@ -58,8 +59,8 @@ pub struct LlmEditor {
     /// A key is stored: an empty field keeps it.
     has_key: bool,
     tasks: LlmTasks,
-    /// None, OpenAI, Anthropic, titles.
-    states: [MouseStateHandle; 4],
+    /// None, OpenAI, Anthropic, titles, labels.
+    states: [MouseStateHandle; 5],
     save: button::Button,
     cancel: button::Button,
 }
@@ -286,39 +287,56 @@ impl View for LlmEditor {
             column.add_child(heading("API key"));
             column.add_child(field(&self.key));
             column.add_child(heading("Tasks"));
-            let on = self.tasks.titles;
-            column.add_child(
-                Hoverable::new(self.states[3].clone(), move |_| {
-                    let mut tick = Container::new(Empty::new().finish())
-                        .with_border(Border::all(1.).with_border_color(if on {
-                            accent
-                        } else {
-                            muted
-                        }))
-                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(2.)));
-                    if on {
-                        tick = tick.with_background_color(accent);
-                    }
-                    Flex::row()
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_spacing(6.)
-                        .with_child(
-                            ConstrainedBox::new(tick.finish())
-                                .with_width(11.)
-                                .with_height(11.)
+            let checkbox =
+                |state: &MouseStateHandle, label: &str, on: bool, action: LlmEditorAction| {
+                    let label = label.to_owned();
+                    Hoverable::new(state.clone(), move |_| {
+                        let mut tick = Container::new(Empty::new().finish())
+                            .with_border(Border::all(1.).with_border_color(if on {
+                                accent
+                            } else {
+                                muted
+                            }))
+                            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(2.)));
+                        if on {
+                            tick = tick.with_background_color(accent);
+                        }
+                        Container::new(
+                            Flex::row()
+                                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                                .with_spacing(6.)
+                                .with_child(
+                                    ConstrainedBox::new(tick.finish())
+                                        .with_width(11.)
+                                        .with_height(11.)
+                                        .finish(),
+                                )
+                                .with_child(
+                                    Text::new_inline(label.clone(), font, size - 2.)
+                                        .with_color(text)
+                                        .finish(),
+                                )
                                 .finish(),
                         )
-                        .with_child(
-                            Text::new_inline("Titles and topic names".to_owned(), font, size - 2.)
-                                .with_color(text)
-                                .finish(),
-                        )
+                        .with_vertical_padding(2.)
                         .finish()
-                })
-                .with_cursor(Cursor::PointingHand)
-                .on_click(|ctx, _, _| ctx.dispatch_typed_action(LlmEditorAction::ToggleTitles))
-                .finish(),
-            );
+                    })
+                    .with_cursor(Cursor::PointingHand)
+                    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action))
+                    .finish()
+                };
+            column.add_child(checkbox(
+                &self.states[3],
+                "Titles and topic names",
+                self.tasks.titles,
+                LlmEditorAction::ToggleTitles,
+            ));
+            column.add_child(checkbox(
+                &self.states[4],
+                "Labels, in chats with a label set",
+                self.tasks.labels,
+                LlmEditorAction::ToggleLabels,
+            ));
             column.add_child(
                 Container::new(
                     Text::new(PRIVACY, font, size - 3.)
@@ -376,6 +394,7 @@ impl TypedActionView for LlmEditor {
                 }
             }
             LlmEditorAction::ToggleTitles => self.tasks.titles = !self.tasks.titles,
+            LlmEditorAction::ToggleLabels => self.tasks.labels = !self.tasks.labels,
             LlmEditorAction::Save => self.save(ctx),
             LlmEditorAction::Cancel => ctx.emit(LlmEditorEvent::Cancel),
         }

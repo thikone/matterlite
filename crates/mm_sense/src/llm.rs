@@ -412,10 +412,9 @@ pub fn apply_names(
     answer: &dyn Fn(&str) -> Option<Value>,
 ) -> Vec<Prompt> {
     let mut open = Vec::new();
-    let named = |prompt: &Prompt| -> Option<String> {
-        answer(&prompt.key(endpoint))
-            .map(|a| clean_name(&a))
-            .filter(|n| !n.is_empty())
+    // Answered: the name, or none when the answer has none (asked once, not again).
+    let named = |prompt: &Prompt| -> Option<Option<String>> {
+        answer(&prompt.key(endpoint)).map(|a| Some(clean_name(&a)).filter(|n| !n.is_empty()))
     };
     for s in &mut sense.segments {
         if matches!(s.title_source, TitleSource::User | TitleSource::Text) {
@@ -424,10 +423,11 @@ pub fn apply_names(
         let keywords: Vec<String> = s.analysed.title.split(" · ").map(str::to_owned).collect();
         let prompt = title_prompt(messages, s.span, &keywords);
         match named(&prompt) {
-            Some(title) => {
+            Some(Some(title)) => {
                 s.title = title;
                 s.title_source = TitleSource::Llm;
             }
+            Some(None) => {}
             None => open.push(prompt),
         }
     }
@@ -451,7 +451,8 @@ pub fn apply_names(
             .collect();
         let prompt = topic_prompt(&titles);
         match named(&prompt) {
-            Some(name) => names.push((t, name)),
+            Some(Some(name)) => names.push((t, name)),
+            Some(None) => {}
             None => open.push(prompt),
         }
     }
@@ -484,7 +485,8 @@ pub fn apply_names(
         }
         let prompt = topic_prompt(&titles);
         match named(&prompt) {
-            Some(name) => names.push((b, name)),
+            Some(Some(name)) => names.push((b, name)),
+            Some(None) => {}
             None => open.push(prompt),
         }
     }
@@ -535,6 +537,249 @@ pub fn clean_name(answer: &Value) -> String {
         .take(6)
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+// ---------------------------------------------------------------------------------------------
+// Labels and suggestions (`sense/fixed_labels.py`)
+// ---------------------------------------------------------------------------------------------
+
+const ASSIGN_SYSTEM: &str = "You file the segments of a chat under labels the user chose.
+Give every segment exactly one label from the list. Use the catch-all label only when no other label fits.";
+
+const SUGGEST_SYSTEM: &str = "The user files the segments of a chat under their own labels. The segments below did not fit any of them.
+Propose up to 6 new labels that would cover most of these segments, each with a short description in the style of the existing ones, and the ids of the segments it would take.
+Do not propose labels that overlap the existing ones; leave segments that are one-offs or small talk out.";
+
+/// Other messages a labelling row shows besides the first (`DETAIL`: Haiku 0.47 with names,
+/// 0.58 with descriptions, 0.69 with both and three messages).
+const DETAIL: usize = 3;
+
+/// The UTC date of `ms` since the epoch, "2026-11-09".
+fn date(ms: i64) -> String {
+    // Howard Hinnant's civil_from_days.
+    let z = ms.div_euclid(86_400_000) + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+fn one_line(text: &str, max: usize) -> String {
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(max)
+        .collect()
+}
+
+/// One row per segment `k`: "k | date | size | title | first message", and with `detail`
+/// that many of its longest other messages in time order (`_listing`). Titles are the
+/// analysis's, so a question doesn't wait for the model's titles.
+fn listing(sense: &ChatSense, messages: &[Message], ids: &[usize], detail: usize) -> String {
+    let rows: Vec<String> = ids
+        .iter()
+        .map(|&k| {
+            let s = &sense.segments[k];
+            let span = s.span;
+            let mut row = format!(
+                "{k} | {} | {} msgs | {} | {}",
+                date(messages[span.start].at),
+                span.len(),
+                one_line(&s.analysed.title, 120),
+                one_line(&messages[span.start].text, 120)
+            );
+            if detail > 0 {
+                let mut longest: Vec<usize> = (span.start + 1..span.end).collect();
+                longest.sort_by_key(|&i| {
+                    std::cmp::Reverse(crate::text::word_count(&messages[i].text))
+                });
+                longest.truncate(detail);
+                longest.sort_unstable();
+                let more: Vec<String> = longest
+                    .iter()
+                    .map(|&i| one_line(&messages[i].text, 100))
+                    .collect();
+                if !more.is_empty() {
+                    row.push_str(&format!(" | {}", more.join(" / ")));
+                }
+            }
+            row
+        })
+        .collect();
+    let head = if detail > 0 {
+        "id | date | size | title | first message | other messages"
+    } else {
+        "id | date | size | title | first message"
+    };
+    format!("Segments ({head}):\n{}", rows.join("\n"))
+}
+
+/// The labels as the prompts list them: "- name: description".
+fn label_lines(set: &crate::labels::LabelSet) -> String {
+    set.labels
+        .iter()
+        .map(|l| {
+            if l.description.trim().is_empty() {
+                format!("- {}", l.name)
+            } else {
+                format!("- {}: {}", l.name, l.description.trim())
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The questions labelling the chat's segments with its label set: batches of
+/// [`Endpoint::label_batch`] segments in order, so a new segment at the end changes only the
+/// last batch's question. Each row shows its title, first message and three longest others.
+pub fn label_prompts(
+    sense: &ChatSense,
+    messages: &[Message],
+    set: &crate::labels::LabelSet,
+    endpoint: &Endpoint,
+) -> Vec<Prompt> {
+    let names: Vec<&str> = set.labels.iter().map(|l| l.name.as_str()).collect();
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "assignments": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "segment": {"type": "integer"},
+                        "label": {"type": "string", "enum": names},
+                    },
+                    "required": ["segment", "label"],
+                    "additionalProperties": false,
+                },
+            },
+        },
+        "required": ["assignments"],
+        "additionalProperties": false,
+    });
+    let ids: Vec<usize> = (0..sense.segments.len()).collect();
+    ids.chunks(endpoint.label_batch().max(1))
+        .map(|batch| Prompt {
+            task: Task::Labels,
+            system: ASSIGN_SYSTEM.to_owned(),
+            user: format!(
+                "Labels:\n{}\n\n{}",
+                label_lines(set),
+                listing(sense, messages, batch, DETAIL)
+            ),
+            schema: schema.clone(),
+        })
+        .collect()
+}
+
+/// The labels a labelling answer gives: (segment, label position), for segments of
+/// `0..segments` and labels of the set.
+pub fn read_labels(
+    answer: &Value,
+    set: &crate::labels::LabelSet,
+    segments: usize,
+) -> Vec<(usize, usize)> {
+    answer["assignments"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            let k = usize::try_from(a["segment"].as_u64()?).ok()?;
+            let label = set.position(a["label"].as_str()?)?;
+            (k < segments).then_some((k, label))
+        })
+        .collect()
+}
+
+/// A label the model proposes for the catch-all's segments.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Suggestion {
+    pub name: String,
+    pub description: String,
+    /// The segments it would take.
+    pub segments: Vec<usize>,
+}
+
+/// The question asking for new labels for the catch-all's segments; none when it has none.
+pub fn suggest_prompt(
+    sense: &ChatSense,
+    messages: &[Message],
+    set: &crate::labels::LabelSet,
+) -> Option<Prompt> {
+    let catch_all = set.catch_all()?;
+    let other: Vec<usize> = (0..sense.segments.len())
+        .filter(|&k| sense.segments[k].broad == catch_all)
+        .collect();
+    if other.is_empty() {
+        return None;
+    }
+    Some(Prompt {
+        task: Task::Suggest,
+        system: SUGGEST_SYSTEM.to_owned(),
+        user: format!(
+            "Existing labels:\n{}\n\n{}",
+            label_lines(set),
+            listing(sense, messages, &other, 0)
+        ),
+        schema: json!({
+            "type": "object",
+            "properties": {
+                "labels": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string"},
+                            "description": {"type": "string"},
+                            "segments": {"type": "array", "items": {"type": "integer"}},
+                        },
+                        "required": ["name", "description", "segments"],
+                        "additionalProperties": false,
+                    },
+                },
+            },
+            "required": ["labels"],
+            "additionalProperties": false,
+        }),
+    })
+}
+
+/// The suggestions in an answer: at most six, named, not the name of an existing label.
+pub fn read_suggestions(answer: &Value, set: &crate::labels::LabelSet) -> Vec<Suggestion> {
+    answer["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|l| {
+            let name = clean_name(&json!({"name": l["name"].as_str()?}));
+            let taken = set
+                .labels
+                .iter()
+                .any(|existing| existing.name.eq_ignore_ascii_case(&name));
+            (!name.is_empty() && !taken).then(|| Suggestion {
+                name,
+                description: l["description"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .trim()
+                    .to_owned(),
+                segments: l["segments"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|k| usize::try_from(k.as_u64()?).ok())
+                    .collect(),
+            })
+        })
+        .take(6)
+        .collect()
 }
 
 #[cfg(test)]

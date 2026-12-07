@@ -259,6 +259,22 @@ fn names_come_in_titles_then_topics_then_broad_topics() {
     }
     let (named, open) = run(&answers);
     assert!(open.is_empty());
+    // An answer without a name is an answer: the analysis's title stays, nothing is asked.
+    let mut blank = answers.clone();
+    let first = title_prompt(
+        &messages,
+        sense.segments[0].span,
+        &sense.segments[0]
+            .analysed
+            .title
+            .split(" · ")
+            .map(str::to_owned)
+            .collect::<Vec<_>>(),
+    );
+    blank.insert(first.key(&endpoint), json!({"title": ""}));
+    let (kept, open) = run(&blank);
+    assert!(open.iter().all(|p| p.task != Task::Title));
+    assert_eq!(kept.segments[0].title, sense.segments[0].title);
     assert!(
         named
             .specific
@@ -273,4 +289,109 @@ fn names_come_in_titles_then_topics_then_broad_topics() {
             .filter(|t| !t.segments.is_empty())
             .all(|t| t.name.starts_with("Group"))
     );
+}
+
+fn label_set() -> crate::LabelSet {
+    let label = |name: &str, description: &str, catch_all: bool| crate::Label {
+        name: name.into(),
+        description: description.into(),
+        catch_all,
+    };
+    crate::LabelSet {
+        labels: vec![
+            label("Plumbing", "pump valve tank", false),
+            label("Food", "pizza cheese", false),
+            label("Other", "", true),
+        ],
+    }
+}
+
+#[test]
+fn dates_are_utc_days() {
+    assert_eq!(date(0), "1970-01-01");
+    assert_eq!(date(1_762_646_400_000), "2025-11-09");
+    assert_eq!(date(951_782_400_000), "2000-02-29");
+    assert_eq!(date(-86_400_000), "1969-12-31");
+}
+
+#[test]
+fn labelling_asks_in_batches_with_descriptions_and_excerpts() {
+    let messages = chat();
+    let sense = crate::analyse_words(
+        &messages,
+        &crate::Corrections::default(),
+        &crate::Params::default(),
+        i64::MAX,
+    );
+    let set = label_set();
+    let small = Endpoint {
+        protocol: Protocol::OpenAi,
+        ..openai()
+    };
+    let prompts = label_prompts(&sense, &messages, &set, &small);
+    // 9 segments fit one batch of 100.
+    assert_eq!(prompts.len(), 1);
+    let p = &prompts[0];
+    assert!(
+        p.user
+            .starts_with("Labels:\n- Plumbing: pump valve tank\n- Food: pizza cheese\n- Other\n")
+    );
+    assert!(p.user.contains("other messages"));
+    assert!(p.user.contains("\n0 | 1970-01-01 | 12 msgs | "));
+    assert_eq!(
+        p.schema["properties"]["assignments"]["items"]["properties"]["label"]["enum"],
+        json!(["Plumbing", "Food", "Other"])
+    );
+    // Answers outside the segments or the labels are left out.
+    let answer = json!({"assignments": [
+        {"segment": 0, "label": "Plumbing"},
+        {"segment": 1, "label": "Food"},
+        {"segment": 99, "label": "Food"},
+        {"segment": 2, "label": "Gardens"},
+    ]});
+    assert_eq!(
+        read_labels(&answer, &set, sense.segments.len()),
+        [(0, 0), (1, 1)]
+    );
+}
+
+#[test]
+fn suggestions_are_asked_for_the_catch_alls_segments() {
+    let messages = chat();
+    let set = label_set();
+    let mut sense = crate::analyse_words(
+        &messages,
+        &crate::Corrections::default(),
+        &crate::Params::default(),
+        i64::MAX,
+    );
+    // The gardening conversations in the catch-all.
+    for (k, s) in sense.segments.iter_mut().enumerate() {
+        s.broad = if k % 3 == 2 { 2 } else { k % 3 };
+    }
+    let other: Vec<usize> = (0..sense.segments.len()).filter(|k| k % 3 == 2).collect();
+    let p = suggest_prompt(&sense, &messages, &set).unwrap();
+    assert!(p.user.starts_with("Existing labels:\n- Plumbing"));
+    let rows = p.user.lines().filter(|l| l.contains(" msgs | ")).count();
+    assert_eq!(rows, other.len());
+    let answer = json!({"labels": [
+        {"name": "Gardening", "description": "hedge frost compost", "segments": [2, 5]},
+        {"name": "food", "description": "taken", "segments": []},
+        {"name": "", "description": "unnamed", "segments": []},
+    ]});
+    assert_eq!(
+        read_suggestions(&answer, &set),
+        [Suggestion {
+            name: "Gardening".into(),
+            description: "hedge frost compost".into(),
+            segments: vec![2, 5],
+        }]
+    );
+    // Nothing in the catch-all: nothing to ask.
+    let everything = crate::LabelSet {
+        labels: vec![label_set().labels[2].clone()],
+    };
+    let mut none = sense.clone();
+    none.segments.iter_mut().for_each(|s| s.broad = 9);
+    assert!(suggest_prompt(&none, &messages, &everything).is_none());
 }

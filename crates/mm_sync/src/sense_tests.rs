@@ -635,3 +635,85 @@ fn a_failing_model_is_paused() {
     assert_eq!(error, "HTTP 500 server_error");
     assert_eq!(requests(&runtime, &server), 3);
 }
+
+#[test]
+fn a_language_model_labels_the_chat_and_suggests_labels() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let reply = |data: Value| {
+        wiremock::ResponseTemplate::new(200).set_body_json(json!({
+            "choices": [{"message": {"content": data.to_string()}}],
+        }))
+    };
+    let server = runtime.block_on(async {
+        let server = wiremock::MockServer::start().await;
+        wiremock::Mock::given(wiremock::matchers::body_string_contains("Propose up to 6"))
+            .respond_with(reply(json!({"labels": [
+                {"name": "Gardening", "description": "hedge frost compost", "segments": [2, 5]},
+            ]})))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+        // Every segment to the catch-all.
+        let all: Vec<Value> = (0..6)
+            .map(|k| json!({"segment": k, "label": "Other"}))
+            .collect();
+        wiremock::Mock::given(wiremock::matchers::method("POST"))
+            .respond_with(reply(json!({"assignments": all})))
+            .mount(&server)
+            .await;
+        server
+    });
+    let s = setup(6);
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    s.worker.send(Request::Labels {
+        channel: "c".into(),
+        labels: Some(labels()),
+    });
+    updated(&s.events);
+    assert_eq!(sense(&s.results).segments[0].broad, 0);
+    s.worker.send(Request::Llm(Some(LlmSetup {
+        endpoint: mm_sense::llm::Endpoint {
+            protocol: mm_sense::llm::Protocol::OpenAi,
+            url: format!("{}/v1", server.uri()),
+            model: "test".into(),
+            api_key: None,
+        },
+        tasks: LlmTasks {
+            labels: true,
+            ..LlmTasks::default()
+        },
+        consented: true,
+        excluded: HashSet::new(),
+    })));
+    let deadline = Instant::now() + WAIT;
+    while sense(&s.results).segments.iter().any(|seg| seg.broad != 1) {
+        assert!(Instant::now() < deadline, "not labelled by the model");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    s.worker.send(Request::Suggest("c".into()));
+    let suggestions = next(&s.events, |event| match event {
+        Event::SenseSuggestions { result, .. } => Some(result.clone()),
+        _ => None,
+    });
+    // Asked again: from the cache.
+    s.worker.send(Request::Suggest("c".into()));
+    let again = next(&s.events, |event| match event {
+        Event::SenseSuggestions { result, .. } => Some(result.clone()),
+        _ => None,
+    });
+    let asked = runtime
+        .block_on(server.received_requests())
+        .map_or(0, |r| r.len());
+    s.worker.stop();
+    let suggestions = suggestions.unwrap();
+    assert_eq!(suggestions.len(), 1);
+    assert_eq!(suggestions[0].name, "Gardening");
+    assert_eq!(again.unwrap(), suggestions);
+    // One labelling batch and one suggestion.
+    assert_eq!(asked, 2);
+}
