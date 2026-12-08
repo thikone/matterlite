@@ -112,6 +112,24 @@ pub enum SessionState {
     Active(Box<Active>),
 }
 
+/// An upload, by its client id ([`SessionEvent::Upload`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum UploadEvent {
+    Progress {
+        client_id: String,
+        done: u64,
+        total: u64,
+    },
+    Done {
+        client_id: String,
+        info: Box<mm_model::FileInfo>,
+    },
+    Failed {
+        client_id: String,
+        error: String,
+    },
+}
+
 /// An attachment's download ([`SessionEvent::File`]).
 #[derive(Clone, Debug, PartialEq)]
 pub enum FileEvent {
@@ -149,6 +167,8 @@ pub enum SessionEvent {
     ImageReady(mm_sync::ImageKey),
     /// An attachment's download moved on (thumbnails, progress, ready or failed).
     File(FileEvent),
+    /// An upload for the composer moved on.
+    Upload(UploadEvent),
     /// Someone started or stopped typing somewhere.
     TypingChanged,
     /// A composer's draft was saved or cleared.
@@ -825,6 +845,24 @@ impl Session {
             }
             Event::FileFailed { id, error } => {
                 ctx.emit(SessionEvent::File(FileEvent::Failed { id, error }))
+            }
+            Event::UploadProgress {
+                client_id,
+                done,
+                total,
+            } => ctx.emit(SessionEvent::Upload(UploadEvent::Progress {
+                client_id,
+                done,
+                total,
+            })),
+            Event::Uploaded { client_id, info } => {
+                ctx.emit(SessionEvent::Upload(UploadEvent::Done { client_id, info }))
+            }
+            Event::UploadFailed { client_id, error } => {
+                ctx.emit(SessionEvent::Upload(UploadEvent::Failed {
+                    client_id,
+                    error,
+                }))
             }
             Event::SenseUpdated { channel } => ctx.emit(SessionEvent::SenseUpdated(channel)),
             Event::SenseProgress {

@@ -164,6 +164,8 @@ pub enum ChannelAction {
         file: mm_model::FileId,
     },
     CancelFile(mm_model::FileId),
+    /// Files dropped on the chat: attach them.
+    DropFiles(Vec<String>),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -3324,12 +3326,17 @@ impl View for ChannelView {
                     .finish(),
             )
             .finish();
-        EventHandler::new(column)
+        let handled = EventHandler::new(column)
             .on_left_mouse_down(|ctx, _, _| {
                 ctx.dispatch_typed_action(ChannelAction::Focus);
                 DispatchEventResult::PropagateToParent
             })
-            .finish()
+            .finish();
+        // Files dropped on the chat are attached to its composer.
+        ml_workspace::DropTarget::new(handled, |paths, ctx| {
+            ctx.dispatch_typed_action(ChannelAction::DropFiles(paths))
+        })
+        .finish()
     }
 }
 
@@ -3401,6 +3408,12 @@ impl TypedActionView for ChannelView {
             }
             ChannelAction::Close => ctx.emit(ChannelEvent::Close),
             ChannelAction::OpenFile { post, file } => self.open_file(post, file, ctx),
+            ChannelAction::DropFiles(paths) => {
+                let paths = paths.iter().map(PathBuf::from).collect();
+                self.composer
+                    .update(ctx, |composer, ctx| composer.add_paths(paths, ctx));
+                ctx.focus(&self.composer);
+            }
             ChannelAction::CancelFile(file) => {
                 Session::as_ref(ctx).send(Command::CancelFile(file.clone()));
                 self.files.opening.remove(file);

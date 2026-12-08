@@ -139,6 +139,7 @@ fn parse_command(store: &Store, line: &str) -> Result<Action> {
                 channel: channel(target)?,
                 root: PostId::default(),
                 message: text.to_owned(),
+                files: Vec::new(),
             })
         }
         "show" => Action::Show(channel(rest)?),

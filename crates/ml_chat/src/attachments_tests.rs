@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use super::*;
+
+fn info(id: &str, size: i64) -> Box<FileInfo> {
+    Box::new(FileInfo {
+        id: id.into(),
+        size,
+        ..FileInfo::default()
+    })
+}
+
+#[test]
+fn uploads_are_kept_per_chat_and_thread() {
+    let mut attachments = Attachments::default();
+    let (chat, other) = (ChannelId::from("a"), ChannelId::from("b"));
+    let root = PostId::default();
+    let first = attachments.add(&chat, &root, "me", "a.txt".into(), 10);
+    attachments.add(&other, &root, "me", "b.txt".into(), 5);
+    attachments.add(&chat, &"r1".into(), "me", "c.txt".into(), 5);
+    assert_eq!(first, "me:1");
+    assert_eq!(attachments.list(&chat, &root).len(), 1);
+    assert_eq!(attachments.list(&other, &root)[0].name, "b.txt");
+    assert_eq!(attachments.list(&chat, &"r1".into())[0].name, "c.txt");
+}
+
+#[test]
+fn a_post_waits_for_its_uploads() {
+    let mut attachments = Attachments::default();
+    let (chat, root) = (ChannelId::from("a"), PostId::default());
+    // No files: nothing to wait for.
+    assert_eq!(attachments.ready(&chat, &root), Ok(Vec::new()));
+    let a = attachments.add(&chat, &root, "me", "a.txt".into(), 10);
+    let b = attachments.add(&chat, &root, "me", "b.txt".into(), 20);
+    assert!(attachments.update(&a, Upload::Uploading { done: 5, total: 10 }));
+    assert_eq!(attachments.list(&chat, &root)[0].detail(), "50%");
+    assert_eq!(attachments.ready(&chat, &root), Err(NotReady::Uploading));
+    attachments.update(&a, Upload::Done(info("f1", 10)));
+    // Late progress doesn't undo it.
+    attachments.update(&a, Upload::Uploading { done: 9, total: 10 });
+    attachments.update(&b, Upload::Failed("too large".into()));
+    assert_eq!(attachments.ready(&chat, &root), Err(NotReady::Failed));
+    assert!(!attachments.remove(&b));
+    let ready = attachments.ready(&chat, &root).unwrap();
+    assert_eq!(ready.len(), 1);
+    assert_eq!(ready[0].id.as_str(), "f1");
+    assert_eq!(attachments.list(&chat, &root)[0].detail(), "10 B");
+    attachments.clear(&chat, &root);
+    assert!(attachments.list(&chat, &root).is_empty());
+    // An update for a removed upload is ignored.
+    assert!(!attachments.update(&b, Upload::Done(info("f2", 1))));
+}
+
+#[test]
+fn removing_an_upload_in_progress_cancels_it() {
+    let mut attachments = Attachments::default();
+    let (chat, root) = (ChannelId::from("a"), PostId::default());
+    let a = attachments.add(&chat, &root, "me", "a.txt".into(), 10);
+    assert!(attachments.remove(&a));
+}
+
+#[test]
+fn ten_files_at_most() {
+    let mut attachments = Attachments::default();
+    let (chat, root) = (ChannelId::from("a"), PostId::default());
+    for n in 0..8 {
+        attachments.add(&chat, &root, "me", format!("{n}.txt"), 1);
+    }
+    assert!(attachments.check_room(&chat, &root, 2).is_ok());
+    assert!(attachments.check_room(&chat, &root, 3).is_err());
+}
+
+#[test]
+fn pasted_images_get_names() {
+    assert_eq!(
+        pasted_image_name(Some("shot.png"), "image/png", 1),
+        "shot.png"
+    );
+    assert_eq!(pasted_image_name(None, "image/jpeg", 2), "image-2.jpg");
+    assert_eq!(
+        pasted_image_name(Some(" "), "image/x-unknown", 3),
+        "image-3.png"
+    );
+}

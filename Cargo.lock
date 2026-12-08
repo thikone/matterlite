@@ -4847,6 +4847,8 @@ dependencies = [
 name = "mm_api"
 version = "0.1.0"
 dependencies = [
+ "bytes",
+ "futures-util",
  "log",
  "mm_model",
  "reqwest",

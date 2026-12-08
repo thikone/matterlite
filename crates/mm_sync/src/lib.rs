@@ -265,7 +265,20 @@ pub enum Command {
         /// Empty for a root post.
         root: PostId,
         message: String,
+        /// Uploaded with [`Command::UploadFile`]; the pending post shows them.
+        files: Vec<mm_model::FileInfo>,
     },
+    /// Uploads a file to a chat for a post (`POST /files`); answered with
+    /// [`Event::UploadProgress`], then [`Event::Uploaded`] or [`Event::UploadFailed`].
+    /// `client_id` names the upload in those events.
+    UploadFile {
+        channel: ChannelId,
+        client_id: String,
+        name: String,
+        source: UploadSource,
+    },
+    /// Stops an upload.
+    CancelUpload(String),
     /// Moves a channel into a sidebar category of a team (Favorites, or back to Channels or
     /// Direct Messages), saved on the server as the webapp's `addChannelToCategory`.
     MoveToCategory {
@@ -352,6 +365,24 @@ pub enum Command {
     Shutdown,
 }
 
+/// What an upload sends.
+#[derive(Clone, PartialEq, Eq)]
+pub enum UploadSource {
+    /// A file on disk, read when the upload starts.
+    Path(PathBuf),
+    /// Bytes at hand (a pasted image, text sent as a file).
+    Bytes(Vec<u8>),
+}
+
+impl std::fmt::Debug for UploadSource {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Path(path) => f.debug_tuple("Path").field(path).finish(),
+            Self::Bytes(bytes) => write!(f, "Bytes({} bytes)", bytes.len()),
+        }
+    }
+}
+
 /// What the engine reports.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Event {
@@ -398,6 +429,21 @@ pub enum Event {
     /// A file the user opened can't be downloaded.
     FileFailed {
         id: mm_model::FileId,
+        error: String,
+    },
+    /// Bytes of an upload sent so far, of its size.
+    UploadProgress {
+        client_id: String,
+        done: u64,
+        total: u64,
+    },
+    /// An upload is on the server: its `FileInfo` goes with the post.
+    Uploaded {
+        client_id: String,
+        info: Box<mm_model::FileInfo>,
+    },
+    UploadFailed {
+        client_id: String,
         error: String,
     },
     /// A chat's topic analysis changed: read it with [`EngineHandle::sense`].

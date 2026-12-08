@@ -4,6 +4,7 @@
 //! toolbelt, tab content and right panel. Panes are placeholders until the features land.
 
 mod buttons;
+mod drop_target;
 mod right_panel;
 pub mod search_bar;
 mod tab_bar;
@@ -12,6 +13,7 @@ pub mod window_controls;
 mod workspace;
 
 pub use buttons::icon_button_with_color;
+pub use drop_target::DropTarget;
 pub use search_bar::{
     Matcher, SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec,
 };

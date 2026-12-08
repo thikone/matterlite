@@ -1045,18 +1045,43 @@ impl Client {
     }
 
     /// `POST /files`: uploads files to a channel. The multipart fields go in the order the
-    /// server streams them: `channel_id`, then every `client_ids`, then the files.
+    /// server streams them: `channel_id`, then every `client_ids`, then the files. `progress`
+    /// gets the bytes handed to the connection so far and the total, as the files stream out.
     pub async fn upload_files(
         &self,
         channel_id: &ChannelId,
         files: Vec<UploadFile>,
+        progress: impl Fn(u64, u64) + Send + Sync + 'static,
     ) -> Result<FileUploadResponse, ApiError> {
+        use futures_util::StreamExt as _;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        const CHUNK: usize = 64 << 10;
+        let total: u64 = files.iter().map(|file| file.bytes.len() as u64).sum();
+        let progress = Arc::new(progress);
+        let sent = Arc::new(AtomicU64::new(0));
         let mut form = reqwest::multipart::Form::new().text("channel_id", channel_id.to_string());
         for file in &files {
             form = form.text("client_ids", file.client_id.clone());
         }
         for file in files {
-            let part = reqwest::multipart::Part::bytes(file.bytes).file_name(file.name);
+            let length = file.bytes.len() as u64;
+            let bytes = bytes::Bytes::from(file.bytes);
+            let chunks: Vec<bytes::Bytes> = (0..bytes.len())
+                .step_by(CHUNK)
+                .map(|start| bytes.slice(start..(start + CHUNK).min(bytes.len())))
+                .collect();
+            let (progress, sent) = (progress.clone(), sent.clone());
+            let stream = futures_util::stream::iter(chunks).map(move |chunk| {
+                let size = chunk.len() as u64;
+                let done = sent.fetch_add(size, Ordering::Relaxed) + size;
+                progress(done, total);
+                Ok::<_, std::io::Error>(chunk)
+            });
+            let part = reqwest::multipart::Part::stream_with_length(
+                reqwest::Body::wrap_stream(stream),
+                length,
+            )
+            .file_name(file.name);
             form = form.part("files", part);
         }
         self.json(

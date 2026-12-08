@@ -5,6 +5,7 @@
 
 pub mod account_theme;
 mod activity_pane;
+mod attachments;
 pub mod calendar;
 mod calendar_view;
 mod channel_info;

@@ -307,6 +307,7 @@ async fn a_sent_post_replaces_its_pending_copy() {
         channel: dev.clone(),
         root: PostId::default(),
         message: "hello from the engine".into(),
+        files: Vec::new(),
     });
     until(&engine, |event| {
         matches!(event, Event::Changed(deltas) if deltas.iter().any(|d|
@@ -696,5 +697,94 @@ async fn an_opened_file_is_downloaded_once_and_recorded() {
     assert!(
         matches!(events.last(), Some(Event::FileFailed { id, .. }) if id.as_str() == "denied1")
     );
+    engine.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_upload_is_kept_locally_and_goes_with_the_post() {
+    let server = server().await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/files"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "file_infos": [{"id": "upload1", "name": "notes.txt", "size": 11,
+                            "extension": "txt", "mime_type": "text/plain"}],
+            "client_ids": ["c1"]
+        })))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let dev = ChannelId::new(dev_channel());
+
+    engine.send(Command::UploadFile {
+        channel: dev.clone(),
+        client_id: "c1".into(),
+        name: "notes.txt".into(),
+        source: mm_sync::UploadSource::Bytes(b"hello notes".to_vec()),
+    });
+    let events = until(&engine, |event| {
+        matches!(event, Event::Uploaded { .. } | Event::UploadFailed { .. })
+    })
+    .await;
+    assert!(
+        events.iter().any(|event| matches!(event,
+            Event::UploadProgress { client_id, done: 11, total: 11 } if client_id == "c1")),
+        "{events:#?}"
+    );
+    let Some(Event::Uploaded { client_id, info }) = events.last() else {
+        panic!("{events:#?}");
+    };
+    assert_eq!((client_id.as_str(), info.id.as_str()), ("c1", "upload1"));
+    // The local copy: opening it needs no download.
+    let local = account_dir(&server, dir.path())
+        .join("files")
+        .join("upload1")
+        .join("notes.txt");
+    assert_eq!(std::fs::read(&local).unwrap(), b"hello notes");
+    let request = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|request| request.url.path() == "/api/v4/files")
+        .unwrap();
+    let body = String::from_utf8_lossy(&request.body);
+    assert!(body.find("channel_id").unwrap() < body.find("hello notes").unwrap());
+
+    // The post carries its id, and its pending copy shows the file.
+    engine.send(Command::SendPost {
+        channel: dev.clone(),
+        root: PostId::default(),
+        message: String::new(),
+        files: vec![info.as_ref().clone()],
+    });
+    until_store(&engine, |store| {
+        store.pending.keys().any(|pending| {
+            store.posts.get(pending.as_str()).is_some_and(|post| {
+                post.metadata
+                    .as_ref()
+                    .is_some_and(|metadata| metadata.files.len() == 1)
+            })
+        }) || store
+            .posts
+            .contains_key(&PostId::new("realpost00000000000000000a"))
+    })
+    .await;
+    until(&engine, |event| {
+        matches!(event, Event::Changed(deltas) if deltas.iter().any(|d|
+            matches!(d, mm_store::StoreDelta::PostsRemoved(_))))
+    })
+    .await;
+    let sent = server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|request| request.url.path() == "/api/v4/posts")
+        .unwrap();
+    let body: Value = serde_json::from_slice(&sent.body).unwrap();
+    assert_eq!(body["file_ids"], json!(["upload1"]));
     engine.shutdown();
 }

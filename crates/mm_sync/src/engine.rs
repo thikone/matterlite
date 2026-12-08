@@ -77,6 +77,15 @@ enum Internal {
     },
     /// The folders the sweep deleted.
     FilesSwept(usize),
+    UploadProgress {
+        client_id: String,
+        done: u64,
+        total: u64,
+    },
+    UploadDone {
+        client_id: String,
+        result: Result<Box<mm_model::FileInfo>, String>,
+    },
 }
 
 struct Engine {
@@ -126,6 +135,10 @@ struct Engine {
     files_reader: Option<mm_cache::Reader>,
     /// Pending files in the cache at the last refill.
     files_pending: usize,
+    /// Uploads running, by client id.
+    uploads: HashMap<String, tokio::task::AbortHandle>,
+    /// The files of posts being sent, by pending id, for their pending copies.
+    pending_files: HashMap<String, Vec<mm_model::FileInfo>>,
     /// Topic analysis (MatterLite-Sense.md §11.3), once the cache is open.
     sense: Option<SenseWorker>,
     sense_results: SharedSense,
@@ -192,6 +205,8 @@ pub(crate) async fn run(
         files: files::Queue::default(),
         files_reader: None,
         files_pending: 0,
+        uploads: HashMap::new(),
+        pending_files: HashMap::new(),
         sense: None,
         sense_results,
         stopping: false,
@@ -1238,6 +1253,7 @@ impl Engine {
                 channel,
                 root,
                 message,
+                files,
             } => {
                 let me = self.store.read().expect("store lock").me.clone();
                 let now = now_ms();
@@ -1247,12 +1263,25 @@ impl Engine {
                     root_id: root,
                     message,
                     props: Default::default(),
-                    file_ids: Vec::new(),
+                    file_ids: files.iter().map(|file| file.id.clone()).collect(),
                     first_attempt_at: now,
                     last_attempt_at: now,
                     failed: false,
                 };
+                self.pending_files
+                    .insert(entry.pending_post_id.clone(), files);
                 self.send_post(entry).await;
+            }
+            Command::UploadFile {
+                channel,
+                client_id,
+                name,
+                source,
+            } => self.upload(channel, client_id, name, source),
+            Command::CancelUpload(client_id) => {
+                if let Some(upload) = self.uploads.remove(&client_id) {
+                    upload.abort();
+                }
             }
             Command::RetryPost(pending) => {
                 if let Some(mut entry) = self.unsent.get(&pending).cloned() {
@@ -1275,6 +1304,7 @@ impl Engine {
                 }
             }
             Command::DiscardPost(pending) => {
+                self.pending_files.remove(&pending);
                 self.unsent.remove(&pending);
                 self.delete_outbox(&pending);
                 let deltas = self
@@ -2222,6 +2252,111 @@ impl Engine {
         });
     }
 
+    /// Uploads a file off the loop. The bytes are also kept as the file's local copy, so it
+    /// opens at once and is never downloaded.
+    fn upload(
+        &mut self,
+        channel: ChannelId,
+        client_id: String,
+        name: String,
+        source: crate::UploadSource,
+    ) {
+        let internal = self.internal_tx.clone();
+        let refusal = if self.config.offline {
+            Some("Offline: nothing can be uploaded".to_owned())
+        } else if !attachments_enabled(&self.store.read().expect("store lock").config) {
+            Some("File attachments are turned off on this server".to_owned())
+        } else {
+            None
+        };
+        if let Some(error) = refusal {
+            let _ = internal.try_send(Internal::UploadDone {
+                client_id: client_id.clone(),
+                result: Err(error),
+            });
+            self.uploads
+                .insert(client_id, tokio::spawn(async {}).abort_handle());
+            return;
+        }
+        let max = self
+            .store
+            .read()
+            .expect("store lock")
+            .config
+            .int("MaxFileSize")
+            .filter(|max| *max > 0);
+        let client = self.client.clone();
+        let limiter = self.limiter.clone();
+        let dir = self.account_dir.clone();
+        let id = client_id.clone();
+        let handle = tokio::spawn(async move {
+            let result = async {
+                let bytes = match source {
+                    crate::UploadSource::Bytes(bytes) => bytes,
+                    crate::UploadSource::Path(path) => {
+                        tokio::task::spawn_blocking(move || std::fs::read(path))
+                            .await
+                            .map_err(|error| error.to_string())?
+                            .map_err(|error| format!("Couldn't read the file: {error}"))?
+                    }
+                };
+                if let Some(max) = max
+                    && bytes.len() as i64 > max
+                {
+                    return Err(format!(
+                        "The file is larger than the server allows ({} MB)",
+                        max >> 20
+                    ));
+                }
+                limiter.acquire().await;
+                let progress_tx = internal.clone();
+                let progress_id = id.clone();
+                let upload = mm_api::UploadFile {
+                    client_id: id.clone(),
+                    name,
+                    bytes: bytes.clone(),
+                };
+                let response = client
+                    .upload_files(&channel, vec![upload], move |done, total| {
+                        let _ = progress_tx.try_send(Internal::UploadProgress {
+                            client_id: progress_id.clone(),
+                            done,
+                            total,
+                        });
+                    })
+                    .await
+                    .map_err(|error| match error.status() {
+                        Some(413) => "The file is larger than the server allows".to_owned(),
+                        _ => error.to_string(),
+                    })?;
+                let info = response
+                    .file_infos
+                    .into_iter()
+                    .next()
+                    .ok_or("The server didn't return the file")?;
+                if let Some(dir) = dir {
+                    let path = files::file_path(&dir, &info);
+                    let saved = path
+                        .parent()
+                        .map_or(Ok(()), std::fs::create_dir_all)
+                        .and_then(|()| std::fs::write(&path, &bytes));
+                    if let Err(error) = saved {
+                        log::warn!("keeping the upload {}: {error}", info.id);
+                    }
+                }
+                Ok(Box::new(info))
+            }
+            .await;
+            let _ = internal
+                .send(Internal::UploadDone {
+                    client_id: id,
+                    result,
+                })
+                .await;
+        });
+        self.uploads.insert(client_id, handle.abort_handle());
+    }
+
     /// Downloads an image once per session; [`Event::ImageReady`] when it is on disk.
     async fn fetch_image(&mut self, key: ImageKey) {
         let Some(dir) = self.account_dir.clone() else {
@@ -2638,7 +2773,11 @@ impl Engine {
     }
 
     async fn send_post(&mut self, entry: OutboxEntry) {
-        let pending = pending_post(&entry, entry.first_attempt_at);
+        let mut pending = pending_post(&entry, entry.first_attempt_at);
+        // Its files show while it is sent.
+        if let Some(files) = self.pending_files.get(&entry.pending_post_id) {
+            pending.metadata.get_or_insert_with(Default::default).files = files.clone();
+        }
         let deltas = self.store.write().expect("store lock").add_pending(pending);
         self.emit_changes(deltas).await;
         // Saved before the request, so a crash in between can't lose the post.
@@ -2680,6 +2819,45 @@ impl Engine {
                 result,
             } => self.on_job_done(priority, job, result).await,
             Internal::FileDone(finished) => self.on_file_done(*finished).await,
+            Internal::UploadProgress {
+                client_id,
+                done,
+                total,
+            } => {
+                if self.uploads.contains_key(&client_id) {
+                    self.emit(Event::UploadProgress {
+                        client_id,
+                        done,
+                        total,
+                    })
+                    .await;
+                }
+            }
+            Internal::UploadDone { client_id, result } => {
+                // A cancelled upload says nothing more.
+                if self.uploads.remove(&client_id).is_none() {
+                    return;
+                }
+                match result {
+                    Ok(info) => {
+                        if let Some(writer) = &self.writer {
+                            let _ = writer.send(vec![
+                                Op::PutFiles(vec![info.as_ref().clone()]),
+                                Op::SetFileDownload(mm_cache::FileDownload {
+                                    id: info.id.clone(),
+                                    state: mm_cache::DlState::Done,
+                                    local_path: Some(files::relative_path(&info)),
+                                    error: None,
+                                    attempts: 0,
+                                    sha256: None,
+                                }),
+                            ]);
+                        }
+                        self.emit(Event::Uploaded { client_id, info }).await;
+                    }
+                    Err(error) => self.emit(Event::UploadFailed { client_id, error }).await,
+                }
+            }
             Internal::FileProgress { id, done, total } => {
                 self.emit(Event::FileProgress { id, done, total }).await;
             }
@@ -2705,6 +2883,7 @@ impl Engine {
             },
             Internal::PostSent { pending, result } => match result {
                 Ok(post) => {
+                    self.pending_files.remove(&pending);
                     self.unsent.remove(&pending);
                     self.delete_outbox(&pending);
                     let deltas = self.store.write().expect("store lock").confirm_post(&post);

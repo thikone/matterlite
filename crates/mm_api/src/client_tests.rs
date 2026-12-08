@@ -589,6 +589,8 @@ async fn an_upload_sends_the_channel_and_client_ids_before_the_files() {
         .expect(1)
         .mount(&mock)
         .await;
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = seen.clone();
     let response = client
         .upload_files(
             &"ch1".into(),
@@ -604,9 +606,11 @@ async fn an_upload_sends_the_channel_and_client_ids_before_the_files() {
                     bytes: b"beta".to_vec(),
                 },
             ],
+            move |done, total| sink.lock().unwrap().push((done, total)),
         )
         .await
         .unwrap();
+    assert_eq!(seen.lock().unwrap().last(), Some(&(9, 9)));
     assert_eq!(response.client_ids, ["c1", "c2"]);
     assert_eq!(response.file_infos[1].name, "b.txt");
     let requests = mock.received_requests().await.unwrap();

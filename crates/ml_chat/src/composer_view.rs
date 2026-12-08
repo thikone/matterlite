@@ -7,8 +7,15 @@
 //! edit and when the chat changes) and restored when the chat comes back; typing is announced
 //! at most once per `TimeBetweenUserTypingUpdatesMilliseconds`. Archived chats show a notice
 //! instead, read-only ones a disabled field.
+//!
+//! Files (§14.2): the paperclip button, files dropped on the chat and pasted images or files
+//! are uploaded at once and shown as chips above the field with their progress; the post goes
+//! once they are all up (a message may then be empty). A message too long to post can be sent
+//! as a file instead.
 
-use std::time::{Duration, Instant};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use ml_editor::{
     EditOrigin, EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent,
@@ -17,20 +24,23 @@ use ml_editor::{
 use mm_model::{ChannelId, PostId};
 use mm_sync::Command;
 use warp_core::ui::appearance::Appearance;
+use warp_core::ui::icons::Icon;
 use warpui::r#async::Timer;
 use warpui::elements::{
-    Border, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Flex,
-    ParentElement, Radius, Text,
+    Border, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Expanded, Flex,
+    Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text, Wrap,
 };
+use warpui::platform::Cursor;
 use warpui::{
     AppContext, Element, Entity, FocusContext, SingletonEntity as _, View, ViewContext, ViewHandle,
 };
 
-use crate::chats_view::fade;
+use crate::attachments::{Attachments, Upload, pasted_image_name};
+use crate::chats_view::{fade, icon};
 use crate::composer::{
     self, EnterKey, EnterPrefs, OnEnter, TypingThrottle, length_error, max_post_size,
 };
-use crate::session::{Session, SessionEvent};
+use crate::session::{Session, SessionEvent, UploadEvent};
 
 /// The composer grows with its text up to this height, then scrolls.
 const MAX_EDITOR_HEIGHT: f32 = 240.;
@@ -67,18 +77,40 @@ pub struct ComposerView {
     edits: u64,
     /// An edit since the draft was last saved.
     unsaved: bool,
+    /// Files for the next post, per chat and thread.
+    attachments: Attachments,
+    /// Why files can't be attached or the post can't go yet.
+    attach_error: Option<String>,
+    /// Names this session's uploads.
+    upload_prefix: String,
+    attach_state: MouseStateHandle,
+    send_as_file_state: MouseStateHandle,
+    /// The remove buttons of the chips, by client id.
+    chip_states: HashMap<String, MouseStateHandle>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ComposerAction {
+    /// The paperclip: pick files to attach.
+    Attach,
+    /// A chip's ×.
+    Remove(String),
+    /// The message is too long: send it as a file.
+    SendAsFile,
 }
 
 impl ComposerView {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
-        let options = editor_options(Appearance::as_ref(ctx));
+        let mut options = editor_options(Appearance::as_ref(ctx));
+        // Pasted images and files become attachments (`on_paste`).
+        options.delegate_paste_handling = true;
         let editor = ctx.add_typed_action_view(|ctx| EditorView::new(options, ctx));
         ctx.subscribe_to_view(&editor, |me, _, event, ctx| me.on_editor_event(event, ctx));
         // A draft deleted elsewhere (the Activity tab) empties its composer.
-        ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| {
-            if let SessionEvent::DraftsChanged = event {
-                me.on_drafts_changed(ctx);
-            }
+        ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
+            SessionEvent::DraftsChanged => me.on_drafts_changed(ctx),
+            SessionEvent::Upload(event) => me.on_upload(event, ctx),
+            _ => {}
         });
         ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, _, ctx| {
             let appearance = Appearance::as_ref(ctx);
@@ -98,6 +130,190 @@ impl ComposerView {
             throttle: TypingThrottle::default(),
             edits: 0,
             unsaved: false,
+            attachments: Attachments::default(),
+            attach_error: None,
+            upload_prefix: format!(
+                "upload-{}",
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_or(0, |time| time.as_millis())
+            ),
+            attach_state: MouseStateHandle::default(),
+            send_as_file_state: MouseStateHandle::default(),
+            chip_states: HashMap::new(),
+        }
+    }
+
+    /// Whether files can be attached here (the server allows them, the chat takes posts).
+    fn can_attach(&self, app: &AppContext) -> bool {
+        self.channel.is_some()
+            && self.blocked.is_none()
+            && Session::as_ref(app)
+                .store()
+                .and_then(|store| store.read().ok())
+                .is_some_and(|store| store.config.get("EnableFileAttachments") != Some("false"))
+    }
+
+    /// Attaches files from disk (picked or dropped).
+    pub fn add_paths(&mut self, paths: Vec<PathBuf>, ctx: &mut ViewContext<Self>) {
+        let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
+        if files.is_empty() {
+            return;
+        }
+        for path in files {
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "file".to_owned());
+            let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+            if !self.add_upload(name, size, mm_sync::UploadSource::Path(path), ctx) {
+                break;
+            }
+        }
+    }
+
+    /// Starts an upload for the next post; false when no more files fit.
+    fn add_upload(
+        &mut self,
+        name: String,
+        size: u64,
+        source: mm_sync::UploadSource,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        let Some(channel) = self.channel.clone() else {
+            return false;
+        };
+        if !self.can_attach(ctx) {
+            self.attach_error = Some("Files can't be attached here.".to_owned());
+            ctx.notify();
+            return false;
+        }
+        if let Err(error) = self.attachments.check_room(&channel, &self.root, 1) {
+            self.attach_error = Some(error);
+            ctx.notify();
+            return false;
+        }
+        self.attach_error = None;
+        let max = Session::as_ref(ctx)
+            .store()
+            .and_then(|store| store.read().ok())
+            .and_then(|store| store.config.int("MaxFileSize"))
+            .filter(|max| *max > 0);
+        let client_id = self.attachments.add(
+            &channel,
+            &self.root,
+            &self.upload_prefix,
+            name.clone(),
+            size,
+        );
+        self.chip_states
+            .insert(client_id.clone(), MouseStateHandle::default());
+        match max {
+            Some(max) if size as i64 > max => {
+                self.attachments.update(
+                    &client_id,
+                    Upload::Failed(format!("Larger than {} MB", max >> 20)),
+                );
+            }
+            _ => Session::as_ref(ctx).send(Command::UploadFile {
+                channel,
+                client_id,
+                name,
+                source,
+            }),
+        }
+        ctx.notify();
+        true
+    }
+
+    fn on_upload(&mut self, event: &UploadEvent, ctx: &mut ViewContext<Self>) {
+        let (client_id, upload) = match event {
+            UploadEvent::Progress {
+                client_id,
+                done,
+                total,
+            } => (
+                client_id,
+                Upload::Uploading {
+                    done: *done,
+                    total: *total,
+                },
+            ),
+            UploadEvent::Done { client_id, info } => (client_id, Upload::Done(info.clone())),
+            UploadEvent::Failed { client_id, error } => (client_id, Upload::Failed(error.clone())),
+        };
+        if self.attachments.update(client_id, upload) {
+            ctx.notify();
+        }
+    }
+
+    /// Ctrl+V: images and copied files become attachments; text goes into the field.
+    fn on_paste(&mut self, ctx: &mut ViewContext<Self>) {
+        let content = ctx.clipboard().read();
+        if self.can_attach(ctx) {
+            if let Some(images) = content.images.as_ref().filter(|images| !images.is_empty()) {
+                for (n, image) in images.iter().enumerate() {
+                    let name =
+                        pasted_image_name(image.filename.as_deref(), &image.mime_type, n + 1);
+                    let source = mm_sync::UploadSource::Bytes(image.data.clone());
+                    if !self.add_upload(name, image.data.len() as u64, source, ctx) {
+                        break;
+                    }
+                }
+                return;
+            }
+            let paths: Vec<PathBuf> = content.paths.iter().flatten().map(PathBuf::from).collect();
+            if !paths.is_empty() && paths.iter().all(|path| path.is_file()) {
+                self.add_paths(paths, ctx);
+                return;
+            }
+        }
+        let text = self.editor.as_ref(ctx).clipboard_text_content(content);
+        if !text.is_empty() {
+            self.editor
+                .update(ctx, |editor, ctx| editor.user_insert(&text, ctx));
+        }
+    }
+
+    fn pick_files(&mut self, ctx: &mut ViewContext<Self>) {
+        let config =
+            warpui::platform::file_picker::FilePickerConfiguration::new().allow_multi_select();
+        ctx.open_file_picker(
+            |result, ctx| {
+                let Ok(paths) = result else {
+                    return;
+                };
+                let paths: Vec<PathBuf> = paths.into_iter().map(PathBuf::from).collect();
+                if let Some(me) = ctx.handle().upgrade(ctx) {
+                    me.update(ctx, |me, ctx| me.add_paths(paths, ctx));
+                }
+            },
+            config,
+        );
+    }
+
+    /// The text in the field goes as a file (too long for a message).
+    fn send_as_file(&mut self, ctx: &mut ViewContext<Self>) {
+        let text = self.editor.as_ref(ctx).buffer_text(ctx);
+        if text.trim().is_empty() {
+            return;
+        }
+        let bytes = text.into_bytes();
+        let size = bytes.len() as u64;
+        if self.add_upload(
+            "message.txt".to_owned(),
+            size,
+            mm_sync::UploadSource::Bytes(bytes),
+            ctx,
+        ) {
+            self.editor.update(ctx, |editor, ctx| {
+                editor.clear_buffer_and_reset_undo_stack(ctx)
+            });
+            self.sync_up_key(ctx);
+            self.error = None;
+            self.unsaved = true;
+            self.save_draft(ctx);
+            ctx.notify();
         }
     }
 
@@ -216,6 +432,7 @@ impl ComposerView {
                 self.on_enter(EnterKey::CtrlOrCmd, ctx)
             }
             EditorEvent::Escape => ctx.emit(ComposerEvent::Escape),
+            EditorEvent::Paste => self.on_paste(ctx),
             EditorEvent::Navigate(NavigationKey::Up)
                 if self.blocked.is_none() && self.editor.as_ref(ctx).is_empty(ctx) =>
             {
@@ -328,7 +545,15 @@ impl ComposerView {
             OnEnter::Send(message) => message,
         };
         let message = message.trim_end().to_owned();
-        if message.trim().is_empty() {
+        let files = match self.attachments.ready(&channel, &self.root) {
+            Ok(files) => files,
+            Err(reason) => {
+                self.attach_error = Some(reason.message().to_owned());
+                ctx.notify();
+                return;
+            }
+        };
+        if message.trim().is_empty() && files.is_empty() {
             return;
         }
         if let Some(error) = length_error(&message, max) {
@@ -340,7 +565,10 @@ impl ComposerView {
             channel: channel.clone(),
             root: self.root.clone(),
             message,
+            files,
         });
+        self.attachments.clear(&channel, &self.root);
+        self.attach_error = None;
         self.editor.update(ctx, |editor, ctx| {
             editor.clear_buffer_and_reset_undo_stack(ctx)
         });
@@ -424,32 +652,164 @@ impl View for ComposerView {
             .with_background_color(fade(text, 0.05))
             .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
             .finish(),
-            _ => Container::new(
-                ConstrainedBox::new(ChildView::new(&self.editor).finish())
-                    .with_max_height(MAX_EDITOR_HEIGHT)
-                    .finish(),
-            )
-            .with_horizontal_padding(12.)
-            .with_vertical_padding(10.)
-            .with_border(Border::all(1.).with_border_color(border))
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-            .finish(),
+            _ => {
+                let mut row = Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_spacing(8.)
+                    .with_cross_axis_alignment(CrossAxisAlignment::End)
+                    .with_child(
+                        Expanded::new(
+                            1.,
+                            ConstrainedBox::new(ChildView::new(&self.editor).finish())
+                                .with_max_height(MAX_EDITOR_HEIGHT)
+                                .finish(),
+                        )
+                        .finish(),
+                    );
+                if self.can_attach(app) {
+                    row.add_child(
+                        Hoverable::new(self.attach_state.clone(), move |state| {
+                            icon(
+                                Icon::Paperclip,
+                                if state.is_hovered() { text } else { muted },
+                                size + 2.,
+                            )
+                        })
+                        .with_cursor(Cursor::PointingHand)
+                        .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::Attach))
+                        .finish(),
+                    );
+                }
+                Container::new(row.finish())
+                    .with_horizontal_padding(12.)
+                    .with_vertical_padding(10.)
+                    .with_border(Border::all(1.).with_border_color(border))
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+                    .finish()
+            }
         };
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(4.)
-            .with_child(field);
-        if let Some(error) = &self.error {
+            .with_spacing(4.);
+        let list = match &self.channel {
+            Some(channel) => self.attachments.list(channel, &self.root),
+            None => &[],
+        };
+        if !list.is_empty() {
+            let mut chips = Wrap::row().with_spacing(6.).with_run_spacing(6.);
+            for attachment in list {
+                let failed = attachment.failed();
+                let client_id = attachment.client_id.clone();
+                let state = self
+                    .chip_states
+                    .get(&client_id)
+                    .cloned()
+                    .unwrap_or_default();
+                let remove = Hoverable::new(state, move |state| {
+                    icon(
+                        Icon::X,
+                        if state.is_hovered() { text } else { muted },
+                        size - 2.,
+                    )
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(ComposerAction::Remove(client_id.clone()))
+                })
+                .finish();
+                chips.add_child(
+                    Container::new(
+                        Flex::row()
+                            .with_spacing(6.)
+                            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                            .with_child(icon(Icon::File, muted, size))
+                            .with_child(
+                                ConstrainedBox::new(
+                                    Text::new_inline(attachment.name.clone(), font, size - 1.)
+                                        .with_color(text)
+                                        .finish(),
+                                )
+                                .with_max_width(220.)
+                                .finish(),
+                            )
+                            .with_child(
+                                Text::new_inline(attachment.detail(), font, size - 2.)
+                                    .with_color(if failed { chat.error_text } else { muted })
+                                    .finish(),
+                            )
+                            .with_child(remove)
+                            .finish(),
+                    )
+                    .with_horizontal_padding(8.)
+                    .with_vertical_padding(4.)
+                    .with_border(Border::all(1.).with_border_color(if failed {
+                        chat.error_text
+                    } else {
+                        fade(text, 0.2)
+                    }))
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                    .finish(),
+                );
+            }
+            column.add_child(chips.finish());
+        }
+        column.add_child(field);
+        if let Some(error) = &self.attach_error {
             column.add_child(
                 Text::new(error.clone(), font, size - 1.)
                     .with_color(chat.error_text)
                     .finish(),
             );
         }
+        if let Some(error) = &self.error {
+            let mut line = Flex::row()
+                .with_spacing(10.)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Text::new(error.clone(), font, size - 1.)
+                        .with_color(chat.error_text)
+                        .finish(),
+                );
+            if self.can_attach(app) {
+                let link = chat.link;
+                line.add_child(
+                    Hoverable::new(self.send_as_file_state.clone(), move |state| {
+                        let mut label =
+                            Text::new_inline("Send as file", font, size - 1.).with_color(link);
+                        if state.is_hovered() {
+                            label = label.with_style(
+                                warpui::fonts::Properties::default()
+                                    .weight(warpui::fonts::Weight::Medium),
+                            );
+                        }
+                        label.finish()
+                    })
+                    .with_cursor(Cursor::PointingHand)
+                    .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::SendAsFile))
+                    .finish(),
+                );
+            }
+            column.add_child(line.finish());
+        }
         column.finish()
     }
 }
 
 impl warpui::TypedActionView for ComposerView {
-    type Action = ();
+    type Action = ComposerAction;
+
+    fn handle_action(&mut self, action: &ComposerAction, ctx: &mut ViewContext<Self>) {
+        match action {
+            ComposerAction::Attach => self.pick_files(ctx),
+            ComposerAction::Remove(client_id) => {
+                if self.attachments.remove(client_id) {
+                    Session::as_ref(ctx).send(Command::CancelUpload(client_id.clone()));
+                }
+                self.chip_states.remove(client_id);
+                self.attach_error = None;
+                ctx.notify();
+            }
+            ComposerAction::SendAsFile => self.send_as_file(ctx),
+        }
+    }
 }
