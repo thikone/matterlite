@@ -74,10 +74,11 @@ impl FileViewModel {
         let render_state = ctx.add_model(|ctx| {
             RenderState::new(styles, false, None, ctx).with_width_setting(width_setting)
         });
+        // Documents wrap to the new width. Code doesn't wrap, but a first layout made before the
+        // view was on screen leaves its width wrong (a stray horizontal scrollbar), so it is
+        // laid out again too.
         ctx.subscribe_to_model(&render_state, |me, _, event, ctx| {
-            if let RenderEvent::NeedsResize = event
-                && me.format != DocumentFormat::PlainText
-            {
+            if let RenderEvent::NeedsResize = event {
                 me.rebuild_layout(ctx);
             }
         });
