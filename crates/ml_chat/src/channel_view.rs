@@ -188,6 +188,11 @@ pub enum ChannelEvent {
     TopPost(PostId),
     /// "Open in History" in MapWrap's menu: the segment starting at the post in the Outline.
     OpenHistory(PostId),
+    /// An image card was clicked: the chat's images, oldest first, and the one clicked.
+    OpenImages {
+        images: Vec<mm_model::FileInfo>,
+        index: usize,
+    },
     /// A file the user opened is on disk here.
     OpenFile {
         path: PathBuf,
@@ -1667,6 +1672,40 @@ impl ChannelView {
         }
     }
 
+    /// The images attached to the chat's (or thread's) loaded posts, oldest first.
+    fn chat_images(&self, app: &AppContext) -> Vec<mm_model::FileInfo> {
+        let Some(key) = &self.key else {
+            return Vec::new();
+        };
+        let Some(store) = Session::as_ref(app).store() else {
+            return Vec::new();
+        };
+        let Ok(store) = store.read() else {
+            return Vec::new();
+        };
+        let mut posts: Vec<&Post> = store
+            .posts
+            .values()
+            .map(AsRef::as_ref)
+            .filter(|post| !post.is_deleted())
+            .filter(|post| match key {
+                ChatKey::Channel(channel) => post.channel_id == *channel,
+                ChatKey::Thread(root) => post.id == *root || post.root_id == *root,
+                ChatKey::File(_) => false,
+            })
+            .collect();
+        posts.sort_by_key(|post| (post.create_at, post.id.clone()));
+        posts
+            .into_iter()
+            .filter_map(|post| post.metadata.as_ref())
+            .flat_map(|metadata| &metadata.files)
+            .filter(|file| {
+                file.delete_at == 0 && file_cards::kind_of(file) == file_cards::FileKind::Image
+            })
+            .cloned()
+            .collect()
+    }
+
     /// A card was clicked: the engine answers with the file on disk, downloading it first.
     fn open_file(&mut self, post: &PostId, file: &mm_model::FileId, ctx: &mut ViewContext<Self>) {
         let info = Session::as_ref(ctx)
@@ -1683,6 +1722,20 @@ impl ChannelView {
         let (Some(info), Some(dir)) = (info, self.account_dir.clone()) else {
             return;
         };
+        if file_cards::kind_of(&info) == file_cards::FileKind::Image {
+            let images = self.chat_images(ctx);
+            let index = images
+                .iter()
+                .position(|image| image.id == info.id)
+                .unwrap_or(0);
+            let images = if images.is_empty() {
+                vec![info]
+            } else {
+                images
+            };
+            ctx.emit(ChannelEvent::OpenImages { images, index });
+            return;
+        }
         self.files.opening.insert(info.id.clone(), info.clone());
         if !mm_sync::files::file_path(&dir, &info).is_file() {
             self.files.transfers.insert(

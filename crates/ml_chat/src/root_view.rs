@@ -67,6 +67,8 @@ struct SavedPanel {
 }
 /// Keymap context while a dialog is open (Esc closes it).
 const DIALOG_OPEN: &str = "Root_DialogOpen";
+/// Keymap context while the image lightbox is open (Esc closes it, ←/→ step).
+const LIGHTBOX_OPEN: &str = "Root_LightboxOpen";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RootAction {
@@ -90,6 +92,9 @@ pub enum RootAction {
     RestoreVersion,
     /// Open in the "Open this file?" dialog (an executable).
     OpenFile,
+    /// The image lightbox: close it, or show the previous or next image.
+    CloseLightbox,
+    StepImage(isize),
     PauseSync,
     ResumeSync,
     /// The window buttons on the login screen.
@@ -110,6 +115,21 @@ pub(crate) fn init(app: &mut AppContext) {
             "escape",
             RootAction::CloseDialog,
             id!("RootView") & id!(DIALOG_OPEN),
+        ),
+        FixedBinding::new(
+            "escape",
+            RootAction::CloseLightbox,
+            id!("RootView") & id!(LIGHTBOX_OPEN),
+        ),
+        FixedBinding::new(
+            "left",
+            RootAction::StepImage(-1),
+            id!("RootView") & id!(LIGHTBOX_OPEN),
+        ),
+        FixedBinding::new(
+            "right",
+            RootAction::StepImage(1),
+            id!("RootView") & id!(LIGHTBOX_OPEN),
         ),
         FixedBinding::new(
             "cmdorctrl-k",
@@ -165,6 +185,8 @@ pub struct RootView {
     /// The views of the open file tabs, and which one the workspace shows (none: the chat).
     file_views: HashMap<mm_model::FileId, ViewHandle<ml_file_views::FileView>>,
     shown_file: Option<mm_model::FileId>,
+    /// The image lightbox (§14.2): the chat's images and the one shown.
+    lightbox: Option<Lightbox>,
     /// A post's edit history, shown in the right panel instead of the thread.
     edit_history: Option<ViewHandle<EditHistoryView>>,
     channel_pane: Option<ViewHandle<ChannelPane>>,
@@ -212,15 +234,17 @@ impl RootView {
                 me.update_activity_badge(ctx);
             }
             SessionEvent::TypingChanged => me.sync_tabs(ctx),
-            SessionEvent::File(crate::session::FileEvent::Ready { id, .. }) => {
-                // A file tab waiting for its download.
-                if me.file_views.contains_key(id) {
-                    me.file_views.remove(id);
-                    if me.shown_file.as_ref() == Some(id) {
-                        me.shown_file = None;
-                    }
-                    me.show_tab_content(ctx);
+            SessionEvent::File(
+                crate::session::FileEvent::Thumbnail(_) | crate::session::FileEvent::Ready { .. },
+            ) if me.lightbox.is_some() => {
+                // A better image for the lightbox.
+                ctx.notify();
+                if let SessionEvent::File(crate::session::FileEvent::Ready { id, .. }) = event {
+                    me.reload_file_tab(id, ctx);
                 }
+            }
+            SessionEvent::File(crate::session::FileEvent::Ready { id, .. }) => {
+                me.reload_file_tab(id, ctx);
             }
             SessionEvent::Error(message) => me.show_error(message.clone(), ctx),
             SessionEvent::Changed(deltas) => {
@@ -256,6 +280,7 @@ impl RootView {
             thread: None,
             file_views: HashMap::new(),
             shown_file: None,
+            lightbox: None,
             edit_history: None,
             activity: None,
             channel_pane: None,
@@ -474,6 +499,9 @@ impl RootView {
                 ctx.notify();
             }
             ChannelEvent::OpenFile { path, info } => self.open_file(path.clone(), info, ctx),
+            ChannelEvent::OpenImages { images, index } => {
+                self.open_lightbox(images.clone(), *index, ctx)
+            }
             ChannelEvent::ReactionLimit => {
                 self.dialog = Some(Dialog::ReactionLimit);
                 ctx.notify();
@@ -534,6 +562,123 @@ impl RootView {
             );
         } else {
             self.open_externally(path, ctx);
+        }
+    }
+
+    /// Shows the chat's images over the window, from `index`, downloading the one shown.
+    fn open_lightbox(
+        &mut self,
+        images: Vec<mm_model::FileInfo>,
+        index: usize,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if images.is_empty() {
+            return;
+        }
+        let index = index.min(images.len() - 1);
+        Session::as_ref(ctx).send(Command::OpenFile(Box::new(images[index].clone())));
+        self.lightbox = Some(Lightbox {
+            images,
+            index,
+            component: ui_components::lightbox::Lightbox::default(),
+        });
+        // The keys (Esc, ←, →) go to the lightbox.
+        ctx.focus_self();
+        ctx.notify();
+    }
+
+    fn step_image(&mut self, delta: isize, ctx: &mut ViewContext<Self>) {
+        let Some(lightbox) = &mut self.lightbox else {
+            return;
+        };
+        let next = lightbox.index as isize + delta;
+        if next < 0 || next as usize >= lightbox.images.len() {
+            return;
+        }
+        lightbox.index = next as usize;
+        let info = lightbox.images[lightbox.index].clone();
+        Session::as_ref(ctx).send(Command::OpenFile(Box::new(info)));
+        ctx.notify();
+    }
+
+    fn render_lightbox(&self, lightbox: &Lightbox, app: &AppContext) -> Box<dyn Element> {
+        use ui_components::lightbox::{LightboxImage, LightboxImageSource, NavigationDirection};
+        let dir = Session::as_ref(app)
+            .active()
+            .map(|active| active.account_dir().to_owned())
+            .unwrap_or_default();
+        let count = lightbox.images.len();
+        let images: Vec<LightboxImage> = lightbox
+            .images
+            .iter()
+            .enumerate()
+            .map(|(index, info)| {
+                // Only the image shown needs its source: the file, else its preview.
+                let path = (index == lightbox.index)
+                    .then(|| {
+                        let file = mm_sync::files::file_path(&dir, info);
+                        if file.is_file() {
+                            Some(file)
+                        } else {
+                            crate::file_cards::CardFiles::image_on_disk(&dir, &info.id)
+                        }
+                    })
+                    .flatten();
+                LightboxImage {
+                    source: match path {
+                        Some(path) => LightboxImageSource::Resolved {
+                            asset_source: warpui::assets::asset_cache::AssetSource::LocalFile {
+                                path: path.to_string_lossy().into_owned(),
+                                content_version: None,
+                            },
+                        },
+                        None => LightboxImageSource::Loading,
+                    },
+                    description: Some(format!(
+                        "{} · {} · {} of {count}",
+                        info.name,
+                        crate::file_cards::human_size(info.size),
+                        index + 1
+                    )),
+                }
+            })
+            .collect();
+        let current = &lightbox.images[lightbox.index];
+        let native = if current.width > 0 && current.height > 0 {
+            pathfinder_geometry::vector::vec2f(current.width as f32, current.height as f32)
+        } else {
+            pathfinder_geometry::vector::vec2f(1600., 1200.)
+        };
+        let appearance = Appearance::as_ref(app);
+        lightbox.component.render(
+            appearance,
+            ui_components::lightbox::Params {
+                images: &images,
+                current_index: lightbox.index,
+                on_dismiss: std::sync::Arc::new(|ctx, _| {
+                    ctx.dispatch_typed_action(RootAction::CloseLightbox)
+                }),
+                current_image_native_size: Some(native),
+                options: ui_components::lightbox::Options {
+                    dismiss_keystroke: warpui::keymap::Keystroke::parse("escape").ok(),
+                    on_navigate: Some(std::sync::Arc::new(|direction, ctx, _| {
+                        ctx.dispatch_typed_action(RootAction::StepImage(match direction {
+                            NavigationDirection::Previous => -1,
+                            NavigationDirection::Next => 1,
+                        }))
+                    })),
+                },
+            },
+        )
+    }
+
+    /// A file tab waiting for its download gets a new view.
+    fn reload_file_tab(&mut self, id: &mm_model::FileId, ctx: &mut ViewContext<Self>) {
+        if self.file_views.remove(id).is_some() {
+            if self.shown_file.as_ref() == Some(id) {
+                self.shown_file = None;
+            }
+            self.show_tab_content(ctx);
         }
     }
 
@@ -1703,6 +1848,13 @@ fn key_channel(store: &Store, key: &ChatKey) -> Option<ChannelId> {
     }
 }
 
+/// The image lightbox's state.
+struct Lightbox {
+    images: Vec<mm_model::FileInfo>,
+    index: usize,
+    component: ui_components::lightbox::Lightbox,
+}
+
 /// What a chat's tab shows: icon, name, and a mention count or unread dot (not on the active
 /// tab, which is being read).
 fn tab_spec(
@@ -1822,6 +1974,8 @@ impl View for RootView {
                 .is_some_and(|active| !active.server_changed && active.notices.is_empty())
         {
             context.set.insert(DIALOG_OPEN);
+        } else if self.lightbox.is_some() {
+            context.set.insert(LIGHTBOX_OPEN);
         }
         context
     }
@@ -1871,6 +2025,9 @@ impl View for RootView {
                     warpui::elements::ChildAnchor::BottomRight,
                 ),
             );
+        }
+        if let Some(lightbox) = &self.lightbox {
+            stack.add_child(self.render_lightbox(lightbox, app));
         }
         if let Some(dialog) = self.render_dialog(active, app) {
             let theme = Appearance::as_ref(app).theme();
@@ -1935,6 +2092,12 @@ impl TypedActionView for RootView {
                 }
                 ctx.notify();
             }
+            RootAction::CloseLightbox => {
+                self.lightbox = None;
+                self.focus_chat(ctx);
+                ctx.notify();
+            }
+            RootAction::StepImage(delta) => self.step_image(delta, ctx),
             RootAction::OpenFile => {
                 if let Some(Dialog::OpenExecutable(path)) = self.dialog.take() {
                     ctx.open_file_path(&path);
