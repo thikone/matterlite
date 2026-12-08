@@ -63,6 +63,7 @@ fn tab_switch_timings() {
     chats.sort_by_key(|(_, len)| std::cmp::Reverse(*len));
     let images = HashSet::new();
     let account_dir = None;
+    let files = crate::file_cards::CardFiles::default();
     for (channel, len) in chats.into_iter().take(3) {
         let options = ItemOptions::default();
         let (items_time, items) = time(5, || store.timeline_items(channel, &options).len());
@@ -79,6 +80,7 @@ fn tab_switch_timings() {
                     account_dir: &account_dir,
                     in_thread: false,
                     sense: None,
+                    files: &files,
                 },
             )
         });
@@ -104,6 +106,7 @@ fn tab_switch_timings() {
                     account_dir: &account_dir,
                     in_thread: false,
                     sense: None,
+                    files: &files,
                 },
             );
             built.len()

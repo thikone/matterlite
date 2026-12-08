@@ -58,10 +58,12 @@ use crate::chats_view::{channel_icon, fade, icon};
 use crate::composer::{self, EnterKey, EnterPrefs, OnEnter};
 use crate::composer_view::{ComposerEvent, ComposerView, editor_options};
 use crate::emoji_picker::{EmojiPickerView, PickerEvent};
+use crate::file_cards::{self, CardFiles, CardStyle, FileCard, Transfer};
 use crate::history_pane::ChatFilter;
 use crate::message::{
     CustomEmoji, MessageRenderer, OnClick, Palette, Target, emoji_image, fixed_width,
 };
+use crate::session::FileEvent;
 use ml_workspace::icon_button_with_color;
 
 use crate::post_menu::{
@@ -156,6 +158,12 @@ pub enum ChannelAction {
     Close,
     /// The right panel's "Open in tab".
     OpenInTab,
+    /// A file card: open the file (downloading it first), or stop its download.
+    OpenFile {
+        post: PostId,
+        file: mm_model::FileId,
+    },
+    CancelFile(mm_model::FileId),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -180,6 +188,8 @@ pub enum ChannelEvent {
     TopPost(PostId),
     /// "Open in History" in MapWrap's menu: the segment starting at the post in the Outline.
     OpenHistory(PostId),
+    /// A file the user opened is on disk here.
+    OpenFile(PathBuf),
 }
 
 pub(crate) fn init(app: &mut AppContext) {
@@ -275,7 +285,7 @@ struct PostData {
     /// "(edited)": its tooltip, and whether a click shows the edit history (my post, while
     /// I may edit it, as the webapp's `PostEditedIndicator`).
     edited: Option<(String, bool)>,
-    files: Vec<String>,
+    files: Vec<FileCard>,
     /// Replies of a root post under Collapsed Reply Threads.
     replies: i64,
     /// A reply shown in the channel (CRT off).
@@ -301,6 +311,8 @@ struct Shared {
     toolbar: Rc<ToolbarStates>,
     /// Hover states of the reaction chips, by post and emoji (`+` for the add chip).
     chips: Rc<RefCell<HashMap<(PostId, String), MouseStateHandle>>>,
+    /// Hover states of the file cards and their cancel buttons, by file.
+    cards: Rc<RefCell<HashMap<(mm_model::FileId, bool), MouseStateHandle>>>,
     /// The saved positions and action wrapper of this view's post toolbar and menu.
     posts: PostMenuHost<ChannelAction>,
     /// The topic dividers' drag and button states.
@@ -405,6 +417,9 @@ pub struct ChannelView {
     edit_editor: ViewHandle<EditorView>,
     editing: Option<Editing>,
     chips: Rc<RefCell<HashMap<(PostId, String), MouseStateHandle>>>,
+    cards: Rc<RefCell<HashMap<(mm_model::FileId, bool), MouseStateHandle>>>,
+    /// Images, previews and downloads of the file cards.
+    files: CardFiles,
     /// The emoji picker, and the post it is open for (with where it is).
     picker: ViewHandle<EmojiPickerView>,
     picking: Option<(PostId, PickerAnchor, bool)>,
@@ -479,6 +494,7 @@ impl ChannelView {
                 }
             }
             SessionEvent::ImageReady(key) => me.on_image_ready(key.clone(), ctx),
+            SessionEvent::File(event) => me.on_file_event(event, ctx),
             SessionEvent::TypingChanged => ctx.notify(),
             SessionEvent::SenseUpdated(channel) => me.on_sense_updated(channel, ctx),
             SessionEvent::FocusChanged(channel)
@@ -518,6 +534,7 @@ impl ChannelView {
         let name_editor = topics::name_editor(ctx);
         let dividers = Rc::new(topics::DividerStates::default());
         let chips = Rc::new(RefCell::new(HashMap::new()));
+        let cards = Rc::new(RefCell::new(HashMap::new()));
         let lookup = Rc::new(ChatLookup::default());
         let docs = Rc::new(RefCell::new(Docs::default()));
         let custom_emoji = Rc::new(CustomEmoji::new());
@@ -542,6 +559,7 @@ impl ChannelView {
                 hover: hover.clone(),
                 toolbar: toolbar.clone(),
                 chips: chips.clone(),
+                cards: cards.clone(),
                 posts,
                 dividers: dividers.clone(),
             }),
@@ -554,6 +572,8 @@ impl ChannelView {
             docs,
             images: HashSet::new(),
             requested: HashSet::new(),
+            cards,
+            files: CardFiles::default(),
             account_dir,
             custom_emoji,
             theme_generation: 0,
@@ -1445,6 +1465,7 @@ impl ChannelView {
             data,
             keys,
             wanted,
+            wanted_files,
             custom_emoji,
         } = build_rows(
             &store,
@@ -1457,11 +1478,13 @@ impl ChannelView {
                 account_dir: &self.account_dir,
                 in_thread,
                 sense: sense.as_deref(),
+                files: &self.files,
             },
         );
         self.update_map(&store, ctx);
         drop(store);
         self.request_images(wanted, ctx);
+        self.request_file_images(wanted_files, ctx);
         self.custom_emoji = Rc::new(custom_emoji);
         if channel_changed {
             self.update_composer(ctx);
@@ -1516,6 +1539,7 @@ impl ChannelView {
             hover: self.hover.clone(),
             toolbar: self.toolbar.clone(),
             chips: self.chips.clone(),
+            cards: self.cards.clone(),
             posts: self.posts,
             dividers: self.dividers.clone(),
         });
@@ -1547,6 +1571,118 @@ impl ChannelView {
             .channel_stats
             .get(channel)
             .map(|stats| stats.member_count);
+    }
+
+    /// The cards' images: on disk, else the `mini_preview` at once and the thumbnail and
+    /// preview asked for.
+    fn request_file_images(&mut self, files: Vec<mm_model::FileInfo>, ctx: &mut ViewContext<Self>) {
+        let Some(dir) = self.account_dir.clone() else {
+            return;
+        };
+        let mut changed = false;
+        let mut fetch = Vec::new();
+        for info in files {
+            if !self.files.requested.insert(info.id.clone()) {
+                continue;
+            }
+            if let Some(path) = CardFiles::image_on_disk(&dir, &info.id) {
+                self.files.images.insert(info.id.clone(), path);
+                changed = true;
+                continue;
+            }
+            if let Some(bytes) = info
+                .mini_preview
+                .as_deref()
+                .and_then(file_cards::decode_mini)
+            {
+                let id = file_cards::mini_asset_id(&info.id);
+                warpui::assets::asset_cache::AssetCache::handle(ctx).update(ctx, |cache, ctx| {
+                    cache.insert_raw_asset_bytes::<warpui::image_cache::ImageType>(id, &bytes, ctx)
+                });
+                self.files.minis.insert(info.id.clone());
+                changed = true;
+            }
+            if info.has_preview_image {
+                fetch.push(info);
+            }
+        }
+        if !fetch.is_empty() {
+            Session::as_ref(ctx).send(Command::FileThumbnails(fetch));
+        }
+        if changed {
+            self.refresh_soon(ctx);
+        }
+    }
+
+    fn on_file_event(&mut self, event: &FileEvent, ctx: &mut ViewContext<Self>) {
+        match event {
+            FileEvent::Thumbnail(id) => {
+                if self.files.requested.contains(id)
+                    && let Some(dir) = &self.account_dir
+                    && let Some(path) = CardFiles::image_on_disk(dir, id)
+                {
+                    self.files.images.insert(id.clone(), path);
+                    self.refresh_soon(ctx);
+                }
+            }
+            FileEvent::Progress { id, done, total } => {
+                if self.files.opening.contains(id) {
+                    self.files.transfers.insert(
+                        id.clone(),
+                        Transfer::Downloading {
+                            done: *done,
+                            total: *total,
+                        },
+                    );
+                    self.refresh_soon(ctx);
+                }
+            }
+            FileEvent::Ready { id, path } => {
+                if self.files.opening.remove(id) {
+                    self.files.transfers.remove(id);
+                    self.refresh_soon(ctx);
+                    ctx.emit(ChannelEvent::OpenFile(path.clone()));
+                }
+            }
+            FileEvent::Failed { id, error } => {
+                if self.files.opening.remove(id) {
+                    self.files
+                        .transfers
+                        .insert(id.clone(), Transfer::Failed(error.clone()));
+                    self.refresh_soon(ctx);
+                }
+            }
+        }
+    }
+
+    /// A card was clicked: the engine answers with the file on disk, downloading it first.
+    fn open_file(&mut self, post: &PostId, file: &mm_model::FileId, ctx: &mut ViewContext<Self>) {
+        let info = Session::as_ref(ctx)
+            .store()
+            .and_then(|store| store.read().ok())
+            .and_then(|store| {
+                store
+                    .posts
+                    .get(post)
+                    .and_then(|post| post.metadata.as_ref())
+                    .and_then(|metadata| metadata.files.iter().find(|info| info.id == *file))
+                    .cloned()
+            });
+        let (Some(info), Some(dir)) = (info, self.account_dir.clone()) else {
+            return;
+        };
+        self.files.opening.insert(info.id.clone());
+        if !mm_sync::files::file_path(&dir, &info).is_file() {
+            self.files.transfers.insert(
+                info.id.clone(),
+                Transfer::Downloading {
+                    done: 0,
+                    total: None,
+                },
+            );
+            self.refresh_soon(ctx);
+        }
+        Session::as_ref(ctx).send(Command::OpenFile(Box::new(info)));
     }
 
     fn request_images(&mut self, keys: Vec<ImageKey>, ctx: &mut ViewContext<Self>) {
@@ -1884,6 +2020,8 @@ pub(crate) struct RowParams<'a> {
     pub in_thread: bool,
     /// The chat's analysis, for its divider rows.
     pub sense: Option<&'a mm_sense::ChatSense>,
+    /// The file cards' images and downloads.
+    pub files: &'a CardFiles,
 }
 
 /// The rows' data with their keys and content versions, the images they want and the custom
@@ -1892,6 +2030,8 @@ pub(crate) struct BuiltRows {
     data: Vec<RowData>,
     keys: Vec<(timeline::RowKey, u64)>,
     wanted: Vec<ImageKey>,
+    /// Images among the attachments, for their thumbnails.
+    wanted_files: Vec<mm_model::FileInfo>,
     custom_emoji: CustomEmoji,
 }
 
@@ -1911,6 +2051,7 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
     let today = clock.today(now);
     let crt = store.crt_enabled();
     let mut wanted: Vec<ImageKey> = Vec::new();
+    let mut wanted_files = Vec::new();
     let mut custom_emoji = CustomEmoji::new();
     let mut data = Vec::with_capacity(rows.len());
     let mut keys = Vec::with_capacity(rows.len());
@@ -2029,15 +2170,19 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                     }),
                     files: post
                         .metadata
-                        .as_ref()
-                        .map(|metadata| {
-                            metadata
-                                .files
-                                .iter()
-                                .map(|file| file.name.clone())
-                                .collect()
+                        .iter()
+                        .flat_map(|metadata| &metadata.files)
+                        .filter(|file| file.delete_at == 0)
+                        .map(|file| {
+                            let card = params.files.card(file);
+                            if card.kind == file_cards::FileKind::Image
+                                && !params.files.images.contains_key(&file.id)
+                            {
+                                wanted_files.push(file.clone());
+                            }
+                            card
                         })
-                        .unwrap_or_default(),
+                        .collect(),
                     replies: if crt && post.is_root() && !in_thread {
                         post.reply_count
                     } else {
@@ -2073,6 +2218,7 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
         data,
         keys,
         wanted,
+        wanted_files,
         custom_emoji,
     }
 }
@@ -2533,26 +2679,45 @@ fn render_post(
             shared, style, &post.id, tooltip, *history, appearance,
         ));
     }
-    for file in &data.files {
-        content.add_child(
-            Container::new(
-                Flex::row()
-                    .with_spacing(6.)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(icon(Icon::Paperclip, style.muted, small))
-                    .with_child(
-                        Text::new_inline(file.clone(), style.font, small)
-                            .with_color(style.text)
-                            .finish(),
-                    )
-                    .finish(),
-            )
-            .with_horizontal_padding(8.)
-            .with_vertical_padding(4.)
-            .with_border(Border::all(1.).with_border_color(style.border))
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-            .finish(),
-        );
+    if !data.files.is_empty() {
+        let card_style = CardStyle {
+            font: style.font,
+            size: style.size,
+            text: style.text,
+            muted: style.muted,
+            border: style.border,
+            link: style.chat.link,
+            error: style.error,
+        };
+        let mut cards = Wrap::row().with_spacing(8.).with_run_spacing(8.);
+        for card in &data.files {
+            let mut states = shared.cards.borrow_mut();
+            let state = states
+                .entry((card.info.id.clone(), false))
+                .or_default()
+                .clone();
+            let cancel_state = states
+                .entry((card.info.id.clone(), true))
+                .or_default()
+                .clone();
+            drop(states);
+            let (post, file) = (post.id.clone(), card.info.id.clone());
+            let cancel = file.clone();
+            cards.add_child(file_cards::render_card(
+                card,
+                card_style,
+                state,
+                cancel_state,
+                move |ctx| {
+                    ctx.dispatch_typed_action(ChannelAction::OpenFile {
+                        post: post.clone(),
+                        file: file.clone(),
+                    })
+                },
+                move |ctx| ctx.dispatch_typed_action(ChannelAction::CancelFile(cancel.clone())),
+            ));
+        }
+        content.add_child(cards.finish());
     }
     let add_chip = data.actions.emoji_picker && editing.is_none();
     if !data.reactions.is_empty() {
@@ -3170,6 +3335,13 @@ impl TypedActionView for ChannelView {
                 }
             }
             ChannelAction::Close => ctx.emit(ChannelEvent::Close),
+            ChannelAction::OpenFile { post, file } => self.open_file(post, file, ctx),
+            ChannelAction::CancelFile(file) => {
+                Session::as_ref(ctx).send(Command::CancelFile(file.clone()));
+                self.files.opening.remove(file);
+                self.files.transfers.remove(file);
+                self.refresh_soon(ctx);
+            }
             ChannelAction::OpenInTab => {
                 if let Some(root) = self.root().cloned() {
                     ctx.emit(ChannelEvent::OpenInTab(root));

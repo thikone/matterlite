@@ -87,6 +87,8 @@ pub enum RootAction {
     DeletePost,
     /// Restore in the "Restore this version?" dialog.
     RestoreVersion,
+    /// Open in the "Open this file?" dialog (an executable).
+    OpenFile,
     PauseSync,
     ResumeSync,
     /// The window buttons on the login screen.
@@ -128,6 +130,8 @@ enum Dialog {
         replies: i64,
     },
     ReactionLimit,
+    /// Open a file the system would run (§14.3).
+    OpenExecutable(std::path::PathBuf),
     /// Restore an earlier version of my post (`message`: that version's text).
     RestoreVersion {
         post: mm_model::PostId,
@@ -453,6 +457,7 @@ impl RootView {
                 });
                 ctx.notify();
             }
+            ChannelEvent::OpenFile(path) => self.open_file(path.clone(), ctx),
             ChannelEvent::ReactionLimit => {
                 self.dialog = Some(Dialog::ReactionLimit);
                 ctx.notify();
@@ -489,6 +494,21 @@ impl RootView {
                     history.update(ctx, |history, ctx| history.set_current(post, true, ctx));
                 }
             }
+        }
+    }
+
+    /// A downloaded file the user opened: with the system's app for now (M6 step 4 adds the
+    /// viewers), after a confirmation for programs and scripts.
+    fn open_file(&mut self, path: std::path::PathBuf, ctx: &mut ViewContext<Self>) {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        if crate::file_cards::is_executable(&name) {
+            self.dialog = Some(Dialog::OpenExecutable(path));
+            ctx.notify();
+        } else {
+            ctx.open_file_path(&path);
         }
     }
 
@@ -1097,6 +1117,7 @@ impl RootView {
                 Some(self.render_delete_post(*replies, appearance))
             }
             Dialog::ReactionLimit => Some(self.render_reaction_limit(appearance)),
+            Dialog::OpenExecutable(path) => Some(self.render_open_executable(path, appearance)),
             Dialog::RestoreVersion { message, .. } => {
                 Some(self.render_restore_version(message, appearance))
             }
@@ -1207,6 +1228,41 @@ impl RootView {
             ),
         ];
         self.dialog("The server has changed", lines, buttons, false, appearance)
+    }
+
+    /// "Open this file?" before the system runs a program from a chat (§14.3).
+    fn render_open_executable(
+        &self,
+        path: &std::path::Path,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let lines = vec![
+            format!("{name} is a program or script. Opening it lets it run on this computer."),
+            "Open it only if you trust the person who sent it.".to_owned(),
+        ];
+        let buttons = vec![
+            self.button(
+                &self.buttons.cancel,
+                "Cancel",
+                false,
+                false,
+                RootAction::CloseDialog,
+                appearance,
+            ),
+            self.button(
+                &self.buttons.delete,
+                "Open",
+                true,
+                false,
+                RootAction::OpenFile,
+                appearance,
+            ),
+        ];
+        self.dialog("Open this file?", lines, buttons, true, appearance)
     }
 
     /// The webapp's "Confirm Post Delete" dialog.
@@ -1748,6 +1804,12 @@ impl TypedActionView for RootView {
                 match &self.edit_history {
                     Some(history) if history.as_ref(ctx).post().is_some() => ctx.focus(history),
                     _ => self.focus_chat(ctx),
+                }
+                ctx.notify();
+            }
+            RootAction::OpenFile => {
+                if let Some(Dialog::OpenExecutable(path)) = self.dialog.take() {
+                    ctx.open_file_path(&path);
                 }
                 ctx.notify();
             }
