@@ -461,6 +461,9 @@ of each confirmed segment,
   chat's start, nor in a chat with one segment, a filtered chat or a thread. The chip names
   the specific topic (else the broad one); the edit icon stands for ✎, which the UI font
   lacks; "merged by you" is shown too. A menu button and a right-click open the menu.
+- As built (after M5): while the divider of the segment of the message at the top isn't
+  wholly on screen, a button at the top of the timeline ("↑ <segment title>", next to
+  "↑ <date>" for the day) goes to it ([`MatterLite.md`](MatterLite.md) §10.4).
 
 ### 5.2 Corrections
 
@@ -1116,6 +1119,9 @@ As built (M5 step 5): `Alt+PageUp`/`Alt+PageDown` are fixed bindings of the chat
 10. **Acceptance**: parity and real-data regression, the long chat end to end on all three
     platforms, the Calendar on the long chat and a partly loaded chat, archive size and
     first-run time recorded.
+
+Status: steps 1–10 are done ([`M5.md`](M5.md)), acceptance end to end on Windows; the long
+chat on Linux and macOS, and the macOS test failure in CI, are still open (`M5.md` §10).
 
 ---
 

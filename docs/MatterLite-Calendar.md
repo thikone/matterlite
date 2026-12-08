@@ -186,6 +186,10 @@ W47 ┃ 18 ▒▒        –            9 ░          ░░ not loaded ░░�
 - A **segment over several days** is a bar across them (lane colour, title) in the row's
   first free line.
 - The row height fits 3 lines; a week with more segments still shows 3 and "+N more".
+- As built (after M5, [`M5.md`](M5.md) "After M5"): the month's name and year are a
+  heading in a gap above the row where the month starts ("November 2026"), not in the week
+  number column. The heading of the month at the top stays under the weekday heading until
+  the next month's pushes it up and takes its place.
 
 ### 5.2 Month
 
@@ -209,7 +213,8 @@ W47 16  17  ...
 
 Years stacked, each **12 small months** (3 columns × 4 rows, §19 question 1), a day being a
 heat square with no text. Markers become a dot in the square's corner. A hover shows the
-day's tooltip.
+day's tooltip. As built: the top year's heading stays in view, as a month's does at the
+Month level.
 
 ### 5.4 All
 
@@ -539,6 +544,8 @@ Acceptance is Sense's last step, with the Calendar on the long chat and a partly
 on all three platforms.
 
 Steps 1–5 are done (step 1 in `calendar/`, steps 2–5 as M5 step 6; [`M5.md`](M5.md) §6).
+Acceptance (M5 step 10) ran the Calendar on the long chat and a partly loaded chat on
+Windows; Linux and macOS haven't run the long chat yet.
 
 ---
 

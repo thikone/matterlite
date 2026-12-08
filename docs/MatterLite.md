@@ -14,8 +14,8 @@ that go beyond the webapp have their own design documents:
 [`MatterLite-Sense.md`](MatterLite-Sense.md) (topics, MapWrap and the Outline),
 [`MatterLite-Calendar.md`](MatterLite-Calendar.md) (the History Calendar).
 
-> Planned home: a new repository at `C:\Projects\Libs\matterlite`. This file lives next to
-> `WebApp.md` until that repository exists, then moves there.
+> Status: M0–M5 are done (progress and as-built notes in [`M0.md`](M0.md) to
+> [`M5.md`](M5.md)); M6, files and previews, is next (§18).
 
 ---
 
@@ -1849,6 +1849,8 @@ and version resource.
 ---
 
 ## 18. Roadmap
+
+Done: M0 to M5 (each `Mn.md` records its steps as built). Next: M6.
 
 | Milestone | Content |
 |---|---|

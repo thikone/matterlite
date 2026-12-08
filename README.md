@@ -4,7 +4,15 @@ A native Rust desktop client for [Mattermost](https://mattermost.com) servers, f
 Windows x64, Linux x64 and macOS arm64. The UI is built on WarpUI, the GPU-rendered UI
 framework from the [Warp](https://github.com/warpdotdev/warp) terminal.
 
-Status: **M4, threads and reactions**: login (with MFA) and stored accounts; chat tabs,
+Status: **M5, Sense**: on top of M4 (below), each chat is analysed locally into topic
+segments and topics: **MapWrap**, a topic map, in place of the timeline scrollbar; topic
+divider rows you can correct (split, merge, drag, rename, set the topic or label); the
+History pane's **Outline** and **Calendar** (Week, Month, Year, All); per-chat label sets;
+a bundled multilingual embedding model; and, if you allow it per chat, an OpenAI-compatible
+or Anthropic language model for titles, labels and segments. The timeline has buttons to
+the start of the day and of the segment of the message at the top.
+
+M4, threads and reactions: login (with MFA) and stored accounts; chat tabs,
 the Chats sidebar, the Ctrl/Cmd+K switcher; the channel view with Markdown, emoji and code
 highlighting, older history as you scroll, a composer with drafts and the typing indicator;
 post actions (edit, delete, save, pin, mark unread, copy) from a hover toolbar or the
