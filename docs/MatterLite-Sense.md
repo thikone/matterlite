@@ -1121,7 +1121,7 @@ As built (M5 step 5): `Alt+PageUp`/`Alt+PageDown` are fixed bindings of the chat
     first-run time recorded.
 
 Status: steps 1–10 are done ([`M5.md`](M5.md)), acceptance end to end on Windows; the long
-chat on Linux and macOS, and the macOS test failure in CI, are still open (`M5.md` §10).
+chat on Linux and macOS is still to try by hand (`M5.md` §10).
 
 ---
 

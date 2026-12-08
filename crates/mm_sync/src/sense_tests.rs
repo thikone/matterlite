@@ -177,12 +177,14 @@ fn stored_results_show_at_once_and_carry_on() {
     };
     s.worker.stop();
 
-    // A restart with one more conversation: the stored result first, then the update.
+    // A restart with one more conversation: the stored result first, then the update. Two
+    // updates say so; the results are shared, so what is read after the first may already
+    // be the second (a fast machine analyses 70 posts while the test waits for the event).
     let s = setup(7);
     s.worker.send(Request::Active(Some("c".into())));
     load(&s.worker, [("c".into(), stored)].into());
     updated(&s.events);
-    assert_eq!(sense(&s.results).segments.len(), 6);
+    assert!(matches!(sense(&s.results).segments.len(), 6 | 7));
     updated(&s.events);
     assert_eq!(sense(&s.results).segments.len(), 7);
     s.worker.stop();
@@ -466,8 +468,13 @@ fn a_big_chat_shows_the_no_model_result_while_it_is_embedded() {
     let s = setup_full(25, None, hash_embedder());
     s.worker.send(Request::Active(Some("c".into())));
     load(&s.worker, HashMap::new());
-    updated(&s.events);
-    let meanwhile = sense(&s.results);
+    // A result before the embedding's progress: the no-model one (the results are shared,
+    // so reading them here could already give the embedded one).
+    let first = next(&s.events, |event| match event {
+        Event::SenseUpdated { .. } => Some(true),
+        Event::SenseProgress { .. } => Some(false),
+        _ => None,
+    });
     let progress = next(&s.events, |event| match event {
         Event::SenseProgress { done, total, .. } => Some((*done, *total)),
         _ => None,
@@ -475,7 +482,7 @@ fn a_big_chat_shows_the_no_model_result_while_it_is_embedded() {
     updated(&s.events);
     let embedded = sense(&s.results);
     s.worker.stop();
-    assert_eq!(meanwhile.level, Level::Words);
+    assert!(first, "no result before the embedding");
     assert_eq!(progress, (250, 250));
     assert_eq!(embedded.level, Level::Embedding);
     assert_eq!(embedded.segments.len(), 25);
