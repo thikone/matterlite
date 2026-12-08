@@ -4925,6 +4925,7 @@ dependencies = [
 name = "mm_sense"
 version = "0.1.0"
 dependencies = [
+ "base64 0.22.1",
  "mm_cache",
  "mm_model",
  "mm_store",
@@ -4932,8 +4933,10 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "spm_precompiled",
  "tempfile",
  "tokenizers",
+ "unicode-segmentation",
 ]
 
 [[package]]

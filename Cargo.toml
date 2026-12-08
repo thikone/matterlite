@@ -247,6 +247,8 @@ sha2 = "0.10"
 similar = { version = "2.7", features = ["inline"] }
 simplelog = "0.12.2"
 smallvec = "1.6.1"
+# SentencePiece's precompiled normaliser, for the embedding model's tokenizer (mm_sense::spm).
+spm_precompiled = "0.1.4"
 streaming-iterator = "0.1.0"
 strum = "0.27"
 strum_macros = "0.27"

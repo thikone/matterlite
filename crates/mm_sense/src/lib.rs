@@ -18,6 +18,7 @@ pub mod message;
 pub mod metrics;
 pub mod model;
 pub mod segment;
+pub mod spm;
 pub mod stored;
 pub mod text;
 pub mod topics;

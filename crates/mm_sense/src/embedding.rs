@@ -19,7 +19,8 @@ use std::sync::OnceLock;
 use ort::session::Session;
 use ort::session::builder::GraphOptimizationLevel;
 use ort::value::Tensor;
-use tokenizers::{Tokenizer, TruncationParams};
+
+use crate::spm::SpmTokenizer;
 
 /// The model's name in the cache (`sense_vectors.model`): a new model or export gets a new
 /// name, so old vectors are never mixed with new ones.
@@ -76,7 +77,7 @@ pub trait TextEmbedder: Send {
 /// The bundled model.
 pub struct Embedder {
     session: Session,
-    tokenizer: Tokenizer,
+    tokenizer: SpmTokenizer,
     /// Kept alive with the session.
     _environment: ort::environment::Environment,
 }
@@ -111,15 +112,8 @@ impl Embedder {
             .map_err(|e| runtime_error(&e))?
             .commit_from_file(dir.join(MODEL_FILE))
             .map_err(|e| runtime_error(&e))?;
-        let mut tokenizer = Tokenizer::from_file(dir.join(TOKENIZER_FILE))
-            .map_err(|e| EmbedError::Tokenizer(e.to_string()))?;
-        tokenizer
-            .with_truncation(Some(TruncationParams {
-                max_length: MAX_TOKENS,
-                ..TruncationParams::default()
-            }))
-            .map_err(|e| EmbedError::Tokenizer(e.to_string()))?;
-        tokenizer.with_padding(None);
+        let tokenizer =
+            SpmTokenizer::from_file(&dir.join(TOKENIZER_FILE)).map_err(EmbedError::Tokenizer)?;
         Ok(Embedder {
             session,
             tokenizer,
@@ -134,11 +128,12 @@ impl TextEmbedder for Embedder {
     }
 
     fn embed(&mut self, text: &str) -> Result<Vec<f32>, EmbedError> {
-        let encoding = self
+        let ids: Vec<i64> = self
             .tokenizer
-            .encode(text, true)
-            .map_err(|e| EmbedError::Tokenizer(e.to_string()))?;
-        let ids: Vec<i64> = encoding.get_ids().iter().map(|&id| i64::from(id)).collect();
+            .encode(text, MAX_TOKENS)
+            .into_iter()
+            .map(i64::from)
+            .collect();
         let n = ids.len();
         let runtime_error = |e: ort::Error| EmbedError::Runtime(e.to_string());
         let outputs = self

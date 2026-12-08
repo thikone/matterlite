@@ -52,6 +52,12 @@ jobs:
           else
             echo "TAG=" >> "$GITHUB_ENV"
           fi
+      # The Sense embedding model and ONNX Runtime (script/fetch-models, ~145 MB): fetched once
+      # per pinned version; the script keeps files whose checksums match.
+      - uses: actions/cache@v4
+        with:
+          path: models
+          key: models-${{ matrix.target }}-${{ hashFiles('script/fetch-models.*') }}
       - name: Build the portable archive (Windows)
         if: runner.os == 'Windows'
         shell: pwsh

@@ -988,6 +988,14 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
 
   The Windows library needs the Visual C++ runtime, which MatterLite already needs
   (`VCRUNTIME140.dll`). `tokenizers` 0.21 runs with `fancy-regex` (no native oniguruma).
+- As built (M5 step 10):
+  - `tokenizers` held 222 MB for this model's vocabulary, so MatterLite tokenizes with
+    `mm_sense::spm`. It is the same pipeline in a few MB, with `spm_precompiled` for the
+    normaliser.
+  - Its ids equal `tokenizers`' on every message of a 30k-message cache.
+  - `tokenizers` is now a dev-dependency only.
+  - The embedder takes 174 MB; the app after a first run, 560 MB against 333 MB without the
+    model.
 
 ### 13.4 The bundled model
 
