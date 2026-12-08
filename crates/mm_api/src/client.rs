@@ -7,9 +7,10 @@ use std::time::Duration;
 use mm_model::error::ids;
 use mm_model::{
     AppError, Channel, ChannelId, ChannelMember, ChannelStats, ClientConfig, Emoji, EmojiId,
-    OrderedSidebarCategories, Post, PostId, PostList, Preference, Reaction, Role, ScheduledPost,
-    ServerVersion, SessionToken, SidebarCategory, Status, Team, TeamId, TeamMember, TeamUnread,
-    ThreadList, ThreadResponse, User, UserId,
+    FileId, FileInfo, FileInfoList, FileUploadResponse, OrderedSidebarCategories, Post, PostId,
+    PostList, Preference, Reaction, Role, ScheduledPost, ServerVersion, SessionToken,
+    SidebarCategory, Status, Team, TeamId, TeamMember, TeamUnread, ThreadList, ThreadResponse,
+    User, UserId,
 };
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -18,6 +19,10 @@ use serde_json::json;
 
 use crate::error::ApiError;
 use crate::server_url::ServerUrl;
+
+/// How long a file download or upload may take as a whole (the default request timeout is
+/// for small JSON answers).
+pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
 /// `MatterLite/<version> (<os>)`.
 pub fn default_user_agent() -> String {
@@ -975,6 +980,135 @@ impl Client {
             ("collapsedThreadsExtended", "true"),
         ]))
         .await
+    }
+
+    // Files (WebApp.md §5.6).
+
+    /// `GET /files/{id}/info`.
+    pub async fn file_info(&self, file_id: &FileId) -> Result<FileInfo, ApiError> {
+        self.json(self.get(&["files", file_id.as_str(), "info"]))
+            .await
+    }
+
+    /// `GET /files/{id}/thumbnail`: an image's small JPEG.
+    pub async fn file_thumbnail(&self, file_id: &FileId) -> Result<Vec<u8>, ApiError> {
+        self.bytes(self.get(&["files", file_id.as_str(), "thumbnail"]))
+            .await
+    }
+
+    /// `GET /files/{id}/preview`: an image's larger JPEG.
+    pub async fn file_preview(&self, file_id: &FileId) -> Result<Vec<u8>, ApiError> {
+        self.bytes(self.get(&["files", file_id.as_str(), "preview"]))
+            .await
+    }
+
+    /// `GET /files/{id}` into `part`, resuming from what `part` already holds (`Range`; the
+    /// server answers with `http.ServeContent`). `progress` gets the bytes on disk and the
+    /// total when known. Returns the size of the finished file; the caller renames it.
+    pub async fn download_file(
+        &self,
+        file_id: &FileId,
+        part: &std::path::Path,
+        mut progress: impl FnMut(u64, Option<u64>),
+    ) -> Result<u64, ApiError> {
+        use std::io::Write as _;
+        let have = std::fs::metadata(part).map_or(0, |meta| meta.len());
+        let mut request = self
+            .get(&["files", file_id.as_str()])
+            .timeout(TRANSFER_TIMEOUT);
+        if have > 0 {
+            request = request.header(reqwest::header::RANGE, format!("bytes={have}-"));
+        }
+        let response = match self.send(request).await {
+            // The part was already complete.
+            Err(ApiError::Status { status: 416, .. }) if have > 0 => return Ok(have),
+            other => other?,
+        };
+        let resumed = response.status() == StatusCode::PARTIAL_CONTENT;
+        let mut done = if resumed { have } else { 0 };
+        let total = response.content_length().map(|length| length + done);
+        let mut file = std::fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .append(resumed)
+            .truncate(!resumed)
+            .open(part)?;
+        let mut response = response;
+        progress(done, total);
+        while let Some(chunk) = response.chunk().await? {
+            file.write_all(&chunk)?;
+            done += chunk.len() as u64;
+            progress(done, total);
+        }
+        file.flush()?;
+        Ok(done)
+    }
+
+    /// `POST /files`: uploads files to a channel. The multipart fields go in the order the
+    /// server streams them: `channel_id`, then every `client_ids`, then the files.
+    pub async fn upload_files(
+        &self,
+        channel_id: &ChannelId,
+        files: Vec<UploadFile>,
+    ) -> Result<FileUploadResponse, ApiError> {
+        let mut form = reqwest::multipart::Form::new().text("channel_id", channel_id.to_string());
+        for file in &files {
+            form = form.text("client_ids", file.client_id.clone());
+        }
+        for file in files {
+            let part = reqwest::multipart::Part::bytes(file.bytes).file_name(file.name);
+            form = form.part("files", part);
+        }
+        self.json(
+            self.post(&["files"])
+                .timeout(TRANSFER_TIMEOUT)
+                .multipart(form),
+        )
+        .await
+    }
+
+    /// `POST /teams/{id}/files/search` (or `/files/search` in all my teams without a team):
+    /// files matching `terms` (which may hold `channel:`, `ext:` and other modifiers).
+    pub async fn search_files(
+        &self,
+        team: Option<&TeamId>,
+        terms: &str,
+        time_zone_offset: i32,
+        page: u32,
+        per_page: u32,
+    ) -> Result<FileInfoList, ApiError> {
+        let route = match team {
+            Some(team) => self.post(&["teams", team.as_str(), "files", "search"]),
+            None => self.post(&["files", "search"]),
+        };
+        self.json(route.json(&json!({
+            "terms": terms,
+            "is_or_search": false,
+            "include_deleted_channels": true,
+            "time_zone_offset": time_zone_offset,
+            "page": page,
+            "per_page": per_page,
+        })))
+        .await
+    }
+}
+
+/// A file to upload ([`Client::upload_files`]).
+#[derive(Clone, PartialEq, Eq)]
+pub struct UploadFile {
+    /// Correlates the file with its upload (the answer's `client_ids`).
+    pub client_id: String,
+    pub name: String,
+    pub bytes: Vec<u8>,
+}
+
+impl fmt::Debug for UploadFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UploadFile")
+            .field("client_id", &self.client_id)
+            .field("name", &self.name)
+            .field("len", &self.bytes.len())
+            .finish()
     }
 }
 

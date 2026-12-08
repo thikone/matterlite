@@ -255,6 +255,7 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
                 .bind::<Text, _>(id.as_str())
                 .execute(conn)?;
             diesel::delete(posts::table.find(id.as_str())).execute(conn)?;
+            crate::files::delete_post_files(conn, id)?;
         }
         Op::SetRanges {
             owner,
@@ -378,6 +379,13 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
             crate::sense::put_labels(conn, channel, labels.as_ref())?
         }
         Op::PutSenseVectors { model, vectors } => crate::sense::put_vectors(conn, model, vectors)?,
+        Op::PutFiles(list) => {
+            for file in list {
+                crate::files::put_file(conn, file)?;
+            }
+        }
+        Op::SetFileDownload(download) => crate::files::set_download(conn, download)?,
+        Op::TouchFile { id, at } => crate::files::touch(conn, id, *at)?,
         Op::PutSenseLlm {
             key,
             model,
@@ -467,5 +475,5 @@ fn put_post(conn: &mut SqliteConnection, post: &Post) -> QueryResult<()> {
         .bind::<Text, _>(file_names)
         .execute(conn)?;
     }
-    Ok(())
+    crate::files::put_post_files(conn, post)
 }

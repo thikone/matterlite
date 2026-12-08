@@ -634,8 +634,9 @@ enables it. Diesel runs FTS queries through `sql_query`.
 
 The implemented schema is `crates/mm_cache/migrations/` (M2): as above, except that ranges
 belong to a channel or a thread (`timeline_ranges.owner_kind`), "known empty" timelines have
-their own table, categories, roles, custom emoji and followed threads have JSON tables, and
-the `files`, `file_text_fts` and `outbox` tables come with later migrations (M6, M2 step 6).
+their own table, categories, roles, custom emoji and followed threads have JSON tables, the
+`outbox` came with M2 step 6, and `files`, `channel_file_sync` and `file_text_fts` with M6
+step 1 (without the `mime_type`, `delete_at` and `extractor` columns: see `M6.md`).
 
 - **Local retention = the history backfill window** (§8.5). It's the single rule for how
   long messages stay in the cache, whatever the server's own retention policy (§8.7):

@@ -150,6 +150,14 @@ pub enum Op {
         channel: ChannelId,
         labels: Option<mm_sense::LabelSet>,
     },
+    /// Files found without their post (a file search); their states stay.
+    PutFiles(Vec<mm_model::FileInfo>),
+    SetFileDownload(crate::files::FileDownload),
+    /// The file was opened at this time (ms).
+    TouchFile {
+        id: mm_model::FileId,
+        at: i64,
+    },
 }
 
 fn json<T: serde::Serialize>(value: &T) -> String {

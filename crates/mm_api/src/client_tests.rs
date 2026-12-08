@@ -527,3 +527,163 @@ async fn channel_search_and_single_posts_use_the_webapp_routes() {
         PostId::from("p1")
     );
 }
+
+#[tokio::test]
+async fn a_download_resumes_with_a_range() {
+    let (mock, client) = server().await;
+    let client = logged_in(client);
+    Mock::given(method("GET"))
+        .and(path("/api/v4/files/f1"))
+        .and(header("Range", "bytes=4-"))
+        .respond_with(
+            ResponseTemplate::new(206)
+                .insert_header("Content-Range", "bytes 4-9/10")
+                .set_body_bytes(b"456789".to_vec()),
+        )
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/files/f2"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"whole".to_vec()))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let dir = std::env::temp_dir().join(format!("mm_api_download_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let part = dir.join("f1.part");
+    std::fs::write(&part, b"0123").unwrap();
+    let mut seen = Vec::new();
+    let size = client
+        .download_file(&"f1".into(), &part, |done, total| seen.push((done, total)))
+        .await
+        .unwrap();
+    assert_eq!(size, 10);
+    assert_eq!(std::fs::read(&part).unwrap(), b"0123456789");
+    assert_eq!(seen.first(), Some(&(4, Some(10))));
+    assert_eq!(seen.last(), Some(&(10, Some(10))));
+
+    // No part yet: no Range, the whole file.
+    let part = dir.join("f2.part");
+    let size = client
+        .download_file(&"f2".into(), &part, |_, _| {})
+        .await
+        .unwrap();
+    assert_eq!(size, 5);
+    assert_eq!(std::fs::read(&part).unwrap(), b"whole");
+    let requests = mock.received_requests().await.unwrap();
+    assert!(requests[1].headers.get("Range").is_none());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn an_upload_sends_the_channel_and_client_ids_before_the_files() {
+    let (mock, client) = server().await;
+    let client = logged_in(client);
+    Mock::given(method("POST"))
+        .and(path("/api/v4/files"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "file_infos": [{"id": "f1", "name": "a.txt"}, {"id": "f2", "name": "b.txt"}],
+            "client_ids": ["c1", "c2"]
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let response = client
+        .upload_files(
+            &"ch1".into(),
+            vec![
+                UploadFile {
+                    client_id: "c1".into(),
+                    name: "a.txt".into(),
+                    bytes: b"alpha".to_vec(),
+                },
+                UploadFile {
+                    client_id: "c2".into(),
+                    name: "b.txt".into(),
+                    bytes: b"beta".to_vec(),
+                },
+            ],
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.client_ids, ["c1", "c2"]);
+    assert_eq!(response.file_infos[1].name, "b.txt");
+    let requests = mock.received_requests().await.unwrap();
+    let body = String::from_utf8_lossy(&requests[0].body);
+    let at = |needle: &str| {
+        body.find(needle)
+            .unwrap_or_else(|| panic!("{needle} missing"))
+    };
+    assert!(at("name=\"channel_id\"") < at("name=\"client_ids\""));
+    assert!(body.rfind("name=\"client_ids\"").unwrap() < at("name=\"files\""));
+    assert!(at("filename=\"a.txt\"") < at("filename=\"b.txt\""));
+    assert!(body.contains("alpha") && body.contains("beta"));
+}
+
+#[tokio::test]
+async fn file_info_previews_and_search_use_the_webapp_routes() {
+    let (mock, client) = server().await;
+    let client = logged_in(client);
+    Mock::given(method("GET"))
+        .and(path("/api/v4/files/f1/info"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"id": "f1", "name": "a.png", "mime_type": "image/png"})),
+        )
+        .mount(&mock)
+        .await;
+    for (route, body) in [("thumbnail", "small"), ("preview", "large")] {
+        Mock::given(method("GET"))
+            .and(path(format!("/api/v4/files/f1/{route}")))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(body.as_bytes().to_vec()))
+            .mount(&mock)
+            .await;
+    }
+    Mock::given(method("POST"))
+        .and(path("/api/v4/teams/t1/files/search"))
+        .and(body_json(
+            json!({"terms": "channel:ch1", "is_or_search": false,
+            "include_deleted_channels": true, "time_zone_offset": 0, "page": 1,
+            "per_page": 100}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "order": ["f2", "gone"], "file_infos": {"f2": {"id": "f2", "name": "b.txt"}},
+            "next_file_info_id": "", "prev_file_info_id": ""
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let info = client.file_info(&"f1".into()).await.unwrap();
+    assert!(info.is_image());
+    assert_eq!(client.file_thumbnail(&"f1".into()).await.unwrap(), b"small");
+    assert_eq!(client.file_preview(&"f1".into()).await.unwrap(), b"large");
+    let found = client
+        .search_files(Some(&TeamId::from("t1")), "channel:ch1", 0, 1, 100)
+        .await
+        .unwrap();
+    let names: Vec<_> = found.ordered().map(|file| file.name.as_str()).collect();
+    assert_eq!(names, ["b.txt"]);
+}
+
+#[tokio::test]
+async fn a_denied_file_has_its_status() {
+    let (mock, client) = server().await;
+    let client = logged_in(client);
+    Mock::given(method("GET"))
+        .and(path("/api/v4/files/f1/thumbnail"))
+        .respond_with(ResponseTemplate::new(403).set_body_json(json!({
+            "id": "api.context.permissions.app_error", "message": "no", "status_code": 403
+        })))
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/files/f2/thumbnail"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&mock)
+        .await;
+    let denied = client.file_thumbnail(&"f1".into()).await.unwrap_err();
+    assert_eq!(denied.status(), Some(403));
+    let gone = client.file_thumbnail(&"f2".into()).await.unwrap_err();
+    assert_eq!(gone.status(), Some(404));
+}

@@ -162,6 +162,45 @@ pub struct FileInfo {
     pub archived: bool,
 }
 
+impl FileInfo {
+    /// An image the server made a thumbnail and preview of.
+    pub fn is_image(&self) -> bool {
+        self.mime_type.starts_with("image/") || self.width > 0 && self.height > 0
+    }
+}
+
+/// A page of file search results (`FileInfoList`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileInfoList {
+    #[serde(deserialize_with = "null_default")]
+    pub order: Vec<FileId>,
+    #[serde(deserialize_with = "null_default")]
+    pub file_infos: HashMap<FileId, FileInfo>,
+    pub next_file_info_id: String,
+    pub prev_file_info_id: String,
+    pub has_next: Option<bool>,
+    pub first_inaccessible_file_time: i64,
+}
+
+impl FileInfoList {
+    /// The files in `order`, skipping ids missing from `file_infos`.
+    pub fn ordered(&self) -> impl Iterator<Item = &FileInfo> {
+        self.order.iter().filter_map(|id| self.file_infos.get(id))
+    }
+}
+
+/// The answer to `POST /files`: the uploaded files in the order sent, with the client ids
+/// that were sent with them.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FileUploadResponse {
+    #[serde(deserialize_with = "null_default")]
+    pub file_infos: Vec<FileInfo>,
+    #[serde(deserialize_with = "null_default")]
+    pub client_ids: Vec<String>,
+}
+
 /// A custom emoji (`server/public/model/emoji.go`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

@@ -239,3 +239,32 @@ diesel::table! {
         created_at -> BigInt,
     }
 }
+
+diesel::table! {
+    files (id) {
+        id -> Text,
+        post_id -> Text,
+        channel_id -> Text,
+        user_id -> Text,
+        name -> Text,
+        extension -> Text,
+        size -> BigInt,
+        create_at -> BigInt,
+        local_path -> Nullable<Text>,
+        dl_state -> Text,
+        dl_error -> Nullable<Text>,
+        dl_attempts -> Integer,
+        sha256 -> Nullable<Text>,
+        last_access -> Nullable<BigInt>,
+        text_state -> Text,
+        json -> Text,
+    }
+}
+
+diesel::table! {
+    channel_file_sync (channel_id) {
+        channel_id -> Text,
+        fully_listed -> Bool,
+        synced_at -> BigInt,
+    }
+}

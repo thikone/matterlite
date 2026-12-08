@@ -30,6 +30,9 @@ pub enum ApiError {
     /// The login succeeded but the response had no `Token` header.
     #[error("the login response has no session token")]
     MissingToken,
+    /// Reading or writing a local file (downloads, uploads).
+    #[error("file: {0}")]
+    Io(#[from] std::io::Error),
 }
 
 impl ApiError {
@@ -40,7 +43,19 @@ impl ApiError {
             | Self::Status { .. }
             | Self::Http(_)
             | Self::Decode { .. }
-            | Self::MissingToken => None,
+            | Self::MissingToken
+            | Self::Io(_) => None,
+        }
+    }
+
+    /// The HTTP status the server answered with, if it answered.
+    pub fn status(&self) -> Option<u16> {
+        match self {
+            Self::App(error) | Self::Unauthorized(error) => Some(error.status_code),
+            Self::RateLimited { .. } => Some(429),
+            Self::Status { status, .. } => Some(*status),
+            Self::Http(error) => error.status().map(|status| status.as_u16()),
+            Self::Decode { .. } | Self::MissingToken | Self::Io(_) => None,
         }
     }
 

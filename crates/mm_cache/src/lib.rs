@@ -13,6 +13,7 @@ mod account;
 mod accounts;
 mod db;
 mod error;
+mod files;
 mod hydrate;
 mod lifecycle;
 mod ops;
@@ -35,6 +36,7 @@ pub use accounts::{
 };
 pub use db::{OpenReport, open_reader};
 pub use error::CacheError;
+pub use files::{DlState, FileCount, FileDownload, StoredFile, TextState};
 pub use lifecycle::{FormerChat, OutboxEntry};
 pub use ops::{Op, Owner, kv, metadata_ops, ops_for, snapshot_ops};
 pub use search::{SearchHit, fts_query};
@@ -121,6 +123,29 @@ impl Cache {
         sense::labels(&mut self.conn)
     }
 
+    /// A chat's files, newest first.
+    pub fn channel_files(&mut self, channel: &ChannelId) -> Result<Vec<StoredFile>, CacheError> {
+        files::channel_files(&mut self.conn, channel)
+    }
+
+    pub fn file(&mut self, id: &mm_model::FileId) -> Result<Option<StoredFile>, CacheError> {
+        files::file(&mut self.conn, id)
+    }
+
+    /// Files in `states`, newest first, at most `limit`.
+    pub fn files_in(
+        &mut self,
+        states: &[DlState],
+        limit: i64,
+    ) -> Result<Vec<StoredFile>, CacheError> {
+        files::files_in(&mut self.conn, states, limit)
+    }
+
+    /// Files and bytes by download state.
+    pub fn file_counts(&mut self) -> Result<Vec<(DlState, FileCount)>, CacheError> {
+        files::counts(&mut self.conn)
+    }
+
     /// Moves the connection to the writer thread.
     pub fn into_writer(self) -> Result<Writer, CacheError> {
         Writer::start(self.conn)
@@ -149,6 +174,28 @@ pub fn sense_corrections(
     reader: &mut SqliteConnection,
 ) -> Result<HashMap<ChannelId, mm_sense::Corrections>, CacheError> {
     sense::corrections(reader)
+}
+
+/// A chat's files, newest first, through a reader connection.
+pub fn channel_files(
+    reader: &mut SqliteConnection,
+    channel: &ChannelId,
+) -> Result<Vec<StoredFile>, CacheError> {
+    files::channel_files(reader, channel)
+}
+
+/// Files in `states`, newest first, through a reader connection.
+pub fn files_in(
+    reader: &mut SqliteConnection,
+    states: &[DlState],
+    limit: i64,
+) -> Result<Vec<StoredFile>, CacheError> {
+    files::files_in(reader, states, limit)
+}
+
+/// Files and bytes by download state, through a reader connection.
+pub fn file_counts(reader: &mut SqliteConnection) -> Result<Vec<(DlState, FileCount)>, CacheError> {
+    files::counts(reader)
 }
 
 /// Former chats through a reader connection.
