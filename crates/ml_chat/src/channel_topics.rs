@@ -468,7 +468,7 @@ pub(super) fn moved_boundary(sense: &ChatSense, k: usize, to: usize) -> Option<V
     ])
 }
 
-fn shorten(text: &str, max: usize) -> String {
+pub(super) fn shorten(text: &str, max: usize) -> String {
     if text.chars().count() <= max {
         return text.to_owned();
     }

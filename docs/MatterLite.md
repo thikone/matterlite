@@ -1075,6 +1075,12 @@ plus the chat palette `ChatColors` that comes with the active theme.
   doesn't stick to it and "Jump to newest" shows (`TimelineState::set_more_below`), and a
   hole row is only a hole of the cache, never the edge of the span. History's "Filter the
   chat" shows its matches from the whole chat. Threads are short and keep all their rows.
+- **Jumps to the start of the day and of the segment**: buttons at the top of the timeline,
+  like "Jump to newest" at the bottom, for the message at the top (the first one reaching
+  below the buttons, `Viewport::below_inset`). "↑ <date>" shows while that message's date
+  line isn't wholly on screen (`Viewport::whole`) and puts the line just below the buttons;
+  "↑ <segment title>" shows while its segment's divider (its first message's top, without
+  dividers) isn't, and goes there, bringing the rows to a start outside them.
 - **Refresh only for changes the rows show**: a post of the open chat (in its span) or a
   shown one, the chat's timeline, channel and membership, the authors and reactors of shown
   posts, names, preferences, emoji and config. Posts in other chats, which change their

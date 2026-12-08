@@ -117,6 +117,37 @@ fn stays_at_the_bottom_and_keeps_its_place_when_older_rows_arrive() {
 }
 
 #[test]
+fn reports_the_rows_wholly_on_screen_and_the_one_below_the_inset() {
+    App::test((), |mut app| async move {
+        let app = &mut app;
+        let (state, _viewports) = TimelineState::new();
+        state.set_rows(keys(100..120));
+        state.set_top_inset(40.);
+        let (window_id, _view) = app.add_window(WindowStyle::NotStealFocus, {
+            let state = state.clone();
+            move |_| ListView { state }
+        });
+        // At the bottom: rows 14..=19 fill the screen exactly.
+        let viewport = layout(app, window_id, &state);
+        assert_eq!(viewport.whole, Some((14, 19)));
+        assert_eq!(viewport.below_inset, 14);
+
+        // Half a row up: 13 and 19 are cut, and 13 ends 25 px down, under the inset.
+        state.0.borrow_mut().scroll_by(ROW / 2.);
+        let viewport = layout(app, window_id, &state);
+        assert_eq!((viewport.first, viewport.last), (13, 19));
+        assert_eq!(viewport.whole, Some((14, 18)));
+        assert_eq!(viewport.below_inset, 14);
+
+        // Row 12's top 5 px above the screen: it ends 45 px down, below the inset.
+        state.scroll_to(key(112), -5.);
+        let viewport = layout(app, window_id, &state);
+        assert_eq!(viewport.whole, Some((13, 17)));
+        assert_eq!(viewport.below_inset, 12);
+    });
+}
+
+#[test]
 fn a_page_loaded_at_the_top_goes_above_the_screen() {
     App::test((), |mut app| async move {
         let app = &mut app;

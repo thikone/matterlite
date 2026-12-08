@@ -5,8 +5,10 @@
 //! rows and post actions. For a channel: the channel header and the timeline,
 //! anchored at the bottom, with date separators, the "New messages" line, combined
 //! membership messages, posts with avatars, holes that load older or newer posts when they
-//! come near, pending and failed posts with Retry and Delete, and "Jump to newest". A post
-//! is edited in place: an editor takes the message's place until it is saved or cancelled.
+//! come near, pending and failed posts with Retry and Delete, and "Jump to newest". At the
+//! top, buttons go to the start of the day and of the segment of the message there, while
+//! that start's date line or divider isn't wholly on screen. A post is edited in place: an
+//! editor takes the message's place until it is saved or cancelled.
 //! Reaction chips add or remove mine; React and the `+` chip open the emoji picker.
 //!
 //! Each open tab keeps its own scroll position. Rows are prepared from the store when it
@@ -100,6 +102,11 @@ const NEW_LINE_OFFSET: f32 = 80.;
 /// A post shown from elsewhere: this far below the top, highlighted this long.
 const SHOW_POST_OFFSET: f32 = 120.;
 const FLASH: Duration = Duration::from_secs(3);
+/// The buttons at the top of the timeline take this much of it: the message beneath them is
+/// the one they are for, and a jump puts its row this far below the top, clear of them.
+const TOP_JUMP_OFFSET: f32 = 40.;
+/// The longest segment title on a button at the top.
+const TOP_JUMP_TITLE: usize = 40;
 /// The editor of a post being edited grows with its text up to this height, then scrolls.
 const MAX_EDIT_HEIGHT: f32 = 320.;
 
@@ -124,6 +131,9 @@ pub enum ChannelAction {
     /// A topic divider, its menu or its drag.
     Topic(topics::TopicAction),
     JumpToNewest,
+    /// The buttons at the top: the start of the day, or of the segment, of the message there.
+    JumpToDay,
+    JumpToSegment,
     /// `Esc`: mark the chat read now.
     MarkRead,
     /// "Show all" in the filter banner.
@@ -217,6 +227,18 @@ struct Chat {
     /// MapWrap's model (a channel's chat) and state.
     map: Option<map::ChatMap>,
     map_state: crate::map_wrap::MapState,
+    /// The buttons at the top as last drawn: a viewport report that changes them redraws.
+    top_jumps: TopJumps,
+}
+
+/// The buttons at the top of the timeline, for the message at the top (beneath them).
+#[derive(Clone, Debug, Default, PartialEq)]
+struct TopJumps {
+    /// Its day, when the date line above it isn't wholly on screen: the line's label and row.
+    day: Option<(String, timeline::RowKey)>,
+    /// Its segment, when the segment's divider (or first message, without dividers) isn't
+    /// wholly on screen: the title and first post.
+    segment: Option<(String, PostId)>,
 }
 
 /// A row ready to draw.
@@ -356,6 +378,8 @@ pub struct ChannelView {
     theme_generation: u64,
     scroll_state: ScrollStateHandle,
     jump_mouse_state: MouseStateHandle,
+    day_mouse_state: MouseStateHandle,
+    segment_mouse_state: MouseStateHandle,
     composer: ViewHandle<ComposerView>,
     /// History's "Filter the chat": only these posts are shown.
     filter: Option<ChatFilter>,
@@ -535,6 +559,8 @@ impl ChannelView {
             theme_generation: 0,
             scroll_state: ScrollStateHandle::default(),
             jump_mouse_state: MouseStateHandle::default(),
+            day_mouse_state: MouseStateHandle::default(),
+            segment_mouse_state: MouseStateHandle::default(),
             composer,
             filter: None,
             search_matches: None,
@@ -741,6 +767,127 @@ impl ChannelView {
         ctx.notify();
     }
 
+    /// The buttons at the top for what is on screen: the message at the top (beneath them),
+    /// its date line and its segment's start, and whether those are wholly on screen.
+    fn top_jumps(&self, chat: &Chat, app: &AppContext) -> TopJumps {
+        let rows = &self.shared.rows;
+        let viewport = chat.viewport;
+        // The viewport's indices are those of the rows until a refresh replaces them.
+        if rows.is_empty() || viewport.rows != rows.len() {
+            return TopJumps::default();
+        }
+        let last = viewport.last.min(rows.len() - 1);
+        let from = viewport.below_inset.clamp(viewport.first, last);
+        let whole = |index: usize| {
+            viewport
+                .whole
+                .is_some_and(|(first, last)| first <= index && index <= last)
+        };
+        let mut jumps = TopJumps::default();
+        let message = (from..=last)
+            .find(|&index| matches!(rows[index], RowData::Post(_) | RowData::Activity { .. }));
+        if let Some(message) = message
+            && let Some(date) = (0..message)
+                .rev()
+                .find(|&index| matches!(rows[index], RowData::Date(_)))
+            && !whole(date)
+            && let RowData::Date(label) = &rows[date]
+            && let Some(key) = chat.list.key_at(date)
+        {
+            jumps.day = Some((label.clone(), key));
+        }
+        // Segments of the chat as it is, not of a filter's matches.
+        let post = (from..=last).find_map(|index| match &rows[index] {
+            RowData::Post(data) => Some((index, data.post.id.clone())),
+            _ => None,
+        });
+        if let Some((index, post)) = post
+            && self.active_filter().is_none()
+            && let Some(sense) = self.chat_sense(app)
+            && sense.segments.len() > 1
+            && let Some(segment) = sense.segment_of(&post).and_then(|k| sense.segments.get(k))
+        {
+            let first = &segment.first_post;
+            let start = rows[..=index].iter().rposition(|row| match row {
+                RowData::Divider(data) => data.post == *first,
+                RowData::Post(data) => data.post.id == *first,
+                _ => false,
+            });
+            // The divider wholly; without one, the first message's top.
+            let seen = start.is_some_and(|start| match &rows[start] {
+                RowData::Post(_) => {
+                    let divider = start > 0
+                        && matches!(&rows[start - 1], RowData::Divider(data) if data.post == *first);
+                    if divider {
+                        whole(start - 1)
+                    } else {
+                        viewport.whole.is_some_and(|(first, _)| first <= start) && start <= last
+                    }
+                }
+                _ => whole(start),
+            });
+            if !seen {
+                jumps.segment = Some((segment.title.clone(), first.clone()));
+            }
+        }
+        jumps
+    }
+
+    /// The start of the day of the message at the top: its date line, beneath the buttons.
+    fn jump_to_day(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(day) = self.chat().and_then(|chat| self.top_jumps(chat, ctx).day) else {
+            return;
+        };
+        let Some(chat) = self.key.clone().and_then(|key| self.chats.get_mut(&key)) else {
+            return;
+        };
+        chat.list.scroll_to(day.1, TOP_JUMP_OFFSET);
+        chat.jump_to_new = false;
+        ctx.notify();
+    }
+
+    /// The start of the segment of the message at the top: its divider (or first message),
+    /// beneath the buttons. A start outside the rows brings them to it, and one not loaded is
+    /// shown as a post from elsewhere is.
+    fn jump_to_segment(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some((_, post)) = self
+            .chat()
+            .and_then(|chat| self.top_jumps(chat, ctx).segment)
+        else {
+            return;
+        };
+        let start = |rows: &[RowData]| {
+            rows.iter().find_map(|row| match row {
+                RowData::Divider(data) if data.post == post => {
+                    Some(timeline::RowKey::Topic(post.clone()))
+                }
+                RowData::Post(data) if data.post.id == post => {
+                    Some(timeline::RowKey::Post(post.clone()))
+                }
+                _ => None,
+            })
+        };
+        let mut key = start(&self.shared.rows);
+        if key.is_none() && self.bring_into_rows(&post, ctx) {
+            self.refresh(ctx);
+            key = start(&self.shared.rows);
+        }
+        let Some(key) = key else {
+            self.show_post(&post, ctx);
+            return;
+        };
+        let Some(chat) = self.key.clone().and_then(|key| self.chats.get_mut(&key)) else {
+            return;
+        };
+        chat.list.scroll_to(key, TOP_JUMP_OFFSET);
+        chat.jump_to_new = false;
+        // The segment's first message is the one being read (the Outline follows).
+        self.shown = Some(post);
+        self.shown_wait = SHOWN_WAIT;
+        self.report_top(ctx);
+        ctx.notify();
+    }
+
     /// A refresh after the events queued now: the store's changes come in several events.
     fn refresh_soon(&mut self, ctx: &mut ViewContext<Self>) {
         self.stale = true;
@@ -775,6 +922,7 @@ impl ChannelView {
             && !self.chats.contains_key(key)
         {
             let (list, viewports) = TimelineState::new();
+            list.set_top_inset(TOP_JUMP_OFFSET);
             let id = key.clone();
             ctx.spawn_stream_local(
                 viewports,
@@ -795,6 +943,7 @@ impl ChannelView {
                     span: None,
                     map: None,
                     map_state: Default::default(),
+                    top_jumps: TopJumps::default(),
                 },
             );
         }
@@ -1075,6 +1224,17 @@ impl ChannelView {
             }
             // The Outline's current row follows the message being read.
             self.report_top(ctx);
+            // The buttons at the top follow the message there.
+            let jumps = self
+                .chat()
+                .map(|chat| self.top_jumps(chat, ctx))
+                .unwrap_or_default();
+            if let Some(chat) = self.chats.get_mut(key)
+                && chat.top_jumps != jumps
+            {
+                chat.top_jumps = jumps;
+                ctx.notify();
+            }
             if at_bottom_changed {
                 ctx.notify();
             }
@@ -2210,6 +2370,39 @@ fn post_layout(gutter: Box<dyn Element>, content: Box<dyn Element>, top: f32) ->
     .finish()
 }
 
+/// A button over the timeline: "Jump to newest" at the bottom, the starts of the day and of
+/// the segment at the top.
+fn jump_button(
+    mouse_state: &MouseStateHandle,
+    label: String,
+    action: ChannelAction,
+    style: &RowStyle,
+) -> Box<dyn Element> {
+    let chat_colors = style.chat;
+    let (font, size) = (style.font, style.size);
+    Hoverable::new(mouse_state.clone(), move |state| {
+        let background = if state.is_hovered() {
+            chat_colors.button_bg
+        } else {
+            fade(chat_colors.button_bg, 0.9)
+        };
+        Container::new(
+            Text::new_inline(label.clone(), font, size - 1.)
+                .with_color(chat_colors.button_text)
+                .with_style(Properties::default().weight(Weight::Bold))
+                .finish(),
+        )
+        .with_horizontal_padding(12.)
+        .with_vertical_padding(6.)
+        .with_background_color(background)
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(14.)))
+        .finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+    .finish()
+}
+
 fn separator(label: &str, color: ColorU, line: ColorU, style: &RowStyle) -> Box<dyn Element> {
     let rule = || {
         Expanded::new(
@@ -2807,41 +3000,56 @@ impl View for ChannelView {
             None => timeline,
         };
         let mut stack = Stack::new().with_child(timeline);
+        // Positioned, not in a full-size `Container`: a container covers its whole area for
+        // hit testing, and the timeline under it then ignored the wheel and hid its scrollbar.
         if !chat.viewport.at_bottom && !self.shared.rows.is_empty() {
-            let chat_colors = style.chat;
-            let font = style.font;
-            let size = style.size;
-            let button = Hoverable::new(self.jump_mouse_state.clone(), move |state| {
-                let background = if state.is_hovered() {
-                    chat_colors.button_bg
-                } else {
-                    fade(chat_colors.button_bg, 0.9)
-                };
-                Container::new(
-                    Text::new_inline("Jump to newest ↓", font, size - 1.)
-                        .with_color(chat_colors.button_text)
-                        .with_style(Properties::default().weight(Weight::Bold))
-                        .finish(),
-                )
-                .with_horizontal_padding(12.)
-                .with_vertical_padding(6.)
-                .with_background_color(background)
-                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(14.)))
-                .finish()
-            })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(|ctx, _, _| ctx.dispatch_typed_action(ChannelAction::JumpToNewest))
-            .finish();
-            // Positioned, not in a full-size `Container`: a container covers its whole area for
-            // hit testing, and the timeline under it then ignored the wheel and hid its
-            // scrollbar.
             stack.add_positioned_child(
-                button,
+                jump_button(
+                    &self.jump_mouse_state,
+                    "Jump to newest ↓".to_owned(),
+                    ChannelAction::JumpToNewest,
+                    &style,
+                ),
                 warpui::elements::OffsetPositioning::offset_from_parent(
                     pathfinder_geometry::vector::vec2f(0., -12.),
                     warpui::elements::ParentOffsetBounds::ParentByPosition,
                     warpui::elements::ParentAnchor::BottomMiddle,
                     warpui::elements::ChildAnchor::BottomMiddle,
+                ),
+            );
+        }
+        let jumps = self.top_jumps(chat, app);
+        if jumps.day.is_some() || jumps.segment.is_some() {
+            let mut buttons = Flex::row()
+                .with_spacing(8.)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center);
+            if let Some((label, _)) = &jumps.day {
+                buttons.add_child(jump_button(
+                    &self.day_mouse_state,
+                    format!("↑ {label}"),
+                    ChannelAction::JumpToDay,
+                    &style,
+                ));
+            }
+            if let Some((title, _)) = &jumps.segment {
+                let title = match title.trim() {
+                    "" => "Start of the segment".to_owned(),
+                    title => topics::shorten(title, TOP_JUMP_TITLE),
+                };
+                buttons.add_child(jump_button(
+                    &self.segment_mouse_state,
+                    format!("↑ {title}"),
+                    ChannelAction::JumpToSegment,
+                    &style,
+                ));
+            }
+            stack.add_positioned_child(
+                buttons.finish(),
+                warpui::elements::OffsetPositioning::offset_from_parent(
+                    pathfinder_geometry::vector::vec2f(0., 6.),
+                    warpui::elements::ParentOffsetBounds::ParentByPosition,
+                    warpui::elements::ParentAnchor::TopMiddle,
+                    warpui::elements::ChildAnchor::TopMiddle,
                 ),
             );
         }
@@ -2933,6 +3141,8 @@ impl TypedActionView for ChannelView {
             }
             ChannelAction::Map(action) => self.on_map_action(action, ctx),
             ChannelAction::Topic(action) => self.on_topic_action(action, ctx),
+            ChannelAction::JumpToDay => self.jump_to_day(ctx),
+            ChannelAction::JumpToSegment => self.jump_to_segment(ctx),
             ChannelAction::JumpToNewest => {
                 self.jump_to_bottom(ctx);
                 // Opened at the first unread post: the newest page may not be loaded yet.

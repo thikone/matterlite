@@ -45,6 +45,11 @@ pub struct Viewport {
     pub rows: usize,
     /// At the bottom, following new rows.
     pub at_bottom: bool,
+    /// The rows wholly on screen, first and last; none when a row fills the screen.
+    pub whole: Option<(usize, usize)>,
+    /// The first row reaching below the top inset ([`TimelineState::set_top_inset`]): what
+    /// is at the top beneath anything drawn over the list there.
+    pub below_inset: usize,
 }
 
 struct Inner {
@@ -62,6 +67,8 @@ struct Inner {
     /// The rows are part of a longer chat that goes on below them: their end isn't the
     /// bottom, so the list doesn't stick to it or say it is there.
     more_below: bool,
+    /// The height of what is drawn over the top of the list.
+    top_inset: f32,
     reported: Option<Viewport>,
     viewport_tx: async_channel::Sender<Viewport>,
 }
@@ -83,6 +90,7 @@ impl TimelineState {
             placed: Vec::new(),
             viewport_height: 0.,
             more_below: false,
+            top_inset: 0.,
             reported: None,
             viewport_tx,
         })));
@@ -129,6 +137,12 @@ impl TimelineState {
     /// Whether the chat goes on below the rows (a part of a long chat is shown).
     pub fn set_more_below(&self, more_below: bool) {
         self.0.borrow_mut().more_below = more_below;
+    }
+
+    /// The height of what is drawn over the top of the list: [`Viewport::below_inset`] is
+    /// the first row reaching below it.
+    pub fn set_top_inset(&self, inset: f32) {
+        self.0.borrow_mut().top_inset = inset;
     }
 
     /// The row the scroll position is kept by (`None`: the bottom).
@@ -428,11 +442,25 @@ impl Element for TimelineList {
             visible_px: height.into_pixels(),
             total_size: total.into_pixels(),
         };
+        let bottom = |&(index, top): &(usize, f32)| {
+            top + inner.height(index, width).unwrap_or(ESTIMATED_HEIGHT)
+        };
+        let whole: Vec<usize> = placed
+            .iter()
+            .filter(|row| row.1 >= -0.5 && bottom(row) <= height + 0.5)
+            .map(|(index, _)| *index)
+            .collect();
+        let first = placed.first().map_or(0, |(index, _)| *index);
         let viewport = Viewport {
-            first: placed.first().map_or(0, |(index, _)| *index),
+            first,
             last: placed.last().map_or(0, |(index, _)| *index),
             rows: count,
             at_bottom: at_bottom && !inner.more_below,
+            whole: whole.first().copied().zip(whole.last().copied()),
+            below_inset: placed
+                .iter()
+                .find(|row| bottom(row) > inner.top_inset + 0.5)
+                .map_or(first, |(index, _)| *index),
         };
         inner.placed = placed;
         if inner.reported != Some(viewport) {
