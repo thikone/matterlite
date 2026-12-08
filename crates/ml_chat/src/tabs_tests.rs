@@ -170,3 +170,27 @@ fn thread_titles_are_the_start_of_the_root() {
     );
     assert_eq!(thread_title("   "), "Thread");
 }
+
+#[test]
+fn files_have_tabs_that_are_saved_with_their_names() {
+    let mut tabs = ChatTabs::new(12);
+    tabs.open(id("a"));
+    let file = ChatKey::File(FileTab {
+        id: "f1".into(),
+        name: "notes.md".into(),
+        channel: "a".into(),
+        post: "p1".into(),
+    });
+    tabs.open(file.clone());
+    assert_eq!(names(&tabs), ["a", "file:f1*"]);
+    assert!(!file.is_chat() && file.channel().is_none());
+    assert_eq!(file.file().map(|file| file.name.as_str()), Some("notes.md"));
+    let json = tabs.to_json();
+    assert!(
+        json.contains(r#""file":{"id":"f1","name":"notes.md""#),
+        "{json}"
+    );
+    let restored = ChatTabs::from_json(&json, 12, |_| true);
+    assert_eq!(names(&restored), ["a", "file:f1*"]);
+    assert_eq!(restored.active_key(), Some(&file));
+}

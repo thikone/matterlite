@@ -1,14 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The open chat tabs (MatterLite.md §10.7), independent of the view. A tab holds a chat or a
-//! thread ("Open in tab" in the right panel). Opening one focuses
+//! The open chat tabs (MatterLite.md §10.7), independent of the view. A tab holds a chat, a
+//! thread ("Open in tab" in the right panel) or a file from a chat (§14.2). Opening one focuses
 //! its tab or opens one next to the active tab; at most `cap` unpinned tabs stay open (the
 //! least recently used one closes); pinned tabs stay together on the left and never close on
 //! their own; closed tabs can be reopened; the list is saved per account.
 
 use std::fmt;
 
-use mm_model::{ChannelId, PostId};
+use mm_model::{ChannelId, FileId, PostId};
 use serde::{Deserialize, Serialize};
 
 /// Characters of a thread's root post in its tab's title.
@@ -38,28 +38,51 @@ pub const DEFAULT_MAX_TABS: usize = 12;
 /// How many closed tabs Reopen remembers.
 const CLOSED_KEPT: usize = 20;
 
-/// What a chat view or tab shows: a channel, or a thread by its root post. Saved as
-/// `{"channel": id}` (the form of tab lists saved before threads) or `{"thread": id}`.
+/// What a chat view or tab shows: a channel, a thread by its root post, or a file. Saved as
+/// `{"channel": id}` (the form of tab lists saved before threads), `{"thread": id}` or
+/// `{"file": {…}}`.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChatKey {
     Channel(ChannelId),
     Thread(PostId),
+    File(FileTab),
+}
+
+/// A file's tab: what finds it on disk (its id and name) and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct FileTab {
+    pub id: FileId,
+    pub name: String,
+    pub channel: ChannelId,
+    pub post: PostId,
 }
 
 impl ChatKey {
     pub fn channel(&self) -> Option<&ChannelId> {
         match self {
             Self::Channel(channel) => Some(channel),
-            Self::Thread(_) => None,
+            Self::Thread(_) | Self::File(_) => None,
         }
     }
 
     pub fn thread(&self) -> Option<&PostId> {
         match self {
-            Self::Channel(_) => None,
             Self::Thread(root) => Some(root),
+            Self::Channel(_) | Self::File(_) => None,
         }
+    }
+
+    pub fn file(&self) -> Option<&FileTab> {
+        match self {
+            Self::File(file) => Some(file),
+            Self::Channel(_) | Self::Thread(_) => None,
+        }
+    }
+
+    /// A chat or a thread (shown by the chat view), not a file.
+    pub fn is_chat(&self) -> bool {
+        !matches!(self, Self::File(_))
     }
 }
 
@@ -68,6 +91,7 @@ impl fmt::Display for ChatKey {
         match self {
             Self::Channel(channel) => write!(f, "{channel}"),
             Self::Thread(root) => write!(f, "thread:{root}"),
+            Self::File(file) => write!(f, "file:{}", file.id),
         }
     }
 }

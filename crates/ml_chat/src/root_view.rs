@@ -3,6 +3,7 @@
 //! The window's root: the login screen while signed out, the workspace while signed in, and
 //! the session's dialogs on top (account and logout, server reset, notices).
 
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use ml_workspace::{AccountBadge, Banner, ConnectionStatus, Workspace, WorkspaceEvent};
@@ -42,7 +43,7 @@ use crate::login_view::LoginView;
 use crate::session::{Active, Session, SessionEvent, SessionState};
 use crate::settings::ChatSettings;
 use crate::switcher_view::{SwitcherEvent, SwitcherView};
-use crate::tabs::{ChatKey, ChatTabs, DEFAULT_MAX_TABS, Tab, thread_title};
+use crate::tabs::{ChatKey, ChatTabs, DEFAULT_MAX_TABS, FileTab, Tab, thread_title};
 
 const DIALOG_WIDTH: f32 = 600.;
 /// Errors shown at once, how long, and how wide.
@@ -161,6 +162,9 @@ pub struct RootView {
     channel: Option<ViewHandle<ChannelView>>,
     /// The thread in the right panel.
     thread: Option<ViewHandle<ChannelView>>,
+    /// The views of the open file tabs, and which one the workspace shows (none: the chat).
+    file_views: HashMap<mm_model::FileId, ViewHandle<ml_file_views::FileView>>,
+    shown_file: Option<mm_model::FileId>,
     /// A post's edit history, shown in the right panel instead of the thread.
     edit_history: Option<ViewHandle<EditHistoryView>>,
     channel_pane: Option<ViewHandle<ChannelPane>>,
@@ -208,6 +212,16 @@ impl RootView {
                 me.update_activity_badge(ctx);
             }
             SessionEvent::TypingChanged => me.sync_tabs(ctx),
+            SessionEvent::File(crate::session::FileEvent::Ready { id, .. }) => {
+                // A file tab waiting for its download.
+                if me.file_views.contains_key(id) {
+                    me.file_views.remove(id);
+                    if me.shown_file.as_ref() == Some(id) {
+                        me.shown_file = None;
+                    }
+                    me.show_tab_content(ctx);
+                }
+            }
             SessionEvent::Error(message) => me.show_error(message.clone(), ctx),
             SessionEvent::Changed(deltas) => {
                 if deltas.iter().any(|delta| {
@@ -240,6 +254,8 @@ impl RootView {
             chats: None,
             channel: None,
             thread: None,
+            file_views: HashMap::new(),
+            shown_file: None,
             edit_history: None,
             activity: None,
             channel_pane: None,
@@ -457,7 +473,7 @@ impl RootView {
                 });
                 ctx.notify();
             }
-            ChannelEvent::OpenFile(path) => self.open_file(path.clone(), ctx),
+            ChannelEvent::OpenFile { path, info } => self.open_file(path.clone(), info, ctx),
             ChannelEvent::ReactionLimit => {
                 self.dialog = Some(Dialog::ReactionLimit);
                 ctx.notify();
@@ -497,9 +513,32 @@ impl RootView {
         }
     }
 
-    /// A downloaded file the user opened: with the system's app for now (M6 step 4 adds the
-    /// viewers), after a confirmation for programs and scripts.
-    fn open_file(&mut self, path: std::path::PathBuf, ctx: &mut ViewContext<Self>) {
+    /// A downloaded file the user opened (§14.2): text, code, Markdown and notebooks in a file
+    /// tab; anything else with the system's app.
+    fn open_file(
+        &mut self,
+        path: std::path::PathBuf,
+        info: &mm_model::FileInfo,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
+        if ml_file_views::file_view_kind(&path, size).is_text() {
+            self.open_key(
+                ChatKey::File(FileTab {
+                    id: info.id.clone(),
+                    name: info.name.clone(),
+                    channel: info.channel_id.clone(),
+                    post: info.post_id.clone(),
+                }),
+                ctx,
+            );
+        } else {
+            self.open_externally(path, ctx);
+        }
+    }
+
+    /// The system's app opens the file, after a confirmation for programs and scripts (§14.3).
+    fn open_externally(&mut self, path: std::path::PathBuf, ctx: &mut ViewContext<Self>) {
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -510,6 +549,75 @@ impl RootView {
         } else {
             ctx.open_file_path(&path);
         }
+    }
+
+    /// The workspace shows the active file tab's view, else the chat view.
+    fn show_tab_content(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        let open: HashSet<mm_model::FileId> = self
+            .tabs
+            .tabs()
+            .iter()
+            .filter_map(|tab| tab.key.file().map(|file| file.id.clone()))
+            .collect();
+        self.file_views.retain(|id, _| open.contains(id));
+        let file = self.tabs.active_key().and_then(ChatKey::file).cloned();
+        if file.as_ref().map(|file| &file.id) == self.shown_file.as_ref() {
+            return;
+        }
+        self.shown_file = file.as_ref().map(|file| file.id.clone());
+        let content: Box<dyn ml_workspace::ToolPane> = match file {
+            Some(file) => Box::new(ViewPane(self.file_view(&file, ctx))),
+            None => match &self.channel {
+                Some(channel) => Box::new(ViewPane(channel.clone())),
+                None => return,
+            },
+        };
+        workspace.update(ctx, |workspace, ctx| {
+            workspace.set_content(Some(content), ctx);
+            workspace.focus_content(ctx);
+        });
+    }
+
+    /// A file tab's view: the file, or "Downloading…" while it is fetched again (a tab
+    /// restored after its bytes were evicted).
+    fn file_view(
+        &mut self,
+        file: &FileTab,
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<ml_file_views::FileView> {
+        if let Some(view) = self.file_views.get(&file.id) {
+            return view.clone();
+        }
+        let dir = Session::as_ref(ctx)
+            .active()
+            .map(|active| active.account_dir().to_owned())
+            .unwrap_or_default();
+        let path =
+            mm_sync::files::file_dir(&dir, &file.id).join(mm_sync::files::sanitize(&file.name));
+        let view = if path.is_file() {
+            ctx.add_typed_action_view(|ctx| ml_file_views::FileView::new(path, ctx))
+        } else {
+            Session::as_ref(ctx).send(Command::OpenFile(Box::new(mm_model::FileInfo {
+                id: file.id.clone(),
+                name: file.name.clone(),
+                channel_id: file.channel.clone(),
+                post_id: file.post.clone(),
+                ..mm_model::FileInfo::default()
+            })));
+            ctx.add_typed_action_view(|ctx| {
+                ml_file_views::FileView::waiting(path, "Downloading…".to_owned(), ctx)
+            })
+        };
+        ctx.subscribe_to_view(&view, |me, _, event, ctx| match event {
+            ml_file_views::FileViewEvent::OpenExternally(path) => {
+                me.open_externally(path.clone(), ctx)
+            }
+        });
+        self.file_views.insert(file.id.clone(), view.clone());
+        view
     }
 
     /// Shows a thread in the right panel (`focus`: with the keyboard in its composer), or
@@ -790,11 +898,17 @@ impl RootView {
         }
         if let Some(view) = &self.channel {
             let open: Vec<ChatKey> = self.tabs.tabs().iter().map(|tab| tab.key.clone()).collect();
+            // A file tab leaves the chat view as it was.
+            let chat = active_key.clone().filter(ChatKey::is_chat);
+            let keep = active_key.is_some() && chat.is_none();
             view.update(ctx, |view, ctx| {
                 view.retain(&open);
-                view.set_key(active_key.clone(), ctx);
+                if !keep {
+                    view.set_key(chat, ctx);
+                }
             });
         }
+        self.show_tab_content(ctx);
         if let Some(pane) = &self.channel_pane {
             let active = active.clone();
             pane.update(ctx, |pane, ctx| pane.set_channel(active, ctx));
@@ -898,6 +1012,7 @@ impl RootView {
                     let (channel, root) = match &tab.key {
                         ChatKey::Channel(channel) => (Some(channel.clone()), Default::default()),
                         ChatKey::Thread(root) => (key_channel(&store, &tab.key), root.clone()),
+                        ChatKey::File(_) => (None, Default::default()),
                     };
                     spec.typing =
                         channel
@@ -1574,6 +1689,8 @@ fn key_exists(store: &Store, key: &ChatKey) -> bool {
             .posts
             .get(root)
             .is_some_and(|post| store.channel_members.contains_key(&post.channel_id)),
+        // A file stays while I'm in its chat (it downloads again if it must).
+        ChatKey::File(file) => store.channel_members.contains_key(&file.channel),
     }
 }
 
@@ -1582,6 +1699,7 @@ fn key_channel(store: &Store, key: &ChatKey) -> Option<ChannelId> {
     match key {
         ChatKey::Channel(channel) => Some(channel.clone()),
         ChatKey::Thread(root) => store.posts.get(root).map(|post| post.channel_id.clone()),
+        ChatKey::File(file) => Some(file.channel.clone()),
     }
 }
 
@@ -1597,6 +1715,16 @@ fn tab_spec(
     let channel = match &tab.key {
         ChatKey::Channel(channel) => channel,
         ChatKey::Thread(root) => return thread_tab_spec(store, tab, root, active),
+        ChatKey::File(file) => {
+            return TabSpec {
+                title: file.name.clone(),
+                leading: TabLeading::Icon(Icon::File),
+                badge: TabBadge::None,
+                unread: false,
+                pinned: tab.pinned,
+                typing: false,
+            };
+        }
     };
     let leading = match crate::chats::channel_icon(store, channel) {
         ChannelIcon::Public => TabLeading::Icon(Icon::Hash),

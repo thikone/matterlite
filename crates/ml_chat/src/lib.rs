@@ -55,6 +55,7 @@ pub fn init(app: &mut warpui::AppContext) {
     channel_view::init(app);
     history_pane::init(app);
     edit_history::init(app);
+    ml_file_views::init(app);
 }
 
 /// Opens the most recently used account if its login is saved (call once the window exists,

@@ -189,7 +189,10 @@ pub enum ChannelEvent {
     /// "Open in History" in MapWrap's menu: the segment starting at the post in the Outline.
     OpenHistory(PostId),
     /// A file the user opened is on disk here.
-    OpenFile(PathBuf),
+    OpenFile {
+        path: PathBuf,
+        info: Box<mm_model::FileInfo>,
+    },
 }
 
 pub(crate) fn init(app: &mut AppContext) {
@@ -935,6 +938,8 @@ impl ChannelView {
 
     /// Shows a chat or a thread (the active tab's), or nothing.
     pub fn set_key(&mut self, key: Option<ChatKey>, ctx: &mut ViewContext<Self>) {
+        // Files have their own views.
+        let key = key.filter(ChatKey::is_chat);
         if key == self.key {
             return;
         }
@@ -976,7 +981,7 @@ impl ChannelView {
             Some(ChatKey::Thread(root)) => Session::as_ref(ctx)
                 .store()
                 .and_then(|store| Some(store.read().ok()?.posts.get(root)?.channel_id.clone())),
-            None => None,
+            Some(ChatKey::File(_)) | None => None,
         };
         if let Some(ChatKey::Thread(root)) = &key {
             Session::as_ref(ctx).send(Command::OpenThread(root.clone()));
@@ -1010,6 +1015,7 @@ impl ChannelView {
         let channel = match &key {
             ChatKey::Channel(channel) => channel.clone(),
             ChatKey::Thread(_) => self.channel.clone().unwrap_or_default(),
+            ChatKey::File(_) => return,
         };
         let is_channel = matches!(key, ChatKey::Channel(_));
         let Some(shared_store) = Session::as_ref(ctx).store().cloned() else {
@@ -1143,6 +1149,7 @@ impl ChannelView {
                 }
             }
             ChatKey::Thread(root) => post.id == *root || post.root_id == *root,
+            ChatKey::File(_) => false,
         }
     }
 
@@ -1405,6 +1412,7 @@ impl ChannelView {
         let channel = match &key {
             ChatKey::Channel(channel) => Some(channel.clone()),
             ChatKey::Thread(root) => store.posts.get(root).map(|post| post.channel_id.clone()),
+            ChatKey::File(_) => return,
         };
         let channel_changed = channel != self.channel;
         if channel_changed {
@@ -1452,6 +1460,7 @@ impl ChannelView {
                 timeline::rows_in(&store, channel, chat.last_viewed_at, &span)
             }
             ChatKey::Thread(root) => timeline::thread_rows(&store, root),
+            ChatKey::File(_) => return,
         };
         let in_thread = matches!(key, ChatKey::Thread(_));
         if let Some(ids) = &filter {
@@ -1459,7 +1468,7 @@ impl ChannelView {
         }
         let (rows, sense) = match &key {
             ChatKey::Channel(_) => self.with_dividers(rows, ctx),
-            ChatKey::Thread(_) => (rows, None),
+            ChatKey::Thread(_) | ChatKey::File(_) => (rows, None),
         };
         let BuiltRows {
             data,
@@ -1626,7 +1635,7 @@ impl ChannelView {
                 }
             }
             FileEvent::Progress { id, done, total } => {
-                if self.files.opening.contains(id) {
+                if self.files.opening.contains_key(id) {
                     self.files.transfers.insert(
                         id.clone(),
                         Transfer::Downloading {
@@ -1638,14 +1647,17 @@ impl ChannelView {
                 }
             }
             FileEvent::Ready { id, path } => {
-                if self.files.opening.remove(id) {
+                if let Some(info) = self.files.opening.remove(id) {
                     self.files.transfers.remove(id);
                     self.refresh_soon(ctx);
-                    ctx.emit(ChannelEvent::OpenFile(path.clone()));
+                    ctx.emit(ChannelEvent::OpenFile {
+                        path: path.clone(),
+                        info: Box::new(info),
+                    });
                 }
             }
             FileEvent::Failed { id, error } => {
-                if self.files.opening.remove(id) {
+                if self.files.opening.remove(id).is_some() {
                     self.files
                         .transfers
                         .insert(id.clone(), Transfer::Failed(error.clone()));
@@ -1671,7 +1683,7 @@ impl ChannelView {
         let (Some(info), Some(dir)) = (info, self.account_dir.clone()) else {
             return;
         };
-        self.files.opening.insert(info.id.clone());
+        self.files.opening.insert(info.id.clone(), info.clone());
         if !mm_sync::files::file_path(&dir, &info).is_file() {
             self.files.transfers.insert(
                 info.id.clone(),
@@ -3277,7 +3289,7 @@ impl TypedActionView for ChannelView {
         };
         let channel = match &key {
             ChatKey::Channel(channel) => Some(channel.clone()),
-            ChatKey::Thread(_) => None,
+            ChatKey::Thread(_) | ChatKey::File(_) => None,
         };
         match action {
             ChannelAction::Click(Target::Url(url)) => ctx.open_url(url),

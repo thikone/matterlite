@@ -5,7 +5,8 @@
 
 //! A read-only viewer for a local text file (MatterLite.md §14): Markdown and Jupyter notebooks
 //! rendered (Markdown with a Raw toggle), code highlighted, other text as monospace lines. Text
-//! can be selected with the mouse and copied.
+//! can be selected with the mouse and copied. The header offers "Open with app"
+//! ([`FileViewEvent::OpenExternally`], for the host to confirm and run) and "Save as…".
 
 use std::path::{Path, PathBuf};
 
@@ -85,6 +86,18 @@ pub enum FileViewAction {
     SelectAll,
     /// Markdown only: switch between the rendered document and its source.
     ToggleRaw,
+    /// Asks the host to open the file with the system's app.
+    OpenExternally,
+    /// Saves a copy where the user picks.
+    SaveAs,
+}
+
+/// What the host does for the view.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FileViewEvent {
+    /// "Open with app": the host opens the file with the system's app (asking first for
+    /// programs, §14.3).
+    OpenExternally(PathBuf),
 }
 
 /// What the view shows.
@@ -111,6 +124,8 @@ pub struct FileView {
     display_state: DisplayStateHandle,
     scroll_state: ScrollStateHandle,
     raw_toggle_mouse_state: MouseStateHandle,
+    open_mouse_state: MouseStateHandle,
+    save_mouse_state: MouseStateHandle,
 }
 
 impl FileView {
@@ -147,7 +162,50 @@ impl FileView {
             display_state: Default::default(),
             scroll_state: Default::default(),
             raw_toggle_mouse_state: Default::default(),
+            open_mouse_state: Default::default(),
+            save_mouse_state: Default::default(),
         }
+    }
+
+    /// A view for a file that isn't on disk yet: `message` until it is opened again.
+    pub fn waiting(path: impl Into<PathBuf>, message: String, ctx: &mut ViewContext<Self>) -> Self {
+        let path = path.into();
+        Self {
+            kind: file_view_kind(&path, 0),
+            path,
+            content: Content::Unavailable(message),
+            showing_raw: false,
+            selecting: false,
+            self_handle: ctx.handle(),
+            display_state: Default::default(),
+            scroll_state: Default::default(),
+            raw_toggle_mouse_state: Default::default(),
+            open_mouse_state: Default::default(),
+            save_mouse_state: Default::default(),
+        }
+    }
+
+    /// "Save as…": the system's save dialog, then a copy of the file there.
+    fn save_as(&self, ctx: &mut ViewContext<Self>) {
+        let source = self.path.clone();
+        let name = source
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned());
+        let mut config = warpui::platform::file_picker::SaveFilePickerConfiguration::new();
+        if let Some(name) = name {
+            config = config.with_default_filename(name);
+        }
+        ctx.open_save_file_picker(
+            move |target, _, _| {
+                let Some(target) = target else {
+                    return;
+                };
+                if let Err(error) = std::fs::copy(&source, &target) {
+                    log::warn!("save as {target}: {error}");
+                }
+            },
+            config,
+        );
     }
 
     fn load_document(
@@ -361,26 +419,47 @@ impl FileView {
                 )
                 .finish(),
             );
+        let button = |state: &MouseStateHandle, label: String, action: FileViewAction| {
+            appearance
+                .ui_builder()
+                .button(
+                    warpui::ui_components::button::ButtonVariant::Secondary,
+                    state.clone(),
+                )
+                .with_text_label(label)
+                .with_style(UiComponentStyles {
+                    font_size: Some(size - 1.),
+                    ..Default::default()
+                })
+                .build()
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                .with_cursor(Cursor::PointingHand)
+                .finish()
+        };
+        let mut buttons = Flex::row()
+            .with_spacing(6.)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center);
         if self.kind == FileViewKind::Markdown && matches!(self.content, Content::Document { .. }) {
             let label = if self.showing_raw { "Rendered" } else { "Raw" };
-            row.add_child(
-                appearance
-                    .ui_builder()
-                    .button(
-                        warpui::ui_components::button::ButtonVariant::Secondary,
-                        self.raw_toggle_mouse_state.clone(),
-                    )
-                    .with_text_label(format!("Show {label}"))
-                    .with_style(UiComponentStyles {
-                        font_size: Some(size - 1.),
-                        ..Default::default()
-                    })
-                    .build()
-                    .on_click(|ctx, _, _| ctx.dispatch_typed_action(FileViewAction::ToggleRaw))
-                    .with_cursor(Cursor::PointingHand)
-                    .finish(),
-            );
+            buttons.add_child(button(
+                &self.raw_toggle_mouse_state,
+                format!("Show {label}"),
+                FileViewAction::ToggleRaw,
+            ));
         }
+        if self.path.is_file() {
+            buttons.add_child(button(
+                &self.open_mouse_state,
+                "Open with app".to_owned(),
+                FileViewAction::OpenExternally,
+            ));
+            buttons.add_child(button(
+                &self.save_mouse_state,
+                "Save as…".to_owned(),
+                FileViewAction::SaveAs,
+            ));
+        }
+        row.add_child(buttons.finish());
 
         Container::new(
             ConstrainedBox::new(row.finish())
@@ -454,7 +533,7 @@ impl FileView {
 }
 
 impl Entity for FileView {
-    type Event = ();
+    type Event = FileViewEvent;
 }
 
 impl View for FileView {
@@ -531,6 +610,10 @@ impl TypedActionView for FileView {
                 self.with_active_model(ctx, |model, ctx| model.select_all(ctx))
             }
             FileViewAction::ToggleRaw => self.toggle_raw(ctx),
+            FileViewAction::OpenExternally => {
+                ctx.emit(FileViewEvent::OpenExternally(self.path.clone()))
+            }
+            FileViewAction::SaveAs => self.save_as(ctx),
         }
     }
 }

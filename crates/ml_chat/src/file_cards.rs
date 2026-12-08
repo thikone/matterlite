@@ -205,7 +205,7 @@ pub(crate) struct CardFiles {
     /// Files whose images were looked for this session.
     pub requested: HashSet<FileId>,
     /// Files the user is opening, and how their downloads go.
-    pub opening: HashSet<FileId>,
+    pub opening: HashMap<FileId, FileInfo>,
     pub transfers: HashMap<FileId, Transfer>,
 }
 

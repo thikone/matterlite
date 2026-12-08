@@ -4707,6 +4707,7 @@ dependencies = [
  "fuzzy_match",
  "log",
  "ml_editor",
+ "ml_file_views",
  "ml_themes",
  "ml_workspace",
  "mm_api",
