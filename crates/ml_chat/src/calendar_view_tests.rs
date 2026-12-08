@@ -35,28 +35,42 @@ fn weekend_columns_narrow_unless_wide() {
 fn rows_are_placed_from_the_date_range() {
     let model = model(date(2025, 1, 15), date(2026, 11, 18));
     let week = Geometry::new(Level::Week, &model, WeekStart::Monday, 320.);
-    let Geometry::Week { first_row, rows } = week else {
+    let Geometry::Week {
+        first_row,
+        rows,
+        ref bands,
+        ..
+    } = week
+    else {
         panic!()
     };
     assert_eq!(first_row, date(2025, 1, 13));
     assert_eq!(rows, 97);
-    assert_eq!(week.content(), WEEK_HEAD + 97. * WEEK_ROW);
+    // A heading for the first row's month and each month starting after it: 23.
+    assert_eq!(bands.iter().flatten().count(), 23);
+    assert_eq!(bands[2], Some(Month::of(date(2025, 2, 1))));
+    let head = WEEK_HEAD + WEEK_MONTH_HEAD;
+    assert_eq!(
+        week.content(),
+        WEEK_HEAD + 23. * WEEK_MONTH_HEAD + 97. * WEEK_ROW
+    );
     assert_eq!(
         week.row_of(date(2025, 1, 13), WeekStart::Monday),
-        (WEEK_HEAD, WEEK_ROW)
+        (head, WEEK_ROW)
     );
     assert_eq!(
         week.row_of(date(2025, 1, 22), WeekStart::Monday).0,
-        WEEK_HEAD + WEEK_ROW
+        head + WEEK_ROW
+    );
+    assert_eq!(
+        week.row_of(date(2025, 1, 29), WeekStart::Monday).0,
+        head + 2. * WEEK_ROW + WEEK_MONTH_HEAD
     );
     // Before the start or after the end: the first or last row.
-    assert_eq!(
-        week.row_of(date(2020, 1, 1), WeekStart::Monday).0,
-        WEEK_HEAD
-    );
+    assert_eq!(week.row_of(date(2020, 1, 1), WeekStart::Monday).0, head);
     assert_eq!(
         week.row_of(date(2030, 1, 1), WeekStart::Monday).0,
-        WEEK_HEAD + 96. * WEEK_ROW
+        WEEK_HEAD + 23. * WEEK_MONTH_HEAD + 96. * WEEK_ROW
     );
 
     let month = Geometry::new(Level::Month, &model, WeekStart::Monday, 320.);
@@ -128,17 +142,25 @@ fn heat_ramps_from_the_background_to_the_accent() {
 }
 
 #[test]
-fn the_week_level_keeps_the_month_in_view_while_its_labels_are_not() {
+fn the_week_level_keeps_the_month_heading_until_the_next_one_pushes_it() {
     let model = model(date(2025, 1, 15), date(2026, 11, 18));
     let week = Geometry::new(Level::Week, &model, WeekStart::Monday, 320.);
-    let kept = |offset: f32| week_month_kept(&week, &model, WeekStart::Monday, 400., offset);
-    // The first row carries January 2025's labels.
-    assert_eq!(kept(0.), None);
-    assert_eq!(kept(30.), Some(Month::of(date(2025, 1, 15))));
-    // The third row (27 Jan to 2 Feb) carries February's: in view, then scrolled under.
-    assert_eq!(kept(2. * WEEK_ROW - 10.), None);
-    assert_eq!(kept(2. * WEEK_ROW + 10.), None);
-    assert_eq!(kept(2. * WEEK_ROW + 20.), Some(Month::of(date(2025, 2, 1))));
+    let sticky = |offset: f32| week_sticky(&week, offset);
+    let january = Month::of(date(2025, 1, 15));
+    let february = Month::of(date(2025, 2, 1));
+    // January's heading in the rows, then kept.
+    assert_eq!(sticky(0.), None);
+    assert_eq!(sticky(30.), Some((january, WEEK_HEAD)));
+    // February's heading (above the third row, 27 Jan to 2 Feb) arrives and pushes it up.
+    let feb = WEEK_MONTH_HEAD + 2. * WEEK_ROW + WEEK_MONTH_HEAD;
+    let at = |screen: f32| feb - WEEK_MONTH_HEAD - (screen - WEEK_HEAD);
+    assert_eq!(
+        sticky(at(WEEK_HEAD + 10.)),
+        Some((january, WEEK_HEAD - 12.))
+    );
+    // Pushed away just as February's reaches the place, then February's is kept.
+    assert_eq!(sticky(at(WEEK_HEAD)), None);
+    assert_eq!(sticky(at(WEEK_HEAD - 5.)), Some((february, WEEK_HEAD)));
 }
 
 #[test]

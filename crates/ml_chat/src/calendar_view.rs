@@ -54,10 +54,8 @@ const LINE_HEIGHT: f32 = 17.;
 const LINES: usize = 3;
 const MORE_HEIGHT: f32 = 14.;
 const WEEK_ROW: f32 = 2. + DAY_HEAD + LINES as f32 * LINE_HEIGHT + MORE_HEIGHT + 2.;
-/// A row's month and year labels, from the row's top, and the strip under the weekday
-/// heading that keeps the month in view when its labels aren't.
-const WEEK_LABEL_TOP: f32 = 17.;
-const WEEK_LABEL_BOTTOM: f32 = 45.;
+/// A month's heading above the row where it starts ("November 2026"), kept under the
+/// weekday heading while the month's rows are at the top.
 const WEEK_MONTH_HEAD: f32 = 22.;
 /// Month level: a month's heading, its weekday heading, a cell.
 const MONTH_HEAD: f32 = 26.;
@@ -340,7 +338,7 @@ struct Layer {
 }
 
 /// Cells, veils, lines, outlines, sticky headings, the tooltip: a scene layer each.
-const LAYERS: usize = 7;
+const LAYERS: usize = 8;
 const CELLS: usize = 0;
 /// Over dimmed days.
 const VEIL: usize = 1;
@@ -349,8 +347,10 @@ const LINE_LAYER: usize = 2;
 const LINE_VEIL: usize = 3;
 /// Outlines: selection, range, matches.
 const OVER: usize = 4;
-const STICKY: usize = 5;
-const TIP: usize = 6;
+/// The Week level's month heading: under the weekday heading, which it slides beneath.
+const STICKY_MONTH: usize = 5;
+const STICKY: usize = 6;
+const TIP: usize = 7;
 
 /// The columns of a week: x and width of each day, after the lead column.
 #[derive(Clone, Copy, Debug)]
@@ -388,6 +388,10 @@ enum Geometry {
     Week {
         first_row: NaiveDate,
         rows: usize,
+        /// Each row's top in the content, and the month whose heading is above it (where a
+        /// month starts, and the first row).
+        tops: Vec<f32>,
+        bands: Vec<Option<Month>>,
     },
     Month {
         /// Each month, its top and its week rows.
@@ -434,32 +438,30 @@ fn year_kept(geometry: &Geometry, offset: f32) -> Option<i32> {
         .then_some(first + top as i32)
 }
 
-/// At the Week level, the month kept in view under the weekday heading: that of the row
-/// beneath the heading and the month strip (its last day's), while the row with its month
-/// and year labels isn't wholly below the heading.
-fn week_month_kept(
-    geometry: &Geometry,
-    model: &CalendarModel,
-    start: WeekStart,
-    height: f32,
-    offset: f32,
-) -> Option<Month> {
-    let Geometry::Week { first_row, rows } = *geometry else {
+/// At the Week level, the month heading kept under the weekday heading, and its top on
+/// screen: that of the last month whose heading has scrolled up past that place, pushed up
+/// by the next one as it arrives (the heading in the corner turns into the scrolled one).
+fn week_sticky(geometry: &Geometry, offset: f32) -> Option<(Month, f32)> {
+    let Geometry::Week { tops, bands, .. } = geometry else {
         return None;
     };
-    if rows == 0 {
-        return None;
+    let band_top = |index: usize| tops[index] - WEEK_MONTH_HEAD - offset;
+    let mut kept: Option<Month> = None;
+    let mut next: Option<f32> = None;
+    for (index, band) in bands.iter().enumerate() {
+        let Some(month) = band else {
+            continue;
+        };
+        if band_top(index) < WEEK_HEAD {
+            kept = Some(*month);
+        } else {
+            next = Some(band_top(index));
+            break;
+        }
     }
-    let index = (((offset + WEEK_MONTH_HEAD) / WEEK_ROW).floor().max(0.) as usize).min(rows - 1);
-    let row = first_row + Days::new(7 * index as u64);
-    let day = (row + Days::new(6)).min(model.end).max(model.start);
-    let month = Month::of(day);
-    // The row labelled with the month: its first day's, or the first row.
-    let labelled = month_first(month).max(model.start);
-    let label_index = (week_start_of(labelled, start) - first_row).num_days() / 7;
-    let label_top = WEEK_HEAD + label_index as f32 * WEEK_ROW - offset;
-    let seen = label_top + WEEK_LABEL_TOP >= WEEK_HEAD && label_top + WEEK_LABEL_BOTTOM <= height;
-    (!seen).then_some(month)
+    let top = next.map_or(WEEK_HEAD, |next| (next - WEEK_MONTH_HEAD).min(WEEK_HEAD));
+    kept.filter(|_| top + WEEK_MONTH_HEAD > WEEK_HEAD)
+        .map(|month| (month, top))
 }
 
 fn month_height(rows: usize) -> f32 {
@@ -483,9 +485,29 @@ impl Geometry {
         match level {
             Level::Week => {
                 let first_row = week_start_of(model.start, start);
+                let rows = ((model.end - first_row).num_days() / 7 + 1) as usize;
+                let mut tops = Vec::with_capacity(rows);
+                let mut bands = Vec::with_capacity(rows);
+                let mut y = WEEK_HEAD;
+                for index in 0..rows {
+                    let row = first_row + Days::new(7 * index as u64);
+                    let band = (0..7)
+                        .map(|n| row + Days::new(n))
+                        .find(|day| day.day() == 1 && model.contains(*day))
+                        .or((index == 0).then_some(model.start))
+                        .map(Month::of);
+                    if band.is_some() {
+                        y += WEEK_MONTH_HEAD;
+                    }
+                    tops.push(y);
+                    bands.push(band);
+                    y += WEEK_ROW;
+                }
                 Geometry::Week {
                     first_row,
-                    rows: ((model.end - first_row).num_days() / 7 + 1) as usize,
+                    rows,
+                    tops,
+                    bands,
                 }
             }
             Level::Month => {
@@ -528,7 +550,7 @@ impl Geometry {
 
     fn content(&self) -> f32 {
         match self {
-            Geometry::Week { rows, .. } => WEEK_HEAD + *rows as f32 * WEEK_ROW,
+            Geometry::Week { tops, .. } => tops.last().map_or(WEEK_HEAD, |top| top + WEEK_ROW),
             Geometry::Month { months } => months
                 .last()
                 .map_or(0., |block| block.top + month_height(block.rows)),
@@ -540,10 +562,18 @@ impl Geometry {
     /// The top and height of `date`'s row in the content.
     fn row_of(&self, date: NaiveDate, start: WeekStart) -> (f32, f32) {
         match self {
-            Geometry::Week { first_row, rows } => {
+            Geometry::Week {
+                first_row,
+                rows,
+                tops,
+                ..
+            } => {
                 let index = ((week_start_of(date, start) - *first_row).num_days() / 7)
                     .clamp(0, rows.saturating_sub(1) as i64);
-                (WEEK_HEAD + index as f32 * WEEK_ROW, WEEK_ROW)
+                (
+                    tops.get(index as usize).copied().unwrap_or(WEEK_HEAD),
+                    WEEK_ROW,
+                )
             }
             Geometry::Month { months } => {
                 let month = Month::of(date);
@@ -927,15 +957,24 @@ impl Calendar {
     // ---- Week ----
 
     fn layout_week(&mut self, geometry: &Geometry, width: f32, height: f32, offset: f32) {
-        let Geometry::Week { first_row, rows } = *geometry else {
+        let Geometry::Week {
+            first_row,
+            rows,
+            ref tops,
+            ref bands,
+        } = *geometry
+        else {
             return;
         };
         if rows == 0 {
             return;
         }
-        let first = (((offset - WEEK_HEAD).max(0.)) / WEEK_ROW).floor() as usize;
-        let last = (((offset + height - WEEK_HEAD).max(0.)) / WEEK_ROW).ceil() as usize;
-        let last = last.min(rows - 1);
+        // The rows in view, with the month headings above them.
+        let first = tops.partition_point(|top| top + WEEK_ROW <= offset);
+        let last = tops
+            .partition_point(|top| top - WEEK_MONTH_HEAD < offset + height)
+            .saturating_sub(1)
+            .min(rows - 1);
         let first = first.min(last);
         let row_at = |index: usize| first_row + Days::new(7 * index as u64);
         let wide = self.wide_weekends(row_at(first), row_at(last) + Days::new(6));
@@ -946,42 +985,34 @@ impl Calendar {
             wide,
         );
         for index in first..=last {
-            let y = WEEK_HEAD + index as f32 * WEEK_ROW - offset;
+            let y = tops[index] - offset;
+            if let Some(month) = bands[index] {
+                self.week_month_heading(CELLS, month, y - WEEK_MONTH_HEAD, width);
+            }
             self.week_row(row_at(index), index == 0, &cols, width, y);
         }
-        // The month of the row under the heading (and the strip) stays in view while its
-        // labels aren't, as the Month level keeps its heading.
-        if let Some(month) = week_month_kept(
-            geometry,
-            &self.input.model,
-            self.input.week_start,
-            height,
-            offset,
-        ) {
+        // The month at the top keeps its heading under the weekday heading, until the next
+        // month's pushes it away.
+        if let Some((month, top)) = week_sticky(geometry, offset) {
             let background = self.colors.background;
             self.rect(
-                STICKY,
-                RectF::new(vec2f(0., WEEK_HEAD), vec2f(width, WEEK_MONTH_HEAD)),
+                STICKY_MONTH,
+                RectF::new(vec2f(0., top), vec2f(width, WEEK_MONTH_HEAD)),
                 background,
                 0.,
             );
-            let line = self.colors.line;
+            // The edge of the row below it, as under a heading in the rows.
+            let edge = alpha(self.colors.muted, 0.8);
             self.rect(
-                STICKY,
+                STICKY_MONTH,
                 RectF::new(
-                    vec2f(0., WEEK_HEAD + WEEK_MONTH_HEAD - 1.),
-                    vec2f(width, 1.),
+                    vec2f(PAD, top + WEEK_MONTH_HEAD),
+                    vec2f(width - 2. * PAD, 1.),
                 ),
-                line,
+                edge,
                 0.,
             );
-            let heading = self.text(month.label(), self.font_size - 1., self.colors.text, true);
-            self.label(
-                STICKY,
-                vec2f(PAD + 2., WEEK_HEAD + 3.),
-                width - 2. * PAD,
-                heading,
-            );
+            self.week_month_heading(STICKY_MONTH, month, top, width);
         }
         // The weekday heading stays at the top.
         let background = self.colors.background;
@@ -1001,6 +1032,12 @@ impl Calendar {
         self.weekday_heading(STICKY, &cols, 3.);
     }
 
+    /// "November 2026" in a month heading whose top is at `y`.
+    fn week_month_heading(&mut self, layer: usize, month: Month, y: f32, width: f32) {
+        let heading = self.text(month.label(), self.font_size - 1., self.colors.text, true);
+        self.label(layer, vec2f(PAD + 2., y + 3.), width - 2. * PAD, heading);
+    }
+
     fn week_row(&mut self, row: NaiveDate, first: bool, cols: &Columns, width: f32, y: f32) {
         let model = self.input.model.clone();
         let days: Vec<NaiveDate> = (0..7).map(|n| row + Days::new(n)).collect();
@@ -1008,7 +1045,7 @@ impl Calendar {
             .iter()
             .find(|day| day.day() == 1 && model.contains(**day))
             .copied();
-        let (line, muted, text) = (self.colors.line, self.colors.muted, self.colors.text);
+        let (line, muted) = (self.colors.line, self.colors.muted);
         let edge = if starts_month.is_some() || first {
             alpha(muted, 0.8)
         } else {
@@ -1022,13 +1059,6 @@ impl Calendar {
         );
         let number = self.text(format!("W{}", week_number(row)), self.small(), muted, false);
         self.label(CELLS, vec2f(PAD, y + 3.), LEAD - 2., number);
-        if let Some(label_day) = starts_month.or(first.then_some(model.start)) {
-            let month = MONTHS[label_day.month0() as usize];
-            let label = self.text(month, self.small(), text, true);
-            self.label(CELLS, vec2f(PAD, y + WEEK_LABEL_TOP), LEAD - 2., label);
-            let year = self.text(label_day.year().to_string(), self.small(), text, false);
-            self.label(CELLS, vec2f(PAD, y + WEEK_LABEL_TOP + 14.), LEAD - 2., year);
-        }
         for (column, &date) in days.iter().enumerate() {
             if !model.contains(date) {
                 continue;
@@ -1612,8 +1642,9 @@ impl Element for Calendar {
             inner.height = height;
             inner.content = content;
             let max = (content - height).max(0.);
+            // Clear of the weekday heading and the month's heading under it.
             let top_room = if self.input.level == Level::Week {
-                WEEK_HEAD
+                WEEK_HEAD + WEEK_MONTH_HEAD
             } else {
                 0.
             };
