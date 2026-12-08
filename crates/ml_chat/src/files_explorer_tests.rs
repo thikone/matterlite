@@ -54,6 +54,7 @@ fn indexed(id: &str, chat: &str, at: i64) -> ExplorerFile {
 struct Fixture {
     me: UserId,
     open: HashSet<ChannelId>,
+    listed: HashSet<ChannelId>,
     limits: HashMap<ChannelId, usize>,
     clock: Clock,
 }
@@ -63,6 +64,7 @@ impl Fixture {
         Self {
             me: "me".into(),
             open: HashSet::new(),
+            listed: HashSet::new(),
             limits: HashMap::new(),
             clock: clock(),
         }
@@ -81,6 +83,7 @@ impl Fixture {
                 clock: &self.clock,
                 now_ms: NOW,
                 open: &self.open,
+                listed: &self.listed,
                 limits: &self.limits,
             },
         )
@@ -93,8 +96,16 @@ fn shape(lines: &[Line]) -> Vec<String> {
         .iter()
         .map(|line| match line {
             Line::Group {
-                name, count, open, ..
-            } => format!("{}{name} ({count})", if *open { "▾" } else { "▸" }),
+                name,
+                count,
+                open,
+                complete,
+                ..
+            } => format!(
+                "{}{name} ({count}{})",
+                if *open { "▾" } else { "▸" },
+                if *complete { "" } else { "…" }
+            ),
             Line::File(file) => format!("  {}", file.info.name),
             Line::Snippet { text, .. } => format!("    {text}"),
             Line::More { hidden, .. } => format!("  +{hidden}"),
@@ -113,18 +124,20 @@ fn chats_are_grouped_newest_first_and_closed_until_opened() {
     let mut fixture = Fixture::new();
     assert_eq!(
         shape(&fixture.lines(&files, &Filter::default())),
-        ["▸#dev (2)", "▸#general (1)"]
+        ["▸#dev (2…)", "▸#general (1…)"]
     );
+    // A chat whose whole list is known loses the "…".
+    fixture.listed.insert("general".into());
     fixture.open.insert("dev".into());
     assert_eq!(
         shape(&fixture.lines(&files, &Filter::default())),
-        ["▾#dev (2)", "  c.txt", "  a.txt", "▸#general (1)"]
+        ["▾#dev (2…)", "  c.txt", "  a.txt", "▸#general (1)"]
     );
     // A long chat shows the first files and how many more.
     fixture.limits.insert("dev".into(), 1);
     assert_eq!(
         shape(&fixture.lines(&files, &Filter::default())),
-        ["▾#dev (2)", "  c.txt", "  +1", "▸#general (1)"]
+        ["▾#dev (2…)", "  c.txt", "  +1", "▸#general (1)"]
     );
     assert_eq!(
         shape(&fixture.lines(&[], &Filter::default())),
@@ -147,7 +160,7 @@ fn a_query_opens_matching_chats_and_hides_the_rest() {
     };
     assert_eq!(
         shape(&fixture.lines(&files, &filter)),
-        ["▾#dev (1)", "  report.pdf"]
+        ["▾#dev (1…)", "  report.pdf"]
     );
     // Content matches show their snippet under the file; name or content matches.
     let content = HashMap::from([(FileId::from("notes.txt"), "the \u{2}budget\u{3}".to_owned())]);
@@ -159,11 +172,27 @@ fn a_query_opens_matching_chats_and_hides_the_rest() {
     assert_eq!(
         shape(&fixture.lines(&files, &filter)),
         [
-            "▾#dev (1)",
+            "▾#dev (1…)",
             "  report.pdf",
-            "▾#general (1)",
+            "▾#general (1…)",
             "  notes.txt",
             "    the \u{2}budget\u{3}"
+        ]
+    );
+    // Files the server's search found match too, marked so (unless they matched here).
+    let server = HashSet::from([FileId::from("photo.png"), FileId::from("report.pdf")]);
+    let filter = Filter {
+        names: Some(&names),
+        server: Some(&server),
+        ..Filter::default()
+    };
+    assert_eq!(
+        shape(&fixture.lines(&files, &filter)),
+        [
+            "▾#dev (2…)",
+            "  report.pdf",
+            "  photo.png",
+            &format!("    {SERVER_MATCH}")
         ]
     );
     let nothing = |_: &str| false;
@@ -186,7 +215,7 @@ fn types_and_the_active_chat_filter() {
         types: TypeFilter::Documents,
         ..Filter::default()
     };
-    assert_eq!(shape(&fixture.lines(&files, &filter)), ["▸#dev (1)"]);
+    assert_eq!(shape(&fixture.lines(&files, &filter)), ["▸#dev (1…)"]);
     let dev = ChannelId::from("dev");
     let filter = Filter {
         chat: Some(&dev),
@@ -194,7 +223,7 @@ fn types_and_the_active_chat_filter() {
     };
     assert_eq!(
         shape(&fixture.lines(&files, &filter)),
-        ["▾#dev (2)", "  report.pdf", "  photo.png"]
+        ["▾#dev (2…)", "  report.pdf", "  photo.png"]
     );
     assert!(TypeFilter::Text.matches(&files[2].info));
     assert!(TypeFilter::Images.matches(&files[1].info));

@@ -12,7 +12,7 @@ use mm_cache::Cache;
 use mm_model::{ChannelId, PostId, SessionToken};
 use mm_sync::{Command, EngineConfig, EngineHandle, Event};
 use serde_json::{Value, json};
-use wiremock::matchers::{method, path, path_regex};
+use wiremock::matchers::{body_partial_json, method, path, path_regex};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 const ALICE: &str = "y5uhpy7zmpdi9q5kgnuwaa34sy";
@@ -806,5 +806,90 @@ async fn an_upload_is_kept_locally_indexed_and_goes_with_the_post() {
         .unwrap();
     let body: Value = serde_json::from_slice(&sent.body).unwrap();
     assert_eq!(body["file_ids"], json!(["upload1"]));
+    engine.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_chats_file_list_is_completed_and_files_are_searched_on_the_server() {
+    let server = server().await;
+    let dev = dev_channel();
+    let team: String = {
+        let channels: Vec<Value> = serde_json::from_str(captured!("channels.json")).unwrap();
+        channels
+            .iter()
+            .find(|channel| channel["id"] == dev.as_str())
+            .unwrap()["team_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let file = |id: &str, name: &str| {
+        json!({"id": id, "name": name, "channel_id": dev, "post_id": "oldpost", "size": 4,
+               "user_id": ALICE, "create_at": 5})
+    };
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v4/teams/{team}/files/search")))
+        .and(body_partial_json(
+            json!({"terms": format!("channel:{dev}")}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "order": ["old1"], "file_infos": {"old1": file("old1", "old.txt")},
+            "has_next": false
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v4/teams/{team}/files/search")))
+        .and(body_partial_json(
+            json!({"terms": format!("budget channel:{dev}")}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "order": ["found1"], "file_infos": {"found1": file("found1", "plan.pdf")}
+        })))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let dev = ChannelId::new(dev);
+
+    engine.send(Command::ListChatFiles(dev.clone()));
+    until(
+        &engine,
+        |event| matches!(event, Event::ChatFilesListed(channel) if *channel == dev),
+    )
+    .await;
+    engine.send(Command::SearchFiles {
+        query: "budget".into(),
+        channel: Some(dev.clone()),
+    });
+    let events = until(&engine, |event| matches!(event, Event::FilesFound { .. })).await;
+    let Some(Event::FilesFound { query, result }) = events.last() else {
+        panic!("{events:#?}");
+    };
+    assert_eq!(query, "budget");
+    assert_eq!(result.as_ref().unwrap()[0].name, "plan.pdf");
+
+    // Both are in the cache, and the chat's list is complete.
+    let mut reader =
+        mm_cache::open_reader(&account_dir(&server, dir.path()).join("cache.sqlite")).unwrap();
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let names: Vec<String> = mm_cache::channel_files(&mut reader, &dev)
+            .unwrap()
+            .into_iter()
+            .map(|file| file.info.name)
+            .collect();
+        if names.contains(&"old.txt".to_owned()) && names.contains(&"plan.pdf".to_owned()) {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "not cached: {names:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(mm_cache::listed_chats(&mut reader).unwrap().contains(&dev));
+    drop(reader);
     engine.shutdown();
 }

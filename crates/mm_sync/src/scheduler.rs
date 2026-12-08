@@ -7,7 +7,9 @@
 use std::collections::{HashSet, VecDeque};
 
 use mm_api::{ApiError, Client, PostsQuery, ThreadsQuery};
-use mm_model::{ChannelId, Emoji, Post, PostId, PostList, TeamId, ThreadList, User, UserId};
+use mm_model::{
+    ChannelId, Emoji, FileInfoList, Post, PostId, PostList, TeamId, ThreadList, User, UserId,
+};
 use mm_store::{PageRequest, Store};
 
 use crate::History;
@@ -20,6 +22,10 @@ pub(crate) const BACKFILL_PAGE: u32 = 200;
 pub(crate) const USER_BATCH: usize = 100;
 /// `GET /emoji` page size.
 pub(crate) const EMOJI_PAGE: u32 = 200;
+/// Files per page of a chat's file list (`files/search`).
+pub(crate) const FILES_PAGE: u32 = 100;
+/// Pages of a chat's file list read at most.
+pub(crate) const FILES_PAGES: u32 = 50;
 /// Followed threads per page.
 pub(crate) const THREAD_PAGE: u32 = 25;
 
@@ -85,6 +91,13 @@ pub(crate) enum Job {
         channel: ChannelId,
         since: i64,
     },
+    /// A page of a chat's files (`files/search` for `channel:<id>`, as the webapp's
+    /// channel files); `team` is `None` for DMs and GMs (searched across teams).
+    ChatFiles {
+        channel: ChannelId,
+        team: Option<TeamId>,
+        page: u32,
+    },
 }
 
 impl Job {
@@ -107,6 +120,7 @@ impl Job {
             ),
             Self::Backfill { channel, .. } => format!("backfill {channel}"),
             Self::Sweep { channel, .. } => format!("sweep {channel}"),
+            Self::ChatFiles { channel, .. } => format!("files {channel}"),
         }
     }
 }
@@ -132,6 +146,12 @@ pub(crate) enum Outcome {
     Emoji {
         page: u32,
         list: Vec<Emoji>,
+    },
+    Files {
+        channel: ChannelId,
+        team: Option<TeamId>,
+        page: u32,
+        list: FileInfoList,
     },
 }
 
@@ -421,6 +441,24 @@ pub(crate) async fn run(context: Context, job: Job) -> Result<Outcome, ApiError>
         }
         Job::Emoji { page } => Outcome::Emoji {
             list: client.custom_emoji(page, EMOJI_PAGE).await?,
+            page,
+        },
+        Job::ChatFiles {
+            channel,
+            team,
+            page,
+        } => Outcome::Files {
+            list: client
+                .search_files(
+                    team.as_ref(),
+                    &format!("channel:{channel}"),
+                    0,
+                    page,
+                    FILES_PAGE,
+                )
+                .await?,
+            channel,
+            team,
             page,
         },
     })

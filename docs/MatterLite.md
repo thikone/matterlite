@@ -1334,6 +1334,10 @@ tree of **chats → files**.
   - `ext:` filter chips (Documents, Images, Code, Archives…) like the webapp's file
     filter menu (`components/search_results/files_filter_menu.tsx`).
   - Matching groups expand automatically while a query is active; non-matching ones hide.
+- As built (M6 step 8, `M6.md`): the state badges are words (*queued*, *over limit*,
+  *denied*, *no text*, *not on disk*, …) rather than emoji the UI font may lack;
+  Copy link, thumbnails on hover and archive entry names in the names filter are still
+  to come.
 
 ### 10.10 Shared search bar (from Warp's Session history)
 

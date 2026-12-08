@@ -18,17 +18,19 @@ use diesel::sqlite::SqliteConnection;
 use ml_editor::NavigationKey;
 use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec};
 use mm_cache::{ExplorerFile, MATCH_END, MATCH_START, TextCoverage};
-use mm_model::{ChannelId, FileId, FileInfo, UserId};
+use mm_model::{ChannelId, FileId, FileInfo, PostId, UserId};
 use mm_store::StoreDelta;
 use mm_sync::Command;
+use pathfinder_geometry::vector::Vector2F;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warpui::color::ColorU;
 use warpui::elements::{
-    ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Expanded, Flex,
-    Highlight, HighlightedRange, Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Radius,
-    ScrollStateHandle, Scrollable, ScrollableElement as _, Shrinkable, Text, UniformList,
-    UniformListState, Wrap,
+    ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss,
+    Expanded, Flex, Highlight, HighlightedRange, Hoverable, MainAxisSize, MouseStateHandle,
+    OffsetPositioning, ParentElement, PositionedElementAnchor, PositionedElementOffsetBounds,
+    Radius, SavePosition, ScrollStateHandle, Scrollable, ScrollableElement as _, Shrinkable, Stack,
+    Text, UniformList, UniformListState, Wrap,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
@@ -55,6 +57,10 @@ const OPEN_KEY: &str = "files_open";
 const CONTENT_LIMIT: i64 = 500;
 /// Changes are gathered this long before the list is read again.
 const RELOAD_DELAY: Duration = Duration::from_millis(800);
+/// The saved position of the pane: its menu opens at a point of it.
+const PANE_POSITION: &str = "ml_chat:files:pane";
+const MENU_WIDTH: f32 = 220.;
+const MENU_ITEMS: usize = 6;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FilesEvent {
@@ -63,6 +69,15 @@ pub enum FilesEvent {
         info: Box<FileInfo>,
         images: Vec<FileInfo>,
     },
+    /// Open it with the system's app (double-click, the menu).
+    OpenExternally(Box<FileInfo>),
+    SaveAs(Box<FileInfo>),
+    /// "Go to message".
+    ShowPost {
+        channel: ChannelId,
+        post: PostId,
+    },
+    OpenChat(ChannelId),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,6 +87,26 @@ pub enum FilesAction {
     More(ChannelId),
     SetType(TypeFilter),
     DownloadRemaining,
+    SearchServer,
+    OpenExternally(usize),
+    /// The context menu of a file line, at a point of the pane.
+    Menu {
+        index: usize,
+        at: Vector2F,
+    },
+    CloseMenu,
+    SaveAs(usize),
+    GoToMessage(usize),
+    OpenChat(usize),
+    Forget(usize),
+}
+
+/// Where a server search of the query stands.
+#[derive(Clone, Debug, PartialEq)]
+enum Server {
+    Searching,
+    Found(HashMap<FileId, FileInfo>),
+    Failed(String),
 }
 
 pub struct FilesPane {
@@ -93,12 +128,22 @@ pub struct FilesPane {
     selected: Option<usize>,
     /// Files asked for with "Download & search remaining" (until the next query).
     requested: usize,
+    /// Chats whose whole file list is known.
+    listed: HashSet<ChannelId>,
+    /// Chats whose list was asked for this session.
+    listing: HashSet<ChannelId>,
+    /// The server search of a query, and where it stands.
+    server: Option<(String, Server)>,
+    /// The file line whose menu is open, and where.
+    menu: Option<(usize, Vector2F)>,
+    menu_states: Vec<MouseStateHandle>,
     reload_queued: bool,
     list_state: UniformListState,
     scroll_state: ScrollStateHandle,
     mouse_states: Vec<MouseStateHandle>,
     chip_states: Vec<MouseStateHandle>,
     footer_state: MouseStateHandle,
+    server_state: MouseStateHandle,
 }
 
 impl FilesPane {
@@ -143,6 +188,7 @@ impl FilesPane {
         ctx.subscribe_to_view(&search, |me, _, event, ctx| match event {
             SearchBarEvent::QueryChanged | SearchBarEvent::Cleared => {
                 me.requested = 0;
+                me.server = None;
                 me.rebuild(true, ctx);
             }
             SearchBarEvent::ToggleChanged { .. } => {
@@ -173,6 +219,10 @@ impl FilesPane {
             SessionEvent::Changed(deltas) if deltas.iter().any(affects_files) => {
                 me.reload_soon(ctx)
             }
+            SessionEvent::File(FileEvent::ChatListed(_)) => me.reload_soon(ctx),
+            SessionEvent::File(FileEvent::Found { query, result }) => {
+                me.on_found(query, result, ctx)
+            }
             _ => {}
         });
         let mut pane = Self {
@@ -199,6 +249,14 @@ impl FilesPane {
                 .map(|_| MouseStateHandle::default())
                 .collect(),
             footer_state: MouseStateHandle::default(),
+            server_state: MouseStateHandle::default(),
+            listed: HashSet::new(),
+            listing: HashSet::new(),
+            server: None,
+            menu: None,
+            menu_states: (0..MENU_ITEMS)
+                .map(|_| MouseStateHandle::default())
+                .collect(),
         };
         pane.reload_soon(ctx);
         pane
@@ -209,8 +267,76 @@ impl FilesPane {
         if channel != self.channel {
             self.channel = channel;
             if self.active_only(ctx) {
+                if let Some(channel) = self.channel.clone() {
+                    self.list_chat(&channel, ctx);
+                }
                 self.reload(ctx);
             }
+        }
+    }
+
+    /// Asks the server for a chat's whole file list, once a session, unless it is known.
+    fn list_chat(&mut self, channel: &ChannelId, ctx: &mut ViewContext<Self>) {
+        if !self.listed.contains(channel) && self.listing.insert(channel.clone()) {
+            Session::as_ref(ctx).send(Command::ListChatFiles(channel.clone()));
+        }
+    }
+
+    /// The server's answer to "Search on server": its files join the list (they may not be
+    /// in the cache yet) and match the query.
+    fn on_found(
+        &mut self,
+        query: &str,
+        result: &Result<Vec<FileInfo>, String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some((asked, _)) = &self.server else {
+            return;
+        };
+        if asked != query {
+            return;
+        }
+        let state = match result {
+            Ok(found) => Server::Found(
+                found
+                    .iter()
+                    .map(|info| (info.id.clone(), info.clone()))
+                    .collect(),
+            ),
+            Err(error) => Server::Failed(error.clone()),
+        };
+        self.server = Some((query.to_owned(), state));
+        self.merge_server_files();
+        self.rebuild(false, ctx);
+    }
+
+    /// Files the server found that the cache doesn't list yet.
+    fn merge_server_files(&mut self) {
+        let Some((_, Server::Found(found))) = &self.server else {
+            return;
+        };
+        let known: HashSet<FileId> = self.files.iter().map(|file| file.info.id.clone()).collect();
+        let missing: Vec<ExplorerFile> = found
+            .values()
+            .filter(|info| !known.contains(&info.id))
+            .map(|info| ExplorerFile {
+                info: info.clone(),
+                dl_state: mm_cache::DlState::Pending,
+                text: None,
+            })
+            .collect();
+        if !missing.is_empty() {
+            self.files.extend(missing);
+            self.files
+                .sort_by_key(|file| std::cmp::Reverse(file.info.create_at));
+        }
+    }
+
+    /// The file of a line.
+    fn file_at(&self, index: usize) -> Option<&FileInfo> {
+        match self.lines.get(index) {
+            Some(Line::File(file)) => Some(&file.info),
+            _ => None,
         }
     }
 
@@ -272,6 +398,7 @@ impl FilesPane {
                 Ok(files) => self.files = files,
                 Err(error) => log::error!("files pane: {error}"),
             }
+            self.listed = mm_cache::listed_chats(reader).unwrap_or_default();
             self.coverage = mm_cache::text_coverage(reader, scope.as_ref()).unwrap_or_default();
             self.bytes_on_disk = mm_cache::file_counts(reader)
                 .map(|counts| {
@@ -287,6 +414,7 @@ impl FilesPane {
         if !files_explorer::has_remaining(&self.coverage) {
             self.requested = 0;
         }
+        self.merge_server_files();
         self.rebuild(true, ctx);
     }
 
@@ -337,9 +465,16 @@ impl FilesPane {
         } else {
             None
         };
+        let server_hits: Option<HashSet<FileId>> = match &self.server {
+            Some((asked, Server::Found(found))) if *asked == query => {
+                Some(found.keys().cloned().collect())
+            }
+            _ => None,
+        };
         let filter = Filter {
             names: names_ref,
             content,
+            server: server_hits.as_ref(),
             types: self.types,
             chat: chat_filter,
         };
@@ -370,6 +505,7 @@ impl FilesPane {
                         clock: &clock,
                         now_ms: now_ms(),
                         open: &self.open,
+                        listed: &self.listed,
                         limits: &self.limits,
                     },
                 )
@@ -503,6 +639,72 @@ impl FilesPane {
         .finish()
     }
 
+    /// A file's context menu (§10.9): Open, Open with app, Save as…, Go to message, Open
+    /// containing chat, and Remove from local cache when it is on disk.
+    fn render_menu(&self, index: usize, appearance: &Appearance) -> Option<Box<dyn Element>> {
+        let Some(Line::File(file)) = self.lines.get(index) else {
+            return None;
+        };
+        let on_disk = self
+            .files
+            .iter()
+            .find(|other| other.info.id == file.info.id)
+            .is_some_and(|other| other.dl_state == mm_cache::DlState::Done);
+        let mut items = vec![
+            ("Open", FilesAction::Open(index)),
+            ("Open with app", FilesAction::OpenExternally(index)),
+            ("Save as…", FilesAction::SaveAs(index)),
+            ("Go to message", FilesAction::GoToMessage(index)),
+            ("Open containing chat", FilesAction::OpenChat(index)),
+        ];
+        if on_disk {
+            items.push(("Remove from local cache", FilesAction::Forget(index)));
+        }
+        let theme = appearance.theme();
+        let background = theme.surface_1();
+        let text = theme.main_text_color(background).into_solid();
+        let hover = theme.surface_2();
+        let line = theme.surface_3();
+        let font = appearance.ui_font_family();
+        let size = appearance.ui_font_size();
+        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for ((label, action), state) in items.into_iter().zip(&self.menu_states) {
+            column.add_child(
+                Hoverable::new(state.clone(), move |mouse| {
+                    let mut container = Container::new(
+                        Text::new_inline(label, font, size)
+                            .with_color(text)
+                            .finish(),
+                    )
+                    .with_horizontal_padding(12.)
+                    .with_vertical_padding(5.);
+                    if mouse.is_hovered() {
+                        container = container.with_background(hover);
+                    }
+                    container.finish()
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                .finish(),
+            );
+        }
+        let menu = Container::new(
+            ConstrainedBox::new(column.finish())
+                .with_width(MENU_WIDTH)
+                .finish(),
+        )
+        .with_vertical_padding(4.)
+        .with_background(background)
+        .with_border(warpui::elements::Border::all(1.).with_border_fill(line))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+        .finish();
+        Some(
+            Dismiss::new(menu)
+                .on_dismiss(|ctx, _| ctx.dispatch_typed_action(FilesAction::CloseMenu))
+                .finish(),
+        )
+    }
+
     fn render_footer(&self, palette: &Palette, app: &AppContext) -> Box<dyn Element> {
         let bar = self.search.as_ref(app);
         let content_query = bar.is_toggle_on(CONTENT_TOGGLE) && !bar.query(app).trim().is_empty();
@@ -531,18 +733,63 @@ impl FilesPane {
                     format!("{} files", files_explorer::thousands(self.requested as i64))
                 }
             )));
-        } else if content_query && files_explorer::has_remaining(&self.coverage) {
-            let (font, size, link) = (palette.font, palette.size - 3., palette.link);
-            column.add_child(
-                Hoverable::new(self.footer_state.clone(), move |_| {
-                    Text::new_inline("Download & search remaining", font, size)
-                        .with_color(link)
-                        .finish()
-                })
-                .with_cursor(Cursor::PointingHand)
-                .on_click(|ctx, _, _| ctx.dispatch_typed_action(FilesAction::DownloadRemaining))
-                .finish(),
-            );
+        }
+        let query = bar.query(app).trim().to_owned();
+        match &self.server {
+            Some((asked, Server::Searching)) if *asked == query => {
+                column.add_child(line("Searching the server…".to_owned()))
+            }
+            Some((asked, Server::Found(found))) if *asked == query => {
+                column.add_child(line(match found.len() {
+                    0 => "The server found no files.".to_owned(),
+                    1 => "The server found 1 file.".to_owned(),
+                    n => format!(
+                        "The server found {} files.",
+                        files_explorer::thousands(n as i64)
+                    ),
+                }))
+            }
+            Some((asked, Server::Failed(error))) if *asked == query => {
+                column.add_child(line(format!("The server's search failed: {error}")))
+            }
+            _ => {}
+        }
+        let (font, size, link) = (palette.font, palette.size - 3., palette.link);
+        let link_to = |state: &MouseStateHandle, label: &'static str, action: FilesAction| {
+            Hoverable::new(state.clone(), move |_| {
+                Text::new_inline(label, font, size)
+                    .with_color(link)
+                    .finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+            .finish()
+        };
+        let mut links = Flex::row().with_spacing(12.);
+        let mut any = false;
+        if self.requested == 0 && content_query && files_explorer::has_remaining(&self.coverage) {
+            links.add_child(link_to(
+                &self.footer_state,
+                "Download & search remaining",
+                FilesAction::DownloadRemaining,
+            ));
+            any = true;
+        }
+        if !query.is_empty()
+            && self
+                .server
+                .as_ref()
+                .is_none_or(|(asked, _)| *asked != query)
+        {
+            links.add_child(link_to(
+                &self.server_state,
+                "Search on server",
+                FilesAction::SearchServer,
+            ));
+            any = true;
+        }
+        if any {
+            column.add_child(links.finish());
         }
         Container::new(column.finish())
             .with_horizontal_padding(12.)
@@ -634,9 +881,12 @@ fn render_line(
             name,
             icon: chat_icon,
             count,
+            complete,
             open,
         } => {
             let (name, count, open, chat_icon) = (name.clone(), *count, *open, *chat_icon);
+            // "…" until the chat's whole list is known.
+            let count = format!("({count}{})", if *complete { "" } else { "…" });
             let channel = channel.clone();
             let palette = palette.clone();
             let chat = *chat;
@@ -667,7 +917,7 @@ fn render_line(
                         .finish(),
                     )
                     .with_child(
-                        Text::new_inline(format!("({count})"), font, size - 1.)
+                        Text::new_inline(count.clone(), font, size - 1.)
                             .with_color(palette.muted)
                             .finish(),
                     )
@@ -728,6 +978,19 @@ fn render_line(
             })
             .with_cursor(Cursor::PointingHand)
             .on_click(move |ctx, _, _| ctx.dispatch_typed_action(FilesAction::Open(index)))
+            .on_double_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(FilesAction::OpenExternally(index))
+            })
+            .on_right_click(move |ctx, _, position| {
+                let origin = ctx
+                    .element_position_by_id(PANE_POSITION)
+                    .map(|rect| rect.origin())
+                    .unwrap_or_default();
+                ctx.dispatch_typed_action(FilesAction::Menu {
+                    index,
+                    at: position - origin,
+                })
+            })
             .finish()
         }
         Line::Snippet { text, .. } => {
@@ -796,14 +1059,30 @@ impl View for FilesPane {
         let appearance = Appearance::as_ref(app);
         let palette = Palette::of(appearance);
         let accent = appearance.theme().accent().into_solid();
-        Flex::column()
+        let column = Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(ChildView::new(&self.search).finish())
             .with_child(self.render_chips(&palette, accent))
             .with_child(Expanded::new(1., self.render_list(appearance)).finish())
             .with_child(self.render_footer(&palette, app))
-            .finish()
+            .finish();
+        let mut stack = Stack::new().with_child(SavePosition::new(column, PANE_POSITION).finish());
+        if let Some((index, at)) = self.menu
+            && let Some(menu) = self.render_menu(index, appearance)
+        {
+            stack.add_positioned_overlay_child(
+                menu,
+                OffsetPositioning::offset_from_save_position_element(
+                    PANE_POSITION,
+                    at,
+                    PositionedElementOffsetBounds::WindowByPosition,
+                    PositionedElementAnchor::TopLeft,
+                    ChildAnchor::TopLeft,
+                ),
+            );
+        }
+        stack.finish()
     }
 }
 
@@ -815,6 +1094,7 @@ impl TypedActionView for FilesPane {
             FilesAction::Toggle(channel) => {
                 if !self.open.remove(channel) {
                     self.open.insert(channel.clone());
+                    self.list_chat(channel, ctx);
                 }
                 self.save_open(ctx);
                 self.rebuild(false, ctx);
@@ -856,6 +1136,53 @@ impl TypedActionView for FilesPane {
                     info: Box::new(info),
                     images,
                 });
+                ctx.notify();
+            }
+            FilesAction::SearchServer => {
+                let query = self.search.as_ref(ctx).query(ctx).trim().to_owned();
+                if query.is_empty() {
+                    return;
+                }
+                let channel = self.scope(ctx);
+                self.server = Some((query.clone(), Server::Searching));
+                Session::as_ref(ctx).send(Command::SearchFiles { query, channel });
+                ctx.notify();
+            }
+            FilesAction::Menu { index, at } => {
+                self.menu = Some((*index, *at));
+                self.selected = Some(*index);
+                ctx.notify();
+            }
+            FilesAction::CloseMenu => {
+                self.menu = None;
+                ctx.notify();
+            }
+            FilesAction::OpenExternally(index)
+            | FilesAction::SaveAs(index)
+            | FilesAction::GoToMessage(index)
+            | FilesAction::OpenChat(index)
+            | FilesAction::Forget(index) => {
+                self.menu = None;
+                let Some(info) = self.file_at(*index).cloned() else {
+                    return;
+                };
+                match action {
+                    FilesAction::OpenExternally(_) => {
+                        ctx.emit(FilesEvent::OpenExternally(Box::new(info)))
+                    }
+                    FilesAction::SaveAs(_) => ctx.emit(FilesEvent::SaveAs(Box::new(info))),
+                    FilesAction::GoToMessage(_) => ctx.emit(FilesEvent::ShowPost {
+                        channel: info.channel_id.clone(),
+                        post: info.post_id.clone(),
+                    }),
+                    FilesAction::OpenChat(_) => {
+                        ctx.emit(FilesEvent::OpenChat(info.channel_id.clone()))
+                    }
+                    _ => {
+                        Session::as_ref(ctx).send(Command::ForgetFile(Box::new(info)));
+                        self.reload_soon(ctx);
+                    }
+                }
                 ctx.notify();
             }
             FilesAction::DownloadRemaining => {

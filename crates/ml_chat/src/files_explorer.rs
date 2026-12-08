@@ -16,6 +16,9 @@ use crate::chats::ChannelIcon;
 use crate::file_cards::{self, FileKind};
 use crate::timeline::Clock;
 
+/// The snippet line of a file only the server's search matched.
+pub const SERVER_MATCH: &str = "Found by the server's search";
+
 /// Files shown per chat before "Show more".
 pub const GROUP_LIMIT: usize = 100;
 
@@ -174,6 +177,8 @@ pub enum Line {
         icon: ChannelIcon,
         /// Files listed (matching ones while filtering).
         count: usize,
+        /// The chat's whole file list is known (else the count is "so far").
+        complete: bool,
         open: bool,
     },
     File(Box<FileLine>),
@@ -198,6 +203,8 @@ pub struct Filter<'a> {
     pub names: Option<&'a dyn Fn(&str) -> bool>,
     /// Content matches (snippets by file), when matching content.
     pub content: Option<&'a HashMap<FileId, String>>,
+    /// Files the server's search found for the query.
+    pub server: Option<&'a HashSet<FileId>>,
     pub types: TypeFilter,
     /// Only this chat's files.
     pub chat: Option<&'a ChannelId>,
@@ -223,6 +230,7 @@ impl Filter<'_> {
             || self
                 .content
                 .is_some_and(|content| content.contains_key(&info.id))
+            || self.server.is_some_and(|server| server.contains(&info.id))
     }
 }
 
@@ -237,6 +245,8 @@ pub struct Context<'a> {
     pub now_ms: i64,
     /// Chats the user opened (without a query).
     pub open: &'a HashSet<ChannelId>,
+    /// Chats whose whole file list is known.
+    pub listed: &'a HashSet<ChannelId>,
     /// Files shown per chat, when more than [`GROUP_LIMIT`] was asked for.
     pub limits: &'a HashMap<ChannelId, usize>,
 }
@@ -267,6 +277,7 @@ pub fn lines(files: &[ExplorerFile], filter: &Filter, context: &Context) -> Vec<
             name,
             icon,
             count: members.len(),
+            complete: context.listed.contains(channel),
             open,
         });
         if !open {
@@ -283,6 +294,16 @@ pub fn lines(files: &[ExplorerFile], filter: &Filter, context: &Context) -> Vec<
                 lines.push(Line::Snippet {
                     file: file.info.id.clone(),
                     text: snippet.clone(),
+                });
+            } else if filter
+                .server
+                .is_some_and(|server| server.contains(&file.info.id))
+                // Only for files that didn't match here.
+                && !filter.names.is_some_and(|matches| matches(&file.info.name))
+            {
+                lines.push(Line::Snippet {
+                    file: file.info.id.clone(),
+                    text: SERVER_MATCH.to_owned(),
                 });
             }
         }

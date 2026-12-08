@@ -149,6 +149,13 @@ pub enum FileEvent {
     },
     /// Its text went into the content index (it may have none).
     Indexed(mm_model::FileId),
+    /// A chat's whole file list is in the cache.
+    ChatListed(mm_model::ChannelId),
+    /// What a server file search found (`Command::SearchFiles`).
+    Found {
+        query: String,
+        result: Result<Vec<mm_model::FileInfo>, String>,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -846,6 +853,12 @@ impl Session {
                 ctx.emit(SessionEvent::File(FileEvent::Progress { id, done, total }))
             }
             Event::FileIndexed(id) => ctx.emit(SessionEvent::File(FileEvent::Indexed(id))),
+            Event::ChatFilesListed(channel) => {
+                ctx.emit(SessionEvent::File(FileEvent::ChatListed(channel)))
+            }
+            Event::FilesFound { query, result } => {
+                ctx.emit(SessionEvent::File(FileEvent::Found { query, result }))
+            }
             Event::FileFailed { id, error } => {
                 ctx.emit(SessionEvent::File(FileEvent::Failed { id, error }))
             }

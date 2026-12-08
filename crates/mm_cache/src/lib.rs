@@ -253,6 +253,13 @@ pub fn file_counts(reader: &mut SqliteConnection) -> Result<Vec<(DlState, FileCo
     files::counts(reader)
 }
 
+/// The chats whose whole file list is known (`files/search`), through a reader connection.
+pub fn listed_chats(
+    reader: &mut SqliteConnection,
+) -> Result<std::collections::HashSet<ChannelId>, CacheError> {
+    files::listed_chats(reader)
+}
+
 /// Every file that isn't gone with its states, newest first, through a reader connection.
 pub fn explorer_files(reader: &mut SqliteConnection) -> Result<Vec<ExplorerFile>, CacheError> {
     file_texts::explorer_files(reader)

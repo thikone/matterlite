@@ -1211,6 +1211,22 @@ impl Engine {
             }
             Command::FetchImage(key) => self.fetch_image(key).await,
             Command::OpenFile(info) => self.open_file(*info).await,
+            Command::ListChatFiles(channel) => {
+                if let Some(job) = self.chat_files_job(&channel, 0) {
+                    self.enqueue(Priority::Interactive, job);
+                }
+            }
+            Command::SearchFiles { query, channel } => self.search_files(query, channel).await,
+            Command::ForgetFile(info) => {
+                if let Some(dir) = &self.account_dir
+                    && !self.files.is_running(&info.id)
+                {
+                    let _ = std::fs::remove_file(files::file_path(dir, &info));
+                    if let Some(writer) = &self.writer {
+                        let _ = writer.send(vec![Op::ForgetFile(info.id.clone())]);
+                    }
+                }
+            }
             Command::DownloadFiles(list) => {
                 if !self.config.offline {
                     for info in list {
@@ -1633,6 +1649,82 @@ impl Engine {
     }
 
     /// History's server pass: the webapp's search with `in:` the chat, in its team.
+    /// The first (or a later) page of a chat's file list; `None` for unknown chats.
+    fn chat_files_job(&self, channel: &ChannelId, page: u32) -> Option<Job> {
+        let store = self.store.read().expect("store lock");
+        let info = store.channels.get(channel)?;
+        Some(Job::ChatFiles {
+            channel: channel.clone(),
+            team: Some(info.team_id.clone()).filter(|team| !team.is_empty()),
+            page,
+        })
+    }
+
+    /// Lists the files of chats whose list isn't complete yet, at the lowest priority
+    /// (§10.9). Not when automatic downloads are off: the list is for them.
+    fn plan_chat_files(&mut self) {
+        if self.config.sync.files.auto == files::AutoDownload::Off {
+            return;
+        }
+        let Some(reader) = self.files_reader.as_mut() else {
+            return;
+        };
+        let listed = match mm_cache::listed_chats(reader) {
+            Ok(listed) => listed,
+            Err(error) => {
+                log::error!("chat file lists: {error}");
+                return;
+            }
+        };
+        let channels: Vec<ChannelId> = {
+            let store = self.store.read().expect("store lock");
+            scheduler::channel_order(&store)
+                .into_iter()
+                .filter(|channel| !listed.contains(channel))
+                .collect()
+        };
+        for channel in channels {
+            if let Some(job) = self.chat_files_job(&channel, 0) {
+                self.queue.push(Priority::Sweep, job);
+            }
+        }
+    }
+
+    /// Searches files on the server for the Files tab: in a chat (its team, or across teams
+    /// for a DM or GM), or everywhere.
+    async fn search_files(&mut self, query: String, channel: Option<ChannelId>) {
+        let (team, terms) = {
+            let store = self.store.read().expect("store lock");
+            match &channel {
+                Some(channel) => (
+                    store
+                        .channels
+                        .get(channel)
+                        .map(|info| info.team_id.clone())
+                        .filter(|team| !team.is_empty()),
+                    format!("{query} channel:{channel}"),
+                ),
+                None => (None, query.clone()),
+            }
+        };
+        self.limiter.acquire().await;
+        let result = self
+            .client
+            .search_files(team.as_ref(), &terms, 0, 0, scheduler::FILES_PAGE)
+            .await
+            .map(|list| {
+                list.ordered()
+                    .filter(|info| info.delete_at == 0)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .map_err(|error| error.to_string());
+        if let (Ok(found), Some(writer)) = (&result, &self.writer) {
+            let _ = writer.send(vec![Op::PutFiles(found.clone())]);
+        }
+        self.emit(Event::FilesFound { query, result }).await;
+    }
+
     async fn search_channel(&mut self, channel: ChannelId, query: String) {
         let scope = {
             let store = self.store.read().expect("store lock");
@@ -2621,6 +2713,7 @@ impl Engine {
             self.queue
                 .push(Priority::Backfill, Job::Backfill { channel, anchor });
         }
+        self.plan_chat_files();
         self.pump();
     }
 
@@ -2696,7 +2789,8 @@ impl Engine {
                 if permanent || *attempts >= JOB_ATTEMPTS {
                     self.job_attempts.remove(&key);
                     log::warn!("giving up on {job:?}: {error}");
-                    if priority == Priority::Interactive {
+                    // A chat's file list is best effort (file search may be off).
+                    if priority == Priority::Interactive && !matches!(job, Job::ChatFiles { .. }) {
                         self.emit(Event::Error(format!("loading failed: {error}")))
                             .await;
                     }
@@ -2811,6 +2905,50 @@ impl Engine {
             Outcome::Users(users) => {
                 let deltas = self.store.write().expect("store lock").add_users(users);
                 self.emit_changes(deltas).await;
+            }
+            Outcome::Files {
+                channel,
+                team,
+                page,
+                list,
+            } => {
+                let found: Vec<mm_model::FileInfo> = list
+                    .ordered()
+                    .filter(|info| info.delete_at == 0)
+                    .map(|info| {
+                        let mut info = info.clone();
+                        if info.channel_id.is_empty() {
+                            info.channel_id = channel.clone();
+                        }
+                        info
+                    })
+                    .collect();
+                let more = list.has_next.unwrap_or(false) && page + 1 < scheduler::FILES_PAGES;
+                if let Some(writer) = &self.writer {
+                    let mut ops = vec![Op::PutFiles(found.clone())];
+                    if !more {
+                        ops.push(Op::SetChatFilesListed {
+                            channel: channel.clone(),
+                            at: now,
+                        });
+                    }
+                    let _ = writer.send(ops);
+                }
+                // Into the download and text pipeline.
+                self.files.push_new(found);
+                if more {
+                    self.enqueue(
+                        priority,
+                        Job::ChatFiles {
+                            channel,
+                            team,
+                            page: page + 1,
+                        },
+                    );
+                } else {
+                    self.emit(Event::ChatFilesListed(channel)).await;
+                }
+                self.pump_files();
             }
             Outcome::Emoji { page, list } => {
                 let full = list.len() as u32 >= scheduler::EMOJI_PAGE;

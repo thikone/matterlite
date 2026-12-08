@@ -12,7 +12,7 @@ use diesel::sqlite::SqliteConnection;
 use mm_model::{ChannelId, FileId, FileInfo, Post, PostId};
 
 use crate::error::CacheError;
-use crate::schema::files;
+use crate::schema::{channel_file_sync, files};
 
 /// Where a file's bytes stand (§8.6).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -252,6 +252,50 @@ pub(crate) fn set_download(
         ))
         .execute(conn)?;
     Ok(())
+}
+
+pub(crate) fn set_listed(
+    conn: &mut SqliteConnection,
+    channel: &ChannelId,
+    at: i64,
+) -> QueryResult<()> {
+    diesel::insert_into(channel_file_sync::table)
+        .values((
+            channel_file_sync::channel_id.eq(channel.as_str()),
+            channel_file_sync::fully_listed.eq(true),
+            channel_file_sync::synced_at.eq(at),
+        ))
+        .on_conflict(channel_file_sync::channel_id)
+        .do_update()
+        .set((
+            channel_file_sync::fully_listed.eq(true),
+            channel_file_sync::synced_at.eq(at),
+        ))
+        .execute(conn)?;
+    Ok(())
+}
+
+/// The chats whose whole file list is known.
+pub(crate) fn listed_chats(conn: &mut SqliteConnection) -> Result<HashSet<ChannelId>, CacheError> {
+    let ids: Vec<String> = channel_file_sync::table
+        .filter(channel_file_sync::fully_listed.eq(true))
+        .select(channel_file_sync::channel_id)
+        .load(conn)?;
+    Ok(ids.into_iter().map(ChannelId::new).collect())
+}
+
+pub(crate) fn forget(conn: &mut SqliteConnection, id: &FileId) -> QueryResult<()> {
+    diesel::update(
+        files::table
+            .filter(files::id.eq(id.as_str()))
+            .filter(files::dl_state.ne(DlState::Gone.as_str())),
+    )
+    .set((
+        files::dl_state.eq(DlState::Evicted.as_str()),
+        files::local_path.eq(None::<String>),
+    ))
+    .execute(conn)?;
+    crate::file_texts::delete(conn, id.as_str())
 }
 
 pub(crate) fn touch(conn: &mut SqliteConnection, id: &FileId, at: i64) -> QueryResult<()> {

@@ -185,6 +185,16 @@ pub enum Command {
     /// Downloads these files at the user's request ("Download & search remaining"), over
     /// the size limit and automatic-download policy too; then they are indexed.
     DownloadFiles(Vec<mm_model::FileInfo>),
+    /// Completes a chat's file list from the server (`files/search`), now.
+    ListChatFiles(ChannelId),
+    /// Searches files on the server (`files/search`) in one chat or everywhere; answered
+    /// with [`Event::FilesFound`]. Found files join the cache.
+    SearchFiles {
+        query: String,
+        channel: Option<ChannelId>,
+    },
+    /// "Remove from local cache": deletes a file's bytes and its text.
+    ForgetFile(Box<mm_model::FileInfo>),
     /// Fetches the thumbnails of these images first (cards on screen); answered with
     /// [`Event::FileThumbnail`].
     FileThumbnails(Vec<mm_model::FileInfo>),
@@ -435,6 +445,13 @@ pub enum Event {
     /// A file the user opened can't be downloaded.
     /// A file's text went into the content index (or was found to have none).
     FileIndexed(mm_model::FileId),
+    /// A chat's whole file list is in the cache.
+    ChatFilesListed(ChannelId),
+    /// What a [`Command::SearchFiles`] found.
+    FilesFound {
+        query: String,
+        result: Result<Vec<mm_model::FileInfo>, String>,
+    },
     FileFailed {
         id: mm_model::FileId,
         error: String,

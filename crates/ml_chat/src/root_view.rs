@@ -206,8 +206,8 @@ pub struct RootView {
     activity: Option<ViewHandle<ActivityPane>>,
     history: Option<ViewHandle<HistoryPane>>,
     files: Option<ViewHandle<FilesPane>>,
-    /// Files opened from the Files tab, waiting for their download.
-    files_opening: HashMap<mm_model::FileId, mm_model::FileInfo>,
+    /// Files opened from the Files tab, waiting for their download, and what then.
+    files_opening: HashMap<mm_model::FileId, (mm_model::FileInfo, Then)>,
     switcher: Option<ViewHandle<SwitcherView>>,
     switcher_open: bool,
     tabs: ChatTabs,
@@ -265,7 +265,7 @@ impl RootView {
                 me.open_requested(id, path, ctx);
             }
             SessionEvent::File(crate::session::FileEvent::Failed { id, error }) => {
-                if let Some(info) = me.files_opening.remove(id) {
+                if let Some((info, _)) = me.files_opening.remove(id) {
                     me.show_error(format!("Couldn't open {}: {error}", info.name), ctx);
                 }
             }
@@ -462,8 +462,28 @@ impl RootView {
             let files = ctx.add_typed_action_view(FilesPane::new);
             ctx.subscribe_to_view(&files, |me, _, event, ctx| match event {
                 FilesEvent::Open { info, images } => {
-                    me.open_from_files(info.as_ref().clone(), images.clone(), ctx)
+                    me.open_from_files(info.as_ref().clone(), images.clone(), Then::Open, ctx)
                 }
+                FilesEvent::OpenExternally(info) => {
+                    me.open_from_files(info.as_ref().clone(), Vec::new(), Then::OpenWithApp, ctx)
+                }
+                FilesEvent::SaveAs(info) => {
+                    me.open_from_files(info.as_ref().clone(), Vec::new(), Then::SaveAs, ctx)
+                }
+                FilesEvent::ShowPost { channel, post } => {
+                    let known = Session::as_ref(ctx)
+                        .store()
+                        .and_then(|store| store.read().ok())
+                        .is_some_and(|store| store.posts.contains_key(post));
+                    if known {
+                        me.open_post(post.clone(), ctx);
+                    } else {
+                        // Not cached: the chat loads the posts around it.
+                        me.open_chat(channel.clone(), ctx);
+                        me.show_post(post.clone(), ctx);
+                    }
+                }
+                FilesEvent::OpenChat(channel) => me.open_chat(channel.clone(), ctx),
             });
             let pane = ViewPane(files.clone());
             workspace.update(ctx, |workspace, ctx| {
@@ -884,12 +904,14 @@ impl RootView {
     }
 
     /// The system's app opens the file, after a confirmation for programs and scripts (§14.3).
-    /// A file clicked in the Files tab: an image in the lightbox with its chat's images; a
-    /// file on disk at once; any other after its download.
+    /// A file from the Files tab: an image opens in the lightbox with its chat's images;
+    /// other files are opened, opened with the system's app or saved elsewhere, at once when
+    /// on disk, else after their download.
     fn open_from_files(
         &mut self,
         info: mm_model::FileInfo,
         images: Vec<mm_model::FileInfo>,
+        then: Then,
         ctx: &mut ViewContext<Self>,
     ) {
         if let Some(index) = images.iter().position(|image| image.id == info.id) {
@@ -904,11 +926,40 @@ impl RootView {
         };
         let path = mm_sync::files::file_path(&dir, &info);
         if path.is_file() {
-            self.open_file(path, &info, ctx);
+            self.then(path, &info, then, ctx);
             return;
         }
-        self.files_opening.insert(info.id.clone(), info.clone());
+        self.files_opening
+            .insert(info.id.clone(), (info.clone(), then));
         Session::as_ref(ctx).send(Command::OpenFile(Box::new(info)));
+    }
+
+    fn then(
+        &mut self,
+        path: std::path::PathBuf,
+        info: &mm_model::FileInfo,
+        then: Then,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        match then {
+            Then::Open => self.open_file(path, info, ctx),
+            Then::OpenWithApp => self.open_externally(path, ctx),
+            Then::SaveAs => {
+                let config = warpui::platform::file_picker::SaveFilePickerConfiguration::new()
+                    .with_default_filename(info.name.clone());
+                ctx.open_save_file_picker(
+                    move |target, me, ctx| {
+                        let Some(target) = target else {
+                            return;
+                        };
+                        if let Err(error) = std::fs::copy(&path, &target) {
+                            me.show_error(format!("Couldn't save the file: {error}"), ctx);
+                        }
+                    },
+                    config,
+                );
+            }
+        }
     }
 
     /// A file asked for from the Files tab is downloaded: open it.
@@ -918,8 +969,8 @@ impl RootView {
         path: &std::path::Path,
         ctx: &mut ViewContext<Self>,
     ) {
-        if let Some(info) = self.files_opening.remove(id) {
-            self.open_file(path.to_owned(), &info, ctx);
+        if let Some((info, then)) = self.files_opening.remove(id) {
+            self.then(path.to_owned(), &info, then, ctx);
         }
     }
 
@@ -2304,6 +2355,14 @@ fn thread_tab_spec(store: &Store, tab: &Tab, root: &mm_model::PostId, active: bo
         pinned: tab.pinned,
         typing: false,
     }
+}
+
+/// What to do with a file from the Files tab once it is on disk.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Then {
+    Open,
+    OpenWithApp,
+    SaveAs,
 }
 
 fn count(n: usize, noun: &str) -> String {

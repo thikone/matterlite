@@ -164,6 +164,14 @@ pub enum Op {
         text: crate::file_texts::FileText,
         content: String,
     },
+    /// A chat's whole file list is known (`files/search`), as of this time (ms).
+    SetChatFilesListed {
+        channel: ChannelId,
+        at: i64,
+    },
+    /// "Remove from local cache": the bytes were deleted; the file is `evicted` and its text
+    /// leaves the index.
+    ForgetFile(mm_model::FileId),
 }
 
 fn json<T: serde::Serialize>(value: &T) -> String {

@@ -240,3 +240,42 @@ fn coverage_says_what_a_search_missed() {
     assert_eq!(coverage.total(), 9);
     assert_eq!(cache.text_coverage(None).unwrap().total(), 10);
 }
+
+#[test]
+fn listed_chats_and_forgotten_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite");
+    let (mut cache, _) = Cache::open(&path).unwrap();
+    cache
+        .apply(&[
+            Op::PutPost(post("p1", "ch", &["f1"])),
+            done("f1"),
+            text("f1", TextState::Indexed, 1, "kept words"),
+            Op::SetChatFilesListed {
+                channel: "ch".into(),
+                at: 7,
+            },
+            // Again: still listed.
+            Op::SetChatFilesListed {
+                channel: "ch".into(),
+                at: 9,
+            },
+        ])
+        .unwrap();
+    assert_eq!(cache.search_file_texts("kept", None, 5).unwrap().len(), 1);
+    cache.apply(&[Op::ForgetFile("f1".into())]).unwrap();
+    let f1 = cache.file(&"f1".into()).unwrap().unwrap();
+    assert_eq!(f1.dl_state, DlState::Evicted);
+    assert_eq!(f1.local_path, None);
+    assert!(cache.search_file_texts("kept", None, 5).unwrap().is_empty());
+    assert!(cache.file_text(&"f1".into()).unwrap().is_none());
+    drop(cache);
+    let mut reader = mm_cache::open_reader(&path).unwrap();
+    let listed = mm_cache::listed_chats(&mut reader).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert!(listed.contains(&ChannelId::from("ch")));
+    let explorer = mm_cache::explorer_files(&mut reader).unwrap();
+    assert_eq!(explorer.len(), 1);
+    assert_eq!(explorer[0].dl_state, DlState::Evicted);
+    assert_eq!(explorer[0].text, None);
+}

@@ -1704,7 +1704,7 @@ impl ChannelView {
                     self.refresh_soon(ctx);
                 }
             }
-            FileEvent::Indexed(_) => {}
+            FileEvent::Indexed(_) | FileEvent::ChatListed(_) | FileEvent::Found { .. } => {}
         }
     }
 
