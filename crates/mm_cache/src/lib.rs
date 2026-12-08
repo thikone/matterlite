@@ -37,7 +37,9 @@ pub use accounts::{
 };
 pub use db::{OpenReport, open_reader};
 pub use error::CacheError;
-pub use file_texts::{FileText, FileTextHit, MATCH_END, MATCH_START, TextCoverage, TextState};
+pub use file_texts::{
+    ExplorerFile, FileText, FileTextHit, MATCH_END, MATCH_START, TextCoverage, TextState,
+};
 pub use files::{DlState, FileCount, FileDownload, StoredFile};
 pub use lifecycle::{FormerChat, OutboxEntry};
 pub use ops::{Op, Owner, kv, metadata_ops, ops_for, snapshot_ops};
@@ -249,6 +251,11 @@ pub fn live_file_ids(
 /// Files and bytes by download state, through a reader connection.
 pub fn file_counts(reader: &mut SqliteConnection) -> Result<Vec<(DlState, FileCount)>, CacheError> {
     files::counts(reader)
+}
+
+/// Every file that isn't gone with its states, newest first, through a reader connection.
+pub fn explorer_files(reader: &mut SqliteConnection) -> Result<Vec<ExplorerFile>, CacheError> {
+    file_texts::explorer_files(reader)
 }
 
 /// Downloaded files to extract, through a reader connection.

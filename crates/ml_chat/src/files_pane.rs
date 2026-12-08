@@ -1,0 +1,877 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Layout modelled on warp-terminal `app/src/code/file_tree/` @ 5bb7bcc6a (a tree of folders
+// and files under a search field) and on the History tab; the code is new.
+
+//! The tool panel's Files tab (MatterLite.md §10.9): every cached file, grouped by chat, with
+//! its state from the download and text pipelines (§8.6). The search field matches names
+//! (instantly, in memory) and content (the cache's index of extracted text, with a snippet
+//! under each match); chips filter by type, and "Only the active chat" narrows it to the
+//! webapp's channel files. The footer says what a content search covered and offers to
+//! download the rest. A click opens a file: images in the lightbox, others in a file tab.
+//! What groups are open is kept per account.
+
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::time::Duration;
+
+use diesel::sqlite::SqliteConnection;
+use ml_editor::NavigationKey;
+use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec};
+use mm_cache::{ExplorerFile, MATCH_END, MATCH_START, TextCoverage};
+use mm_model::{ChannelId, FileId, FileInfo, UserId};
+use mm_store::StoreDelta;
+use mm_sync::Command;
+use warp_core::ui::appearance::Appearance;
+use warp_core::ui::icons::Icon;
+use warpui::color::ColorU;
+use warpui::elements::{
+    ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Expanded, Flex,
+    Highlight, HighlightedRange, Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Radius,
+    ScrollStateHandle, Scrollable, ScrollableElement as _, Shrinkable, Text, UniformList,
+    UniformListState, Wrap,
+};
+use warpui::fonts::{Properties, Weight};
+use warpui::platform::Cursor;
+use warpui::text_layout::ClipConfig;
+use warpui::{
+    AppContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView, View,
+    ViewContext, ViewHandle,
+};
+
+use crate::chats_view::{channel_icon, fade, icon};
+use crate::file_cards::{self, FileKind};
+use crate::files_explorer::{self, Filter, Line, TypeFilter};
+use crate::message::Palette;
+use crate::session::{FileEvent, Session, SessionEvent};
+use crate::timeline::Clock;
+
+const LINE_HEIGHT: f32 = 26.;
+const NAMES_TOGGLE: &str = "names";
+const CONTENT_TOGGLE: &str = "content";
+const ACTIVE_TOGGLE: &str = "active_chat";
+/// The chats whose group is open, as a JSON list (UI state).
+const OPEN_KEY: &str = "files_open";
+/// Content matches read per query.
+const CONTENT_LIMIT: i64 = 500;
+/// Changes are gathered this long before the list is read again.
+const RELOAD_DELAY: Duration = Duration::from_millis(800);
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilesEvent {
+    /// Open a file; for an image, its chat's images (oldest first) for the lightbox.
+    Open {
+        info: Box<FileInfo>,
+        images: Vec<FileInfo>,
+    },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum FilesAction {
+    Toggle(ChannelId),
+    Open(usize),
+    More(ChannelId),
+    SetType(TypeFilter),
+    DownloadRemaining,
+}
+
+pub struct FilesPane {
+    search: ViewHandle<SearchBarView>,
+    /// The active chat.
+    channel: Option<ChannelId>,
+    reader: Option<SqliteConnection>,
+    files: Vec<ExplorerFile>,
+    coverage: TextCoverage,
+    bytes_on_disk: i64,
+    /// Content matches of the query (snippets by file), while matching content.
+    content: Option<HashMap<FileId, String>>,
+    types: TypeFilter,
+    open: HashSet<ChannelId>,
+    open_loaded: bool,
+    limits: HashMap<ChannelId, usize>,
+    lines: Rc<Vec<Line>>,
+    /// The line Enter opens and the arrows move.
+    selected: Option<usize>,
+    /// Files asked for with "Download & search remaining" (until the next query).
+    requested: usize,
+    reload_queued: bool,
+    list_state: UniformListState,
+    scroll_state: ScrollStateHandle,
+    mouse_states: Vec<MouseStateHandle>,
+    chip_states: Vec<MouseStateHandle>,
+    footer_state: MouseStateHandle,
+}
+
+impl FilesPane {
+    pub fn new(ctx: &mut ViewContext<Self>) -> Self {
+        let search = ctx.add_typed_action_view(|ctx| {
+            SearchBarView::new(
+                SearchBarOptions {
+                    placeholder: "Search files".into(),
+                    query_options: true,
+                    toggle_groups: vec![
+                        ToggleGroup {
+                            toggles: vec![
+                                ToggleSpec {
+                                    id: NAMES_TOGGLE,
+                                    icon: Icon::File,
+                                    tooltip: "Match file names",
+                                    on: true,
+                                },
+                                ToggleSpec {
+                                    id: CONTENT_TOGGLE,
+                                    icon: Icon::TextBlock,
+                                    tooltip: "Match the content of downloaded files",
+                                    on: false,
+                                },
+                            ],
+                            keep_one_on: true,
+                        },
+                        ToggleGroup {
+                            toggles: vec![ToggleSpec {
+                                id: ACTIVE_TOGGLE,
+                                icon: Icon::MessageChatSquare,
+                                tooltip: "Only files of the active chat",
+                                on: false,
+                            }],
+                            keep_one_on: false,
+                        },
+                    ],
+                },
+                ctx,
+            )
+        });
+        ctx.subscribe_to_view(&search, |me, _, event, ctx| match event {
+            SearchBarEvent::QueryChanged | SearchBarEvent::Cleared => {
+                me.requested = 0;
+                me.rebuild(true, ctx);
+            }
+            SearchBarEvent::ToggleChanged { .. } => {
+                // The scope of the coverage may have changed.
+                me.reload(ctx);
+            }
+            SearchBarEvent::Submit => {
+                if let Some(index) = me.selected.or_else(|| me.first_file()) {
+                    me.handle_action(&FilesAction::Open(index), ctx);
+                }
+            }
+            SearchBarEvent::Navigate(NavigationKey::Up) => me.step(-1, ctx),
+            SearchBarEvent::Navigate(NavigationKey::Down) => me.step(1, ctx),
+            _ => {}
+        });
+        ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
+            SessionEvent::StateChanged => {
+                me.reader = None;
+                me.files.clear();
+                me.open_loaded = false;
+                me.reload_soon(ctx);
+            }
+            SessionEvent::Reloaded
+            | SessionEvent::File(
+                FileEvent::Ready { .. } | FileEvent::Indexed(_) | FileEvent::Failed { .. },
+            ) => me.reload_soon(ctx),
+            SessionEvent::Changed(deltas) if deltas.iter().any(affects_files) => {
+                me.reload_soon(ctx)
+            }
+            _ => {}
+        });
+        let mut pane = Self {
+            search,
+            channel: None,
+            reader: None,
+            files: Vec::new(),
+            coverage: TextCoverage::default(),
+            bytes_on_disk: 0,
+            content: None,
+            types: TypeFilter::All,
+            open: HashSet::new(),
+            open_loaded: false,
+            limits: HashMap::new(),
+            lines: Rc::default(),
+            selected: None,
+            requested: 0,
+            reload_queued: false,
+            list_state: UniformListState::new(),
+            scroll_state: ScrollStateHandle::default(),
+            mouse_states: Vec::new(),
+            chip_states: TypeFilter::ALL
+                .iter()
+                .map(|_| MouseStateHandle::default())
+                .collect(),
+            footer_state: MouseStateHandle::default(),
+        };
+        pane.reload_soon(ctx);
+        pane
+    }
+
+    /// The active chat (for "Only the active chat").
+    pub fn set_channel(&mut self, channel: Option<ChannelId>, ctx: &mut ViewContext<Self>) {
+        if channel != self.channel {
+            self.channel = channel;
+            if self.active_only(ctx) {
+                self.reload(ctx);
+            }
+        }
+    }
+
+    fn active_only(&self, app: &AppContext) -> bool {
+        self.search.as_ref(app).is_toggle_on(ACTIVE_TOGGLE)
+    }
+
+    /// The chat the list and the coverage are limited to.
+    fn scope(&self, app: &AppContext) -> Option<ChannelId> {
+        if self.active_only(app) {
+            self.channel.clone()
+        } else {
+            None
+        }
+    }
+
+    fn reload_soon(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.reload_queued {
+            return;
+        }
+        self.reload_queued = true;
+        let _ = ctx.spawn(
+            async { warpui::r#async::Timer::after(RELOAD_DELAY).await },
+            |me, _, ctx| {
+                me.reload_queued = false;
+                me.reload(ctx);
+            },
+        );
+    }
+
+    /// Reads the files, the coverage and the space used again, then the lines.
+    fn reload(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.reader.is_none() {
+            let Some(dir) = Session::as_ref(ctx)
+                .active()
+                .map(|active| active.account_dir().to_owned())
+            else {
+                self.files.clear();
+                self.rebuild(true, ctx);
+                return;
+            };
+            self.reader = mm_cache::open_reader(&dir.join("cache.sqlite"))
+                .map_err(|error| log::error!("files pane: {error}"))
+                .ok();
+        }
+        if !self.open_loaded {
+            self.open_loaded = true;
+            self.open = Session::as_ref(ctx)
+                .active()
+                .and_then(|active| active.ui_state(OPEN_KEY))
+                .and_then(|json| serde_json::from_str::<Vec<ChannelId>>(json).ok())
+                .unwrap_or_default()
+                .into_iter()
+                .collect();
+        }
+        let scope = self.scope(ctx);
+        if let Some(reader) = self.reader.as_mut() {
+            match mm_cache::explorer_files(reader) {
+                Ok(files) => self.files = files,
+                Err(error) => log::error!("files pane: {error}"),
+            }
+            self.coverage = mm_cache::text_coverage(reader, scope.as_ref()).unwrap_or_default();
+            self.bytes_on_disk = mm_cache::file_counts(reader)
+                .map(|counts| {
+                    counts
+                        .iter()
+                        .filter(|(state, _)| *state == mm_cache::DlState::Done)
+                        .map(|(_, count)| count.bytes)
+                        .sum()
+                })
+                .unwrap_or(0);
+        }
+        // The files asked for are in (or the rest can't be had).
+        if !files_explorer::has_remaining(&self.coverage) {
+            self.requested = 0;
+        }
+        self.rebuild(true, ctx);
+    }
+
+    /// The lines again; `search` runs the content query again too.
+    fn rebuild(&mut self, search: bool, ctx: &mut ViewContext<Self>) {
+        let (query, names_on, content_on, matcher) = {
+            let bar = self.search.as_ref(ctx);
+            (
+                bar.query(ctx).trim().to_owned(),
+                bar.is_toggle_on(NAMES_TOGGLE),
+                bar.is_toggle_on(CONTENT_TOGGLE),
+                bar.matcher(ctx),
+            )
+        };
+        let scope = self.scope(ctx);
+        if search {
+            self.content = None;
+            if content_on
+                && !query.is_empty()
+                && let Some(reader) = self.reader.as_mut()
+            {
+                match mm_cache::search_file_texts(reader, &query, scope.as_ref(), CONTENT_LIMIT) {
+                    Ok(hits) => {
+                        self.content = Some(
+                            hits.into_iter()
+                                .map(|hit| (hit.file, hit.snippet))
+                                .collect(),
+                        )
+                    }
+                    Err(error) => log::error!("files content search: {error}"),
+                }
+            }
+        }
+        let names = matcher
+            .filter(|_| names_on && !query.is_empty())
+            .map(|matcher| move |name: &str| matcher.is_match(name));
+        let names_ref = names.as_ref().map(|names| names as &dyn Fn(&str) -> bool);
+        let empty = HashMap::new();
+        let content = if content_on && !query.is_empty() {
+            Some(self.content.as_ref().unwrap_or(&empty))
+        } else {
+            None
+        };
+        // Only the active chat with no chat open shows nothing.
+        let nowhere = ChannelId::default();
+        let chat_filter = if self.active_only(ctx) {
+            Some(scope.as_ref().unwrap_or(&nowhere))
+        } else {
+            None
+        };
+        let filter = Filter {
+            names: names_ref,
+            content,
+            types: self.types,
+            chat: chat_filter,
+        };
+        let session = Session::as_ref(ctx);
+        let lines = match session.store().and_then(|store| store.read().ok()) {
+            Some(store) => {
+                let chat = |id: &ChannelId| {
+                    (
+                        store.channel_name(id).unwrap_or_else(|| id.to_string()),
+                        crate::chats::channel_icon(&store, id),
+                    )
+                };
+                let format = store.name_format();
+                let user = |id: &UserId| {
+                    store
+                        .users
+                        .get(id)
+                        .map_or_else(|| "someone".to_owned(), |user| format.display(user))
+                };
+                let clock = Clock::of(&store);
+                files_explorer::lines(
+                    &self.files,
+                    &filter,
+                    &files_explorer::Context {
+                        me: &store.me,
+                        chat: &chat,
+                        user: &user,
+                        clock: &clock,
+                        now_ms: now_ms(),
+                        open: &self.open,
+                        limits: &self.limits,
+                    },
+                )
+            }
+            None => vec![Line::Note("Sign in to see your files.".to_owned())],
+        };
+        if self.mouse_states.len() < lines.len() {
+            self.mouse_states
+                .resize_with(lines.len(), MouseStateHandle::default);
+        }
+        if self.selected.is_some_and(|index| index >= lines.len()) {
+            self.selected = None;
+        }
+        self.lines = Rc::new(lines);
+        ctx.notify();
+    }
+
+    fn first_file(&self) -> Option<usize> {
+        self.lines
+            .iter()
+            .position(|line| matches!(line, Line::File(_)))
+    }
+
+    /// Moves the selection to the next or previous file.
+    fn step(&mut self, by: isize, ctx: &mut ViewContext<Self>) {
+        let files: Vec<usize> = self
+            .lines
+            .iter()
+            .enumerate()
+            .filter(|(_, line)| matches!(line, Line::File(_)))
+            .map(|(index, _)| index)
+            .collect();
+        if files.is_empty() {
+            return;
+        }
+        let at = self
+            .selected
+            .and_then(|selected| files.iter().position(|&index| index == selected));
+        let next = match at {
+            Some(at) => (at as isize + by).clamp(0, files.len() as isize - 1) as usize,
+            None if by > 0 => 0,
+            None => files.len() - 1,
+        };
+        self.selected = Some(files[next]);
+        self.list_state.scroll_to(files[next]);
+        ctx.notify();
+    }
+
+    fn save_open(&mut self, ctx: &mut ViewContext<Self>) {
+        let mut open: Vec<&ChannelId> = self.open.iter().collect();
+        open.sort();
+        let json = serde_json::to_string(&open).ok();
+        Session::handle(ctx).update(ctx, |session, _| session.set_ui_state(OPEN_KEY, json));
+    }
+
+    fn render_chips(&self, palette: &Palette, accent: ColorU) -> Box<dyn Element> {
+        let mut chips = Wrap::row().with_spacing(4.).with_run_spacing(4.);
+        for (index, kind) in TypeFilter::ALL.into_iter().enumerate() {
+            let chosen = kind == self.types;
+            let palette = palette.clone();
+            chips.add_child(
+                Hoverable::new(self.chip_states[index].clone(), move |mouse| {
+                    let mut chip = Container::new(
+                        Text::new_inline(kind.label(), palette.font, palette.size - 3.)
+                            .with_color(if chosen { accent } else { palette.text })
+                            .finish(),
+                    )
+                    .with_horizontal_padding(7.)
+                    .with_vertical_padding(2.)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(10.)))
+                    .with_border(
+                        warpui::elements::Border::all(1.).with_border_color(if chosen {
+                            accent
+                        } else {
+                            palette.border
+                        }),
+                    );
+                    if chosen {
+                        chip = chip.with_background_color(fade(accent, 0.12));
+                    } else if mouse.is_hovered() {
+                        chip = chip.with_background_color(fade(palette.text, 0.06));
+                    }
+                    chip.finish()
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(FilesAction::SetType(kind)))
+                .finish(),
+            );
+        }
+        Container::new(chips.finish())
+            .with_horizontal_padding(12.)
+            .with_vertical_padding(6.)
+            .finish()
+    }
+
+    fn render_list(&self, appearance: &Appearance) -> Box<dyn Element> {
+        let lines = self.lines.clone();
+        let mouse_states = self.mouse_states.clone();
+        let palette = Palette::of(appearance);
+        let theme = appearance.theme();
+        let accent = theme.accent().into_solid();
+        let warning = theme.ui_error_color();
+        let chat = theme.chat();
+        let selected = self.selected;
+        let list = UniformList::new(self.list_state.clone(), lines.len(), move |range, _| {
+            let lines = lines.clone();
+            let mouse_states = mouse_states.clone();
+            let palette = palette.clone();
+            range.map(move |index| {
+                render_line(
+                    &lines[index],
+                    index,
+                    selected == Some(index),
+                    mouse_states[index].clone(),
+                    &palette,
+                    accent,
+                    warning,
+                    &chat,
+                )
+            })
+        });
+        let text = theme.main_text_color(theme.background()).into_solid();
+        Scrollable::vertical(
+            self.scroll_state.clone(),
+            list.finish_scrollable(),
+            warpui::elements::ScrollbarWidth::Auto,
+            fade(text, 0.25).into(),
+            fade(text, 0.45).into(),
+            warpui::elements::Fill::None,
+        )
+        .finish()
+    }
+
+    fn render_footer(&self, palette: &Palette, app: &AppContext) -> Box<dyn Element> {
+        let bar = self.search.as_ref(app);
+        let content_query = bar.is_toggle_on(CONTENT_TOGGLE) && !bar.query(app).trim().is_empty();
+        let matches = content_query.then(|| self.content.as_ref().map_or(0, HashMap::len));
+        let (first, second) =
+            files_explorer::coverage_lines(&self.coverage, matches, self.bytes_on_disk);
+        let line = |text: String| {
+            Text::new_inline(text, palette.font, palette.size - 3.)
+                .with_color(palette.muted)
+                .with_clip(ClipConfig::ellipsis())
+                .finish()
+        };
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(3.)
+            .with_child(line(first));
+        if !second.is_empty() {
+            column.add_child(line(second));
+        }
+        if self.requested > 0 {
+            column.add_child(line(format!(
+                "Downloading {} for the search…",
+                if self.requested == 1 {
+                    "1 file".to_owned()
+                } else {
+                    format!("{} files", files_explorer::thousands(self.requested as i64))
+                }
+            )));
+        } else if content_query && files_explorer::has_remaining(&self.coverage) {
+            let (font, size, link) = (palette.font, palette.size - 3., palette.link);
+            column.add_child(
+                Hoverable::new(self.footer_state.clone(), move |_| {
+                    Text::new_inline("Download & search remaining", font, size)
+                        .with_color(link)
+                        .finish()
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(|ctx, _, _| ctx.dispatch_typed_action(FilesAction::DownloadRemaining))
+                .finish(),
+            );
+        }
+        Container::new(column.finish())
+            .with_horizontal_padding(12.)
+            .with_vertical_padding(6.)
+            .with_border(warpui::elements::Border::top(1.).with_border_color(palette.border))
+            .finish()
+    }
+}
+
+fn now_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+/// Store changes that may add, move or remove files.
+fn affects_files(delta: &StoreDelta) -> bool {
+    matches!(
+        delta,
+        StoreDelta::PostsChanged(_) | StoreDelta::PostsRemoved(_) | StoreDelta::ChannelRemoved(_)
+    )
+}
+
+fn fixed(width: f32, child: Box<dyn Element>) -> Box<dyn Element> {
+    ConstrainedBox::new(child).with_width(width).finish()
+}
+
+/// The snippet on one line (runs of white space as one space) without its match marks, and
+/// the characters to highlight.
+fn snippet_text(marked: &str) -> (String, Vec<usize>) {
+    let mut text = String::new();
+    let mut highlighted = Vec::new();
+    let mut inside = false;
+    let mut index = 0;
+    for c in marked.chars() {
+        match c {
+            MATCH_START => inside = true,
+            MATCH_END => inside = false,
+            c if c.is_whitespace() => {
+                if !text.is_empty() && !text.ends_with(' ') {
+                    text.push(' ');
+                    index += 1;
+                }
+            }
+            _ => {
+                if inside {
+                    highlighted.push(index);
+                }
+                text.push(c);
+                index += 1;
+            }
+        }
+    }
+    (text, highlighted)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_line(
+    line: &Line,
+    index: usize,
+    selected: bool,
+    mouse_state: MouseStateHandle,
+    palette: &Palette,
+    accent: ColorU,
+    warning: ColorU,
+    chat: &ml_themes::ChatColors,
+) -> Box<dyn Element> {
+    let font = palette.font;
+    let size = palette.size - 2.;
+    let row_box = |row: Box<dyn Element>, indent: f32, hovered: bool| {
+        let mut container = Container::new(
+            ConstrainedBox::new(row)
+                .with_height(LINE_HEIGHT - 8.)
+                .finish(),
+        )
+        .with_padding_left(indent)
+        .with_padding_right(12.)
+        .with_vertical_padding(4.);
+        if selected {
+            container = container.with_background_color(fade(accent, 0.18));
+        } else if hovered {
+            container = container.with_background_color(fade(palette.text, 0.05));
+        }
+        container.finish()
+    };
+    match line {
+        Line::Group {
+            channel,
+            name,
+            icon: chat_icon,
+            count,
+            open,
+        } => {
+            let (name, count, open, chat_icon) = (name.clone(), *count, *open, *chat_icon);
+            let channel = channel.clone();
+            let palette = palette.clone();
+            let chat = *chat;
+            Hoverable::new(mouse_state, move |mouse| {
+                let row = Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(6.)
+                    .with_child(fixed(
+                        10.,
+                        Text::new_inline(if open { "▾" } else { "▸" }, font, size)
+                            .with_color(palette.muted)
+                            .finish(),
+                    ))
+                    .with_child(fixed(
+                        16.,
+                        channel_icon(chat_icon, palette.muted, &chat, font),
+                    ))
+                    .with_child(
+                        Shrinkable::new(
+                            1.,
+                            Text::new_inline(name.clone(), font, size)
+                                .with_color(palette.text)
+                                .with_style(Properties::default().weight(Weight::Semibold))
+                                .with_clip(ClipConfig::ellipsis())
+                                .finish(),
+                        )
+                        .finish(),
+                    )
+                    .with_child(
+                        Text::new_inline(format!("({count})"), font, size - 1.)
+                            .with_color(palette.muted)
+                            .finish(),
+                    )
+                    .finish();
+                row_box(row, 12., mouse.is_hovered())
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(FilesAction::Toggle(channel.clone()))
+            })
+            .finish()
+        }
+        Line::File(file) => {
+            let file = file.clone();
+            let palette = palette.clone();
+            Hoverable::new(mouse_state, move |mouse| {
+                let mut row = Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(6.)
+                    .with_child(icon(file_cards::kind_icon(file.kind), palette.muted, 14.))
+                    .with_child(
+                        Expanded::new(
+                            1.,
+                            Text::new_inline(file.info.name.clone(), font, size)
+                                .with_color(palette.text)
+                                .with_clip(ClipConfig::ellipsis())
+                                .finish(),
+                        )
+                        .finish(),
+                    );
+                if let Some(badge) = file.badge {
+                    row.add_child(
+                        Text::new_inline(badge.label(), font, size - 2.)
+                            .with_color(if badge.warning() {
+                                warning
+                            } else {
+                                palette.muted
+                            })
+                            .with_style(Properties::default().weight(Weight::Semibold))
+                            .finish(),
+                    );
+                }
+                let detail = format!(
+                    "{} {} · {} · {}",
+                    if file.sent { "↑" } else { "↓" },
+                    file.sender,
+                    file.size,
+                    file.when
+                );
+                // The details keep their width; the name gives way.
+                row.add_child(
+                    Text::new_inline(detail, font, size - 2.)
+                        .with_color(palette.muted)
+                        .finish(),
+                );
+                row_box(row.finish(), 30., mouse.is_hovered())
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(FilesAction::Open(index)))
+            .finish()
+        }
+        Line::Snippet { text, .. } => {
+            let (text, highlighted) = snippet_text(text);
+            let mut element = Text::new_inline(text, font, size - 2.)
+                .with_color(palette.muted)
+                .with_clip(ClipConfig::ellipsis());
+            if !highlighted.is_empty() {
+                element = element.with_highlights([HighlightedRange {
+                    highlight: Highlight::new()
+                        .with_foreground_color(palette.text)
+                        .with_properties(Properties::default().weight(Weight::Bold)),
+                    highlight_indices: highlighted,
+                }]);
+            }
+            row_box(element.finish(), 50., false)
+        }
+        Line::More { channel, hidden } => {
+            let channel = channel.clone();
+            let label = format!("Show {} more", files_explorer::thousands(*hidden as i64));
+            let link = palette.link;
+            Hoverable::new(mouse_state, move |mouse| {
+                row_box(
+                    Text::new_inline(label.clone(), font, size - 1.)
+                        .with_color(link)
+                        .finish(),
+                    30.,
+                    mouse.is_hovered(),
+                )
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(FilesAction::More(channel.clone()))
+            })
+            .finish()
+        }
+        Line::Note(note) => row_box(
+            Text::new_inline(note.clone(), font, size - 1.)
+                .with_color(palette.muted)
+                .with_clip(ClipConfig::ellipsis())
+                .finish(),
+            12.,
+            false,
+        ),
+    }
+}
+
+impl Entity for FilesPane {
+    type Event = FilesEvent;
+}
+
+impl View for FilesPane {
+    fn ui_name() -> &'static str {
+        "FilesPane"
+    }
+
+    fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
+        if focus_ctx.is_self_focused() {
+            self.search.update(ctx, |search, ctx| search.focus(ctx));
+        }
+        // Coming back to the tab shows what changed meanwhile.
+        self.reload_soon(ctx);
+    }
+
+    fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let palette = Palette::of(appearance);
+        let accent = appearance.theme().accent().into_solid();
+        Flex::column()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(ChildView::new(&self.search).finish())
+            .with_child(self.render_chips(&palette, accent))
+            .with_child(Expanded::new(1., self.render_list(appearance)).finish())
+            .with_child(self.render_footer(&palette, app))
+            .finish()
+    }
+}
+
+impl TypedActionView for FilesPane {
+    type Action = FilesAction;
+
+    fn handle_action(&mut self, action: &FilesAction, ctx: &mut ViewContext<Self>) {
+        match action {
+            FilesAction::Toggle(channel) => {
+                if !self.open.remove(channel) {
+                    self.open.insert(channel.clone());
+                }
+                self.save_open(ctx);
+                self.rebuild(false, ctx);
+            }
+            FilesAction::More(channel) => {
+                let limit = self
+                    .limits
+                    .entry(channel.clone())
+                    .or_insert(files_explorer::GROUP_LIMIT);
+                *limit += files_explorer::GROUP_LIMIT;
+                self.rebuild(false, ctx);
+            }
+            FilesAction::SetType(kind) => {
+                self.types = *kind;
+                self.rebuild(false, ctx);
+            }
+            FilesAction::Open(index) => {
+                let Some(Line::File(file)) = self.lines.get(*index) else {
+                    return;
+                };
+                self.selected = Some(*index);
+                let info = file.info.clone();
+                let images = if file.kind == FileKind::Image {
+                    let mut images: Vec<FileInfo> = self
+                        .files
+                        .iter()
+                        .filter(|other| {
+                            other.info.channel_id == info.channel_id
+                                && file_cards::kind_of(&other.info) == FileKind::Image
+                        })
+                        .map(|other| other.info.clone())
+                        .collect();
+                    images.reverse();
+                    images
+                } else {
+                    Vec::new()
+                };
+                ctx.emit(FilesEvent::Open {
+                    info: Box::new(info),
+                    images,
+                });
+                ctx.notify();
+            }
+            FilesAction::DownloadRemaining => {
+                let scope = self.scope(ctx);
+                let remaining = files_explorer::remaining(&self.files, scope.as_ref());
+                if remaining.is_empty() {
+                    return;
+                }
+                self.requested = remaining.len();
+                Session::as_ref(ctx).send(Command::DownloadFiles(remaining));
+                ctx.notify();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "files_pane_tests.rs"]
+mod tests;

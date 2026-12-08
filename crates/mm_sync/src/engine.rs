@@ -1211,6 +1211,14 @@ impl Engine {
             }
             Command::FetchImage(key) => self.fetch_image(key).await,
             Command::OpenFile(info) => self.open_file(*info).await,
+            Command::DownloadFiles(list) => {
+                if !self.config.offline {
+                    for info in list {
+                        self.files.want(info, Kind::Full);
+                    }
+                    self.pump_files();
+                }
+            }
             Command::FileThumbnails(list) => {
                 if let Some(dir) = &self.account_dir {
                     for info in list {
@@ -2295,8 +2303,9 @@ impl Engine {
             log::info!("files: no text from {id}: {error}");
         }
         if let Some(writer) = &self.writer {
-            let _ = writer.send(vec![crate::texts::record(id, extracted, now_ms())]);
+            let _ = writer.send(vec![crate::texts::record(id.clone(), extracted, now_ms())]);
         }
+        self.emit(Event::FileIndexed(id)).await;
         self.pump_texts();
     }
 

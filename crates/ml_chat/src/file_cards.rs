@@ -109,7 +109,7 @@ pub(crate) fn is_executable(name: &str) -> bool {
         .is_some_and(|(_, extension)| EXECUTABLE.contains(&extension.to_ascii_lowercase().as_str()))
 }
 
-fn kind_icon(kind: FileKind) -> Icon {
+pub(crate) fn kind_icon(kind: FileKind) -> Icon {
     match kind {
         FileKind::Text => Icon::TextBlock,
         FileKind::Archive => Icon::Archive,

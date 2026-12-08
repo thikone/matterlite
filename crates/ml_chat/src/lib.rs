@@ -19,6 +19,8 @@ mod composer_view;
 mod edit_history;
 mod emoji_picker;
 mod file_cards;
+mod files_explorer;
+mod files_pane;
 mod format;
 pub mod history;
 mod history_pane;

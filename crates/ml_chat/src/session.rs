@@ -147,6 +147,8 @@ pub enum FileEvent {
         id: mm_model::FileId,
         error: String,
     },
+    /// Its text went into the content index (it may have none).
+    Indexed(mm_model::FileId),
 }
 
 #[derive(Clone, Debug)]
@@ -843,6 +845,7 @@ impl Session {
             Event::FileProgress { id, done, total } => {
                 ctx.emit(SessionEvent::File(FileEvent::Progress { id, done, total }))
             }
+            Event::FileIndexed(id) => ctx.emit(SessionEvent::File(FileEvent::Indexed(id))),
             Event::FileFailed { id, error } => {
                 ctx.emit(SessionEvent::File(FileEvent::Failed { id, error }))
             }

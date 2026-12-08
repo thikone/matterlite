@@ -270,6 +270,45 @@ pub(crate) fn coverage(
     Ok(coverage)
 }
 
+/// A file as the Files explorer lists it: its info, download state and text state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExplorerFile {
+    pub info: mm_model::FileInfo,
+    pub dl_state: DlState,
+    /// `None` until extracted.
+    pub text: Option<TextState>,
+}
+
+/// Every file that isn't gone, newest first.
+pub(crate) fn explorer_files(conn: &mut SqliteConnection) -> Result<Vec<ExplorerFile>, CacheError> {
+    #[derive(QueryableByName)]
+    struct Row {
+        #[diesel(sql_type = Text)]
+        json: String,
+        #[diesel(sql_type = Text)]
+        dl_state: String,
+        #[diesel(sql_type = Nullable<Text>)]
+        text_state: Option<String>,
+    }
+    let rows: Vec<Row> = diesel::sql_query(
+        "SELECT f.json AS json, f.dl_state AS dl_state, t.state AS text_state
+         FROM files f LEFT JOIN file_texts t ON t.file_id = f.id
+         WHERE f.dl_state != 'gone'
+         ORDER BY f.create_at DESC, f.id",
+    )
+    .load(conn)?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|row| {
+            Some(ExplorerFile {
+                info: serde_json::from_str(&row.json).ok()?,
+                dl_state: DlState::parse(&row.dl_state),
+                text: row.text_state.as_deref().map(TextState::parse),
+            })
+        })
+        .collect())
+}
+
 /// Marks a match in [`FileTextHit::snippet`].
 pub const MATCH_START: char = '\u{2}';
 pub const MATCH_END: char = '\u{3}';

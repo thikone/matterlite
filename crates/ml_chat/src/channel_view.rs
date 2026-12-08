@@ -1704,6 +1704,7 @@ impl ChannelView {
                     self.refresh_soon(ctx);
                 }
             }
+            FileEvent::Indexed(_) => {}
         }
     }
 

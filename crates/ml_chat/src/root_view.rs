@@ -37,6 +37,7 @@ use crate::channel_view::{ChannelEvent, ChannelView};
 use crate::chats::{ChannelIcon, Presence};
 use crate::chats_view::{ChatsEvent, ChatsView};
 use crate::edit_history::{EditHistoryEvent, EditHistoryView};
+use crate::files_pane::{FilesEvent, FilesPane};
 use crate::format::format_size;
 use crate::history_pane::{HistoryEvent, HistoryPane};
 use crate::login_view::LoginView;
@@ -204,6 +205,9 @@ pub struct RootView {
     channel_pane: Option<ViewHandle<ChannelPane>>,
     activity: Option<ViewHandle<ActivityPane>>,
     history: Option<ViewHandle<HistoryPane>>,
+    files: Option<ViewHandle<FilesPane>>,
+    /// Files opened from the Files tab, waiting for their download.
+    files_opening: HashMap<mm_model::FileId, mm_model::FileInfo>,
     switcher: Option<ViewHandle<SwitcherView>>,
     switcher_open: bool,
     tabs: ChatTabs,
@@ -251,12 +255,19 @@ impl RootView {
             ) if me.lightbox.is_some() => {
                 // A better image for the lightbox.
                 ctx.notify();
-                if let SessionEvent::File(crate::session::FileEvent::Ready { id, .. }) = event {
+                if let SessionEvent::File(crate::session::FileEvent::Ready { id, path }) = event {
                     me.reload_file_tab(id, ctx);
+                    me.open_requested(id, path, ctx);
                 }
             }
-            SessionEvent::File(crate::session::FileEvent::Ready { id, .. }) => {
+            SessionEvent::File(crate::session::FileEvent::Ready { id, path }) => {
                 me.reload_file_tab(id, ctx);
+                me.open_requested(id, path, ctx);
+            }
+            SessionEvent::File(crate::session::FileEvent::Failed { id, error }) => {
+                if let Some(info) = me.files_opening.remove(id) {
+                    me.show_error(format!("Couldn't open {}: {error}", info.name), ctx);
+                }
             }
             SessionEvent::Upload(event) => me.on_version_upload(event, ctx),
             SessionEvent::Error(message) => me.show_error(message.clone(), ctx),
@@ -300,6 +311,8 @@ impl RootView {
             activity: None,
             channel_pane: None,
             history: None,
+            files: None,
+            files_opening: HashMap::new(),
             switcher: None,
             switcher_open: false,
             tabs: ChatTabs::new(DEFAULT_MAX_TABS),
@@ -446,6 +459,17 @@ impl RootView {
                 workspace.set_tool_pane(ToolPanelTab::History, Some(Box::new(pane)), ctx)
             });
             self.history = Some(history);
+            let files = ctx.add_typed_action_view(FilesPane::new);
+            ctx.subscribe_to_view(&files, |me, _, event, ctx| match event {
+                FilesEvent::Open { info, images } => {
+                    me.open_from_files(info.as_ref().clone(), images.clone(), ctx)
+                }
+            });
+            let pane = ViewPane(files.clone());
+            workspace.update(ctx, |workspace, ctx| {
+                workspace.set_tool_pane(ToolPanelTab::Files, Some(Box::new(pane)), ctx)
+            });
+            self.files = Some(files);
             let team = chats.as_ref(ctx).team().cloned();
             if let Some(pane) = &self.channel_pane {
                 let team = team.clone();
@@ -471,6 +495,8 @@ impl RootView {
             self.activity = None;
             self.channel_pane = None;
             self.history = None;
+            self.files = None;
+            self.files_opening.clear();
             self.switcher = None;
             ctx.focus(&self.login);
         }
@@ -858,6 +884,45 @@ impl RootView {
     }
 
     /// The system's app opens the file, after a confirmation for programs and scripts (§14.3).
+    /// A file clicked in the Files tab: an image in the lightbox with its chat's images; a
+    /// file on disk at once; any other after its download.
+    fn open_from_files(
+        &mut self,
+        info: mm_model::FileInfo,
+        images: Vec<mm_model::FileInfo>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(index) = images.iter().position(|image| image.id == info.id) {
+            self.open_lightbox(images, index, ctx);
+            return;
+        }
+        let Some(dir) = Session::as_ref(ctx)
+            .active()
+            .map(|active| active.account_dir().to_owned())
+        else {
+            return;
+        };
+        let path = mm_sync::files::file_path(&dir, &info);
+        if path.is_file() {
+            self.open_file(path, &info, ctx);
+            return;
+        }
+        self.files_opening.insert(info.id.clone(), info.clone());
+        Session::as_ref(ctx).send(Command::OpenFile(Box::new(info)));
+    }
+
+    /// A file asked for from the Files tab is downloaded: open it.
+    fn open_requested(
+        &mut self,
+        id: &mm_model::FileId,
+        path: &std::path::Path,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(info) = self.files_opening.remove(id) {
+            self.open_file(path.to_owned(), &info, ctx);
+        }
+    }
+
     fn open_externally(&mut self, path: std::path::PathBuf, ctx: &mut ViewContext<Self>) {
         let name = path
             .file_name()
@@ -1304,6 +1369,10 @@ impl RootView {
         if let Some(history) = &self.history {
             let active = active.clone();
             history.update(ctx, |history, ctx| history.set_channel(active, ctx));
+        }
+        if let Some(files) = &self.files {
+            let active = active.clone();
+            files.update(ctx, |files, ctx| files.set_channel(active, ctx));
         }
         if self.tabs_restored {
             let json = self.tabs.to_json();
