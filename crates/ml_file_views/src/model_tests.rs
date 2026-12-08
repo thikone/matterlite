@@ -103,3 +103,41 @@ fn select_all_then_copy_puts_the_text_on_the_clipboard() {
         assert_eq!(copied, text);
     });
 }
+
+#[test]
+fn lines_start_where_their_text_does() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let model = add_model(&mut app, DocumentFormat::PlainText, "alpha\nbeta\ngamma");
+        model.read(&app, |model, ctx| {
+            let buffer = model.content().as_ref(ctx);
+            for (line, word) in ["alpha", "beta", "gamma"].into_iter().enumerate() {
+                let start = model.line_start(line, ctx);
+                let text = buffer
+                    .text_in_range(start..start + CharOffset::from(word.len()))
+                    .into_string();
+                assert_eq!(text, word, "line {line}");
+            }
+        });
+    });
+}
+
+#[test]
+fn links_are_found_in_rendered_markdown() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let model = add_model(
+            &mut app,
+            DocumentFormat::Markdown,
+            "See [the docs](https://example.com/docs) here.\n",
+        );
+        model.read(&app, |model, ctx| {
+            let text = model.content().as_ref(ctx).text().into_string();
+            let at = text.find("the docs").expect("link text") + 1;
+            // Buffer offsets are one more than positions in the text.
+            let found = model.link_at(CharOffset::from(at + 1), ctx);
+            assert_eq!(found.as_deref(), Some("https://example.com/docs"));
+            assert_eq!(model.link_at(CharOffset::from(1), ctx), None);
+        });
+    });
+}

@@ -49,6 +49,11 @@ routing are adapted from Warp's app code.
 
 ## What's missing, with sources to take it from
 
+> **M6 status** ([M6.md](M6.md) step 4): horizontal scrolling, line numbers, find, go to
+> line, clicking links, the image lightbox and the external-app fallback ("Open with app",
+> "Save as…") are done. Highlighting inside document code blocks, editing and Vim mode are
+> still open (editing is M6 step 6, Vim step 12).
+
 | Missing | Notes | Warp source | Size there |
 |---|---|---|---:|
 | Horizontal scrolling for code | Long lines are cut at the window edge | `code/editor/view.rs` (`ScrollHorizontal`), `code/editor/scroll.rs` | ~150 |

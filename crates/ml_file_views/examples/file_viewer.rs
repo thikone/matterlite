@@ -195,6 +195,8 @@ fn main() -> anyhow::Result<()> {
             eprintln!("Couldn't load fonts and themes: {err:#}");
             return;
         }
+        // The find bar's text field.
+        ml_editor::init(ctx);
         ml_file_views::init(ctx);
 
         use warpui::keymap::macros::*;

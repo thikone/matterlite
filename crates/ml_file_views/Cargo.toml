@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 languages.workspace = true
 log.workspace = true
+ml_workspace.workspace = true
 pathfinder_color.workspace = true
 rangemap.workspace = true
 string-offset.workspace = true
@@ -22,6 +23,7 @@ warpui.workspace = true
 [dev-dependencies]
 anyhow.workspace = true
 env_logger.workspace = true
+ml_editor.workspace = true
 ml_themes.workspace = true
 rust-embed.workspace = true
 settings.workspace = true

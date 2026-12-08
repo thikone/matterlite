@@ -217,6 +217,46 @@ impl FileViewModel {
             .update(ctx, |render_state, ctx| render_state.scroll(delta, ctx));
     }
 
+    /// Sideways, for code (a positive delta scrolls left).
+    pub fn scroll_horizontal(&self, delta: warpui::units::Pixels, ctx: &mut ModelContext<Self>) {
+        self.render_state.update(ctx, |render_state, ctx| {
+            render_state.scroll_horizontal(delta, ctx)
+        });
+    }
+
+    /// The buffer offset where line `line` (from 0) starts. The buffer's markers count from the
+    /// one that starts the first block, so line `n` follows marker `n + 1`.
+    pub fn line_start(&self, line: usize, ctx: &AppContext) -> CharOffset {
+        self.content
+            .as_ref(ctx)
+            .line_start(warp_editor::content::text::LineCount::from(line + 1))
+    }
+
+    /// The link at a buffer offset, if any.
+    pub fn link_at(&self, offset: CharOffset, ctx: &AppContext) -> Option<String> {
+        self.content.as_ref(ctx).link_url_at_offset(offset)
+    }
+
+    /// Scrolls so the buffer range shows (a find match, a line).
+    pub fn show_range(&self, range: std::ops::Range<CharOffset>, ctx: &mut ModelContext<Self>) {
+        self.render_state.update(ctx, |render_state, _| {
+            render_state.request_autoscroll_to(
+                warp_editor::render::model::AutoScrollMode::ScrollOffsetsIntoViewport(range),
+            )
+        });
+    }
+
+    /// Highlights (find matches); empty clears them.
+    pub fn set_highlights(
+        &self,
+        decorations: Vec<warp_editor::render::model::Decoration>,
+        ctx: &mut ModelContext<Self>,
+    ) {
+        self.render_state.update(ctx, |render_state, ctx| {
+            render_state.set_text_decorations(decorations, ctx)
+        });
+    }
+
     /// Applies new styles (theme change); re-lays out when sizes changed.
     pub fn update_styles(&mut self, styles: RichTextStyles, ctx: &mut ModelContext<Self>) {
         let color_map = syntax_color_map(Appearance::as_ref(ctx));

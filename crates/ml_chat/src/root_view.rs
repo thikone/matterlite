@@ -760,6 +760,7 @@ impl RootView {
             ml_file_views::FileViewEvent::OpenExternally(path) => {
                 me.open_externally(path.clone(), ctx)
             }
+            ml_file_views::FileViewEvent::OpenLink(url) => ctx.open_url(url),
         });
         self.file_views.insert(file.id.clone(), view.clone());
         view

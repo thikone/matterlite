@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Viewers for files from chats (MatterLite.md §14), built on `warp_editor`: rendered Markdown
-//! and Jupyter notebooks, highlighted code and plain text. This is the M0 read-only spike;
-//! editing, find, go to line, the image lightbox and the external-app fallback come in M6.
+//! and Jupyter notebooks, highlighted code (with line numbers, scrolling sideways) and plain
+//! text, with find (Ctrl+F), go to line (Ctrl+G) and links. Read-only; editing comes in M6
+//! step 6.
 
 pub mod file_type;
+pub mod gutter;
 pub mod model;
 pub mod styles;
 pub mod view;

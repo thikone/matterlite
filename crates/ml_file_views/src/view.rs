@@ -7,9 +7,14 @@
 //! rendered (Markdown with a Raw toggle), code highlighted, other text as monospace lines. Text
 //! can be selected with the mouse and copied. The header offers "Open with app"
 //! ([`FileViewEvent::OpenExternally`], for the host to confirm and run) and "Save as…".
+//!
+//! Code and text have line numbers and scroll sideways (Shift+wheel, ←/→). Ctrl+F opens a find
+//! bar (Enter or ↓ for the next match, ↑ for the previous, Esc to close), Ctrl+G a "go to
+//! line" field. A click on a link in a rendered document is [`FileViewEvent::OpenLink`].
 
 use std::path::{Path, PathBuf};
 
+use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView};
 use rangemap::RangeSet;
 use string_offset::CharOffset;
 use warp_core::ui::appearance::Appearance;
@@ -21,8 +26,13 @@ use warp_editor::render::element::{
     DisplayOptions, DisplayStateHandle, RichTextAction, RichTextElement,
 };
 use warp_editor::render::model::Location;
+use warp_editor::search::{SearchEvent, Searcher};
+use warpui::ViewHandle;
+use warpui::elements::new_scrollable::{
+    AxisConfiguration, DualAxisConfig, NewScrollable, NewScrollableElement as _,
+};
 use warpui::elements::{
-    Align, Border, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Fill, Flex,
+    Align, Border, ChildView, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Fill, Flex,
     MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, ScrollStateHandle,
     Scrollable, ScrollableElement, ScrollbarWidth, Shrinkable, Text,
 };
@@ -37,6 +47,7 @@ use warpui::{
 };
 
 use crate::file_type::{FileViewKind, file_view_kind};
+use crate::gutter::{LineNumbers, gutter_width};
 use crate::model::{DocumentFormat, FileViewModel, FileViewModelEvent};
 use crate::styles::{code_text_styles, document_text_styles};
 
@@ -65,6 +76,28 @@ pub fn init(app: &mut AppContext) {
         ),
         FixedBinding::new("up", FileViewAction::Line { down: false }, id!("FileView")),
         FixedBinding::new("down", FileViewAction::Line { down: true }, id!("FileView")),
+        FixedBinding::new(
+            "left",
+            FileViewAction::Sideways { right: false },
+            id!("FileView"),
+        ),
+        FixedBinding::new(
+            "right",
+            FileViewAction::Sideways { right: true },
+            id!("FileView"),
+        ),
+        FixedBinding::new("cmdorctrl-f", FileViewAction::Find, id!("FileView")),
+        FixedBinding::new("cmdorctrl-g", FileViewAction::GoToLine, id!("FileView")),
+        FixedBinding::new(
+            "f3",
+            FileViewAction::FindStep { next: true },
+            id!("FileView"),
+        ),
+        FixedBinding::new(
+            "shift-f3",
+            FileViewAction::FindStep { next: false },
+            id!("FileView"),
+        ),
     ]);
 }
 
@@ -90,6 +123,21 @@ pub enum FileViewAction {
     OpenExternally,
     /// Saves a copy where the user picks.
     SaveAs,
+    ScrollHorizontal(Pixels),
+    /// ←/→ in code.
+    Sideways {
+        right: bool,
+    },
+    /// Ctrl+F: the find bar.
+    Find,
+    /// The next or previous match (F3, Shift+F3).
+    FindStep {
+        next: bool,
+    },
+    /// Ctrl+G: the "go to line" field.
+    GoToLine,
+    /// A link in a rendered document was clicked.
+    OpenLink(String),
 }
 
 /// What the host does for the view.
@@ -98,6 +146,15 @@ pub enum FileViewEvent {
     /// "Open with app": the host opens the file with the system's app (asking first for
     /// programs, §14.3).
     OpenExternally(PathBuf),
+    /// A link in the document was clicked.
+    OpenLink(String),
+}
+
+/// The find bar and its searcher (over the model shown when it opened).
+struct Find {
+    bar: ViewHandle<SearchBarView>,
+    searcher: ModelHandle<Searcher>,
+    model: ModelHandle<FileViewModel>,
 }
 
 /// What the view shows.
@@ -126,6 +183,9 @@ pub struct FileView {
     raw_toggle_mouse_state: MouseStateHandle,
     open_mouse_state: MouseStateHandle,
     save_mouse_state: MouseStateHandle,
+    horizontal_scroll_state: ScrollStateHandle,
+    find: Option<Find>,
+    go_to_line: Option<ViewHandle<SearchBarView>>,
 }
 
 impl FileView {
@@ -164,6 +224,9 @@ impl FileView {
             raw_toggle_mouse_state: Default::default(),
             open_mouse_state: Default::default(),
             save_mouse_state: Default::default(),
+            horizontal_scroll_state: Default::default(),
+            find: None,
+            go_to_line: None,
         }
     }
 
@@ -182,7 +245,201 @@ impl FileView {
             raw_toggle_mouse_state: Default::default(),
             open_mouse_state: Default::default(),
             save_mouse_state: Default::default(),
+            horizontal_scroll_state: Default::default(),
+            find: None,
+            go_to_line: None,
         }
+    }
+
+    /// Opens the find bar (or focuses it), searching the model on screen.
+    fn open_find(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(model) = self.active_model().cloned() else {
+            return;
+        };
+        if self.find.as_ref().is_some_and(|find| find.model != model) {
+            self.close_find(ctx);
+        }
+        self.go_to_line = None;
+        if let Some(find) = &self.find {
+            let bar = find.bar.clone();
+            bar.update(ctx, |bar, ctx| bar.focus(ctx));
+            return;
+        }
+        let (buffer, selection) = {
+            let model = model.as_ref(ctx);
+            (
+                model.content().clone(),
+                model.buffer_selection_model().clone(),
+            )
+        };
+        let searcher = ctx.add_model(|ctx| Searcher::new(buffer, selection, ctx));
+        ctx.subscribe_to_model(&searcher, |me, _, event, ctx| match event {
+            SearchEvent::Updated | SearchEvent::SelectedResultChanged => me.show_matches(ctx),
+            SearchEvent::InvalidQuery => ctx.notify(),
+        });
+        let bar = ctx.add_typed_action_view(|ctx| {
+            SearchBarView::new(
+                SearchBarOptions {
+                    placeholder: "Find in file".into(),
+                    ..SearchBarOptions::default()
+                },
+                ctx,
+            )
+        });
+        ctx.subscribe_to_view(&bar, |me, bar, event, ctx| match event {
+            SearchBarEvent::QueryChanged => {
+                let (query, regex, case) = {
+                    let bar = bar.as_ref(ctx);
+                    (bar.query(ctx), bar.regex_enabled(), bar.case_sensitive())
+                };
+                if let Some(find) = &me.find {
+                    find.searcher.update(ctx, |searcher, ctx| {
+                        searcher.set_regex(regex, ctx);
+                        searcher.set_case_sensitive(case, ctx);
+                        searcher.set_auto_select(true);
+                        searcher.set_query(query, ctx);
+                    });
+                }
+            }
+            SearchBarEvent::Submit => me.find_step(true, ctx),
+            SearchBarEvent::Navigate(key) => match key {
+                warp_editor::editor::NavigationKey::Up => me.find_step(false, ctx),
+                warp_editor::editor::NavigationKey::Down => me.find_step(true, ctx),
+                _ => {}
+            },
+            SearchBarEvent::Dismissed => {
+                me.close_find(ctx);
+                ctx.focus_self();
+            }
+            SearchBarEvent::Cleared | SearchBarEvent::ToggleChanged { .. } => {}
+        });
+        bar.update(ctx, |bar, ctx| bar.focus(ctx));
+        self.find = Some(Find {
+            bar,
+            searcher,
+            model,
+        });
+        ctx.notify();
+    }
+
+    fn find_step(&mut self, next: bool, ctx: &mut ViewContext<Self>) {
+        let Some(find) = &self.find else {
+            return;
+        };
+        find.searcher.update(ctx, |searcher, ctx| {
+            if next {
+                searcher.select_next_result(ctx)
+            } else {
+                searcher.select_previous_result(ctx)
+            }
+        });
+    }
+
+    /// Highlights the matches and scrolls to the selected one.
+    fn show_matches(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(find) = &self.find else {
+            return;
+        };
+        let (decorations, selected) = {
+            let searcher = find.searcher.as_ref(ctx);
+            (
+                searcher.result_decorations(),
+                searcher.selected_match_range(),
+            )
+        };
+        let model = find.model.clone();
+        model.update(ctx, |model, ctx| {
+            model.set_highlights(decorations, ctx);
+            if let Some(range) = selected {
+                model.show_range(range, ctx);
+            }
+        });
+        ctx.notify();
+    }
+
+    fn close_find(&mut self, ctx: &mut ViewContext<Self>) {
+        if let Some(find) = self.find.take() {
+            find.model
+                .update(ctx, |model, ctx| model.set_highlights(Vec::new(), ctx));
+        }
+        ctx.notify();
+    }
+
+    /// "3 of 12", "No matches" or nothing.
+    fn match_count(&self, app: &AppContext) -> Option<String> {
+        let searcher = self.find.as_ref()?.searcher.as_ref(app);
+        if !searcher.has_query() {
+            return None;
+        }
+        let count = searcher.match_count();
+        Some(match (count, searcher.selected_match()) {
+            (0, _) => "No matches".to_owned(),
+            (count, Some(index)) => format!("{} of {count}", index + 1),
+            (count, None) => format!("{count} match{}", if count == 1 { "" } else { "es" }),
+        })
+    }
+
+    fn open_go_to_line(&mut self, ctx: &mut ViewContext<Self>) {
+        let Content::Document { line_count, .. } = &self.content else {
+            return;
+        };
+        if self.kind == FileViewKind::Notebook {
+            return;
+        }
+        let lines = *line_count;
+        self.close_find(ctx);
+        let bar = ctx.add_typed_action_view(|ctx| {
+            SearchBarView::new(
+                SearchBarOptions {
+                    placeholder: format!("Go to line (1–{lines})").into(),
+                    query_options: false,
+                    toggle_groups: Vec::new(),
+                },
+                ctx,
+            )
+        });
+        ctx.subscribe_to_view(&bar, |me, bar, event, ctx| match event {
+            SearchBarEvent::Submit => {
+                let text = bar.as_ref(ctx).query(ctx);
+                if let Ok(line) = text.trim().parse::<usize>() {
+                    me.go_to(line, ctx);
+                }
+                me.go_to_line = None;
+                ctx.focus_self();
+                ctx.notify();
+            }
+            SearchBarEvent::Dismissed => {
+                me.go_to_line = None;
+                ctx.focus_self();
+                ctx.notify();
+            }
+            _ => {}
+        });
+        bar.update(ctx, |bar, ctx| bar.focus(ctx));
+        self.go_to_line = Some(bar);
+        ctx.notify();
+    }
+
+    /// Shows line `line` (from 1) and selects it.
+    fn go_to(&mut self, line: usize, ctx: &mut ViewContext<Self>) {
+        let Content::Document { line_count, .. } = &self.content else {
+            return;
+        };
+        let line = line.clamp(1, (*line_count).max(1)) - 1;
+        // The source of a rendered Markdown file has the lines.
+        if self.kind == FileViewKind::Markdown && !self.showing_raw {
+            self.toggle_raw(ctx);
+        }
+        let Some(model) = self.active_model().cloned() else {
+            return;
+        };
+        model.update(ctx, |model, ctx| {
+            let start = model.line_start(line, ctx);
+            model.select_line_at(start, ctx);
+            model.end_selection(ctx);
+            model.show_range(start..start, ctx);
+        });
+        ctx.notify();
     }
 
     /// "Save as…": the system's save dialog, then a copy of the file there.
@@ -461,15 +718,50 @@ impl FileView {
         }
         row.add_child(buttons.finish());
 
-        Container::new(
-            ConstrainedBox::new(row.finish())
-                .with_height(HEADER_HEIGHT)
-                .finish(),
-        )
-        .with_padding_left(HEADER_PADDING)
-        .with_padding_right(HEADER_PADDING)
-        .with_border(Border::bottom(1.).with_border_fill(internal_colors::fg_overlay_3(theme)))
-        .finish()
+        let mut header = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(
+                ConstrainedBox::new(row.finish())
+                    .with_height(HEADER_HEIGHT)
+                    .finish(),
+            );
+        let bar = self
+            .find
+            .as_ref()
+            .map(|find| &find.bar)
+            .or(self.go_to_line.as_ref());
+        if let Some(bar) = bar {
+            let mut line = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_spacing(10.)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Shrinkable::new(
+                        1.,
+                        ConstrainedBox::new(ChildView::new(bar).finish())
+                            .with_max_width(520.)
+                            .finish(),
+                    )
+                    .finish(),
+                );
+            if let Some(count) = self.match_count(app) {
+                line.add_child(
+                    Text::new_inline(count, font, size - 1.)
+                        .with_color(theme.sub_text_color(theme.background()).into_solid())
+                        .finish(),
+                );
+            }
+            header.add_child(
+                Container::new(line.finish())
+                    .with_padding_bottom(6.)
+                    .finish(),
+            );
+        }
+        Container::new(header.finish())
+            .with_padding_left(HEADER_PADDING)
+            .with_padding_right(HEADER_PADDING)
+            .with_border(Border::bottom(1.).with_border_fill(internal_colors::fg_overlay_3(theme)))
+            .finish()
     }
 
     fn render_body(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
@@ -507,15 +799,44 @@ impl FileView {
             right_gutter: gutter,
             ..Default::default()
         };
+        let render_state = model.as_ref(app).render_state().clone();
         let rich_text = RichTextElement::<Self>::new(
-            model.as_ref(app).render_state().clone(),
+            render_state.clone(),
             self.self_handle.clone(),
             display_options,
             self.display_state.clone(),
             None,
             Vec::new(),
-        )
-        .finish_scrollable();
+        );
+        if is_code {
+            // Line numbers, and sideways scrolling for long lines.
+            let lines = model.as_ref(app).line_count(app);
+            let font_size = appearance.monospace_font_size();
+            let numbered = LineNumbers::new(
+                rich_text,
+                render_state,
+                gutter_width(lines, font_size),
+                appearance.monospace_font_family(),
+                font_size,
+                theme.disabled_text_color(theme.background()).into_solid(),
+            );
+            return Clipped::new(
+                NewScrollable::horizontal_and_vertical(
+                    DualAxisConfig::Manual {
+                        horizontal: AxisConfiguration::Manual(self.horizontal_scroll_state.clone()),
+                        vertical: AxisConfiguration::Manual(self.scroll_state.clone()),
+                        child: numbered.finish_scrollable(),
+                    },
+                    theme.disabled_text_color(theme.background()).into(),
+                    theme.main_text_color(theme.background()).into(),
+                    Fill::None,
+                )
+                .with_propagate_mousewheel_if_not_handled(true)
+                .finish(),
+            )
+            .finish();
+        }
+        let rich_text = ScrollableElement::finish_scrollable(rich_text);
 
         Clipped::new(
             Scrollable::vertical(
@@ -614,6 +935,26 @@ impl TypedActionView for FileView {
                 ctx.emit(FileViewEvent::OpenExternally(self.path.clone()))
             }
             FileViewAction::SaveAs => self.save_as(ctx),
+            FileViewAction::ScrollHorizontal(delta) => {
+                let delta = *delta;
+                self.with_active_model(ctx, |model, ctx| model.scroll_horizontal(delta, ctx));
+            }
+            FileViewAction::Sideways { right } => {
+                let step = self.line_height(ctx) * 4.;
+                // A positive delta scrolls left.
+                let delta = Pixels::new(if *right { -step } else { step });
+                self.with_active_model(ctx, |model, ctx| model.scroll_horizontal(delta, ctx));
+            }
+            FileViewAction::Find => self.open_find(ctx),
+            FileViewAction::FindStep { next } => {
+                if self.find.is_none() {
+                    self.open_find(ctx);
+                } else {
+                    self.find_step(*next, ctx);
+                }
+            }
+            FileViewAction::GoToLine => self.open_go_to_line(ctx),
+            FileViewAction::OpenLink(url) => ctx.emit(FileViewEvent::OpenLink(url.clone())),
         }
     }
 }
@@ -658,7 +999,7 @@ impl RichTextAction<FileView> for FileViewAction {
     fn scroll(delta: Pixels, axis: warpui::elements::Axis) -> Option<Self> {
         match axis {
             warpui::elements::Axis::Vertical => Some(FileViewAction::Scroll(delta)),
-            warpui::elements::Axis::Horizontal => None,
+            warpui::elements::Axis::Horizontal => Some(FileViewAction::ScrollHorizontal(delta)),
         }
     }
 
@@ -675,8 +1016,8 @@ impl RichTextAction<FileView> for FileViewAction {
         modifiers: ModifiersState,
         click_count: u32,
         is_first_mouse: bool,
-        _: &WeakViewHandle<FileView>,
-        _: &AppContext,
+        view: &WeakViewHandle<FileView>,
+        app: &AppContext,
     ) -> Option<Self> {
         // The click that activates the window has no matching mouse-up.
         if is_first_mouse {
@@ -687,6 +1028,16 @@ impl RichTextAction<FileView> for FileViewAction {
             return None;
         };
         let offset = char_offset + 1;
+        // A link in a rendered document opens (a read-only view has nothing else to do there).
+        if click_count == 1
+            && !modifiers.shift
+            && let Some(view) = view.upgrade(app)
+            && let Some(model) = view.as_ref(app).active_model()
+            && model.as_ref(app).format() != DocumentFormat::PlainText
+            && let Some(url) = model.as_ref(app).link_at(offset, app)
+        {
+            return Some(FileViewAction::OpenLink(url));
+        }
         match click_count {
             1 if modifiers.shift => Some(FileViewAction::SelectionUpdate(offset)),
             1 => Some(FileViewAction::SelectionStart(offset)),
