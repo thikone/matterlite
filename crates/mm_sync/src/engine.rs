@@ -20,6 +20,7 @@ use serde_json::json;
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep, timeout};
 
 use crate::bootstrap::{self, PAGE};
+use crate::files::{self, Kind};
 use crate::images::{self, ImageKey};
 use crate::limiter::Limiter;
 use crate::scheduler::{self, Context, Job, Outcome, Priority, Queue, USER_BATCH};
@@ -44,6 +45,10 @@ const MEMBERS_PAGE: u32 = 200;
 const JOB_ATTEMPTS: u32 = 3;
 /// `Event::Sync` at most this often (and when the sync goes idle).
 const STATUS_EVERY: Duration = Duration::from_millis(500);
+/// How often the attachment queue is topped up from the cache.
+const FILES_EVERY: Duration = Duration::from_secs(2);
+/// Progress of an interactive download at most this often.
+const PROGRESS_EVERY: Duration = Duration::from_millis(200);
 /// The server recognises a resend by `pending_post_id` only this long
 /// (`pendingPostIDsCacheTTL` in `server/channels/app/post.go`).
 const PENDING_DEDUPE_MS: i64 = 30_000;
@@ -64,6 +69,14 @@ enum Internal {
         result: Result<(), String>,
     },
     Stats(Result<mm_model::ChannelStats, ApiError>),
+    FileDone(Box<files::Finished>),
+    FileProgress {
+        id: mm_model::FileId,
+        done: u64,
+        total: Option<u64>,
+    },
+    /// The folders the sweep deleted.
+    FilesSwept(usize),
 }
 
 struct Engine {
@@ -107,6 +120,12 @@ struct Engine {
     users_synced_at: Option<i64>,
     /// Images asked for this session (downloading, saved or failed): each is fetched once.
     images: HashSet<ImageKey>,
+    /// Attachments to download (§8.6).
+    files: files::Queue,
+    /// Reads the files table, once the cache is open.
+    files_reader: Option<mm_cache::Reader>,
+    /// Pending files in the cache at the last refill.
+    files_pending: usize,
     /// Topic analysis (MatterLite-Sense.md §11.3), once the cache is open.
     sense: Option<SenseWorker>,
     sense_results: SharedSense,
@@ -170,6 +189,9 @@ pub(crate) async fn run(
         last_sweep: now_ms(),
         users_synced_at: None,
         images: HashSet::new(),
+        files: files::Queue::default(),
+        files_reader: None,
+        files_pending: 0,
         sense: None,
         sense_results,
         stopping: false,
@@ -192,7 +214,7 @@ impl Engine {
         let _ = self.events.send(event).await;
     }
 
-    async fn emit_changes(&self, deltas: Vec<StoreDelta>) {
+    async fn emit_changes(&mut self, deltas: Vec<StoreDelta>) {
         if deltas.is_empty() {
             return;
         }
@@ -205,6 +227,24 @@ impl Engine {
             if !removed.is_empty() {
                 sense.send(sense::Request::Removed(removed));
             }
+        }
+        if self.files_reader.is_some() && !self.config.offline {
+            let store = self.store.read().expect("store lock");
+            let new: Vec<mm_model::FileInfo> = deltas
+                .iter()
+                .filter_map(|delta| match delta {
+                    StoreDelta::PostsChanged(ids) => Some(ids),
+                    _ => None,
+                })
+                .flatten()
+                .filter(|id| !store.pending.contains_key(id.as_str()))
+                .filter_map(|id| store.posts.get(id))
+                .filter_map(|post| post.metadata.as_ref())
+                .flat_map(|metadata| metadata.files.iter().cloned())
+                .filter(|file| file.delete_at == 0)
+                .collect();
+            drop(store);
+            self.files.push_new(new);
         }
         if let Some(writer) = &self.writer {
             let mut ops = ops_for(&self.store.read().expect("store lock"), &deltas);
@@ -381,6 +421,13 @@ impl Engine {
                 Ok(writer) => self.writer = Some(writer),
                 Err(error) => log::error!("cache writer: {error}"),
             }
+            if let Some(dir) = &self.account_dir {
+                match mm_cache::open_reader(&dir.join("cache.sqlite")) {
+                    Ok(reader) => self.files_reader = Some(reader),
+                    Err(error) => log::error!("files reader: {error}"),
+                }
+            }
+            self.sweep_files();
         }
         if self.config.sense {
             let worker = SenseWorker::start(
@@ -471,6 +518,8 @@ impl Engine {
                 | Command::SenseCorrect { .. }
                 | Command::SenseLabels { .. }
                 | Command::SetUiState { .. }) => self.on_command(command).await,
+                // Downloaded files open; the others are refused.
+                Command::OpenFile(info) => self.open_file(*info).await,
                 _ => log::debug!("offline: a command for the server was dropped"),
             }
         }
@@ -831,6 +880,8 @@ impl Engine {
             self.config.sync.sweep_interval,
         );
         sweep.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut files_tick = interval_at(Instant::now() + FILES_EVERY, FILES_EVERY);
+        files_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         while !self.stopping {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -881,7 +932,9 @@ impl Engine {
                     if !self.sync_paused {
                         self.plan_sweep();
                     }
+                    self.sweep_files();
                 }
+                _ = files_tick.tick() => self.pump_files(),
             }
         }
     }
@@ -1130,6 +1183,23 @@ impl Engine {
                 self.mark_viewed(&channel).await;
             }
             Command::FetchImage(key) => self.fetch_image(key).await,
+            Command::OpenFile(info) => self.open_file(*info).await,
+            Command::FileThumbnails(list) => {
+                if let Some(dir) = &self.account_dir {
+                    for info in list {
+                        if info.is_image()
+                            && info.has_preview_image
+                            && !files::thumbnail_path(dir, &info.id).is_file()
+                        {
+                            self.files.want(info, Kind::Thumbnails);
+                        }
+                    }
+                }
+                self.pump_files();
+            }
+            Command::CancelFile(id) => {
+                self.files.cancel(&id);
+            }
             Command::LoadOlder(channel) => self.load_older(channel),
             Command::LoadNewer(channel) => self.load_newer(channel),
             Command::OpenThread(root) => self.enqueue(Priority::Interactive, Job::Thread(root)),
@@ -1914,6 +1984,244 @@ impl Engine {
         });
     }
 
+    /// A file the user opened: [`Event::FileReady`] at once when it is on disk, else it is
+    /// downloaded first in line.
+    async fn open_file(&mut self, info: mm_model::FileInfo) {
+        let Some(dir) = self.account_dir.clone() else {
+            return;
+        };
+        let path = files::file_path(&dir, &info);
+        if path.is_file() {
+            if let Some(writer) = &self.writer {
+                let _ = writer.send(vec![Op::TouchFile {
+                    id: info.id.clone(),
+                    at: now_ms(),
+                }]);
+            }
+            self.emit(Event::FileReady { id: info.id, path }).await;
+            return;
+        }
+        let refusal = if self.config.offline {
+            Some("Offline: the file isn't downloaded")
+        } else if !attachments_enabled(&self.store.read().expect("store lock").config) {
+            Some("File attachments are turned off on this server")
+        } else {
+            None
+        };
+        if let Some(refusal) = refusal {
+            self.emit(Event::FileFailed {
+                id: info.id,
+                error: refusal.to_owned(),
+            })
+            .await;
+            return;
+        }
+        self.files.want(info, Kind::Full);
+        self.pump_files();
+    }
+
+    /// Starts downloads while there is room: the user's first; the background's when online,
+    /// not paused and allowed.
+    fn pump_files(&mut self) {
+        let Some(dir) = self.account_dir.clone() else {
+            return;
+        };
+        if self.config.offline {
+            return;
+        }
+        let background = self.online
+            && !self.sync_paused
+            && attachments_enabled(&self.store.read().expect("store lock").config);
+        if background && self.files.background_is_empty() {
+            self.refill_files();
+        }
+        while self.files.running() < files::CONCURRENT {
+            let Some(task) = self.files.next(background) else {
+                break;
+            };
+            let client = self.client.clone();
+            let limiter = self.limiter.clone();
+            let internal = self.internal_tx.clone();
+            let settings = self.config.sync.files;
+            let id = task.info.id.clone();
+            let progress_tx = internal.clone();
+            let mut last = None::<Instant>;
+            let progress: files::Progress = Box::new(move |done, total| {
+                let now = Instant::now();
+                let finished = total == Some(done);
+                if !finished && last.is_some_and(|last| now - last < PROGRESS_EVERY) {
+                    return;
+                }
+                last = Some(now);
+                let _ = progress_tx.try_send(Internal::FileProgress {
+                    id: id.clone(),
+                    done,
+                    total,
+                });
+            });
+            let (start_tx, start_rx) = tokio::sync::oneshot::channel();
+            let run_task = task.clone();
+            let dir = dir.clone();
+            let handle = tokio::spawn(async move {
+                let Ok(interactive) = start_rx.await else {
+                    return;
+                };
+                let finished = files::run(
+                    client,
+                    limiter,
+                    dir,
+                    settings,
+                    run_task,
+                    interactive,
+                    progress,
+                )
+                .await;
+                let _ = internal.send(Internal::FileDone(Box::new(finished))).await;
+            });
+            let interactive = self.files.start(&task, handle.abort_handle());
+            let _ = start_tx.send(interactive);
+        }
+    }
+
+    /// Tops the background queue up from the cache: pending and failed files, newest first,
+    /// the open chat's first.
+    fn refill_files(&mut self) {
+        let Some(reader) = self.files_reader.as_mut() else {
+            return;
+        };
+        let wanted = [mm_cache::DlState::Pending, mm_cache::DlState::Failed];
+        let mut list = match self.open_channel.as_ref() {
+            Some(open) => mm_cache::channel_files(reader, open)
+                .map(|files| {
+                    files
+                        .into_iter()
+                        .filter(|file| wanted.contains(&file.dl_state))
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default(),
+            None => Vec::new(),
+        };
+        match mm_cache::files_in(reader, &wanted, files::REFILL) {
+            Ok(more) => list.extend(more),
+            Err(error) => log::error!("files queue: {error}"),
+        }
+        self.files_pending = mm_cache::file_counts(reader)
+            .map(|counts| {
+                counts
+                    .iter()
+                    .filter(|(state, _)| *state == mm_cache::DlState::Pending)
+                    .map(|(_, count)| count.files.max(0) as usize)
+                    .sum()
+            })
+            .unwrap_or(0);
+        self.files
+            .refill(list, self.open_channel.as_ref(), now_ms());
+    }
+
+    async fn on_file_done(&mut self, finished: files::Finished) {
+        self.files.finish(&finished, now_ms());
+        let id = finished.info.id.clone();
+        if finished.thumbnails {
+            self.emit(Event::FileThumbnail(id.clone())).await;
+        }
+        if let Some(download) = finished.download.clone()
+            && let Some(writer) = &self.writer
+        {
+            let mut ops = vec![Op::SetFileDownload(download)];
+            if finished.interactive && finished.ready.is_some() {
+                ops.push(Op::TouchFile {
+                    id: id.clone(),
+                    at: now_ms(),
+                });
+            }
+            let _ = writer.send(ops);
+        }
+        if let Some(path) = finished.ready {
+            self.emit(Event::FileReady {
+                id: id.clone(),
+                path,
+            })
+            .await;
+            self.evict_files(&id);
+        } else if finished.interactive
+            && finished.kind == Kind::Full
+            && let Some(error) = finished.error
+        {
+            self.emit(Event::FileFailed { id, error }).await;
+        }
+        self.pump_files();
+        self.emit_sync_status(false).await;
+    }
+
+    /// Over the quota: the least recently opened files lose their bytes (not `keep`, just
+    /// downloaded, nor any being downloaded).
+    fn evict_files(&mut self, keep: &mm_model::FileId) {
+        let (Some(quota), Some(dir)) = (self.config.sync.files.quota, self.account_dir.clone())
+        else {
+            return;
+        };
+        let Some(reader) = self.files_reader.as_mut() else {
+            return;
+        };
+        // The writer may not have committed the newest downloads yet; the next one catches up.
+        let used: i64 = mm_cache::file_counts(reader)
+            .map(|counts| {
+                counts
+                    .iter()
+                    .filter(|(state, _)| *state == mm_cache::DlState::Done)
+                    .map(|(_, count)| count.bytes)
+                    .sum()
+            })
+            .unwrap_or(0);
+        if (used.max(0) as u64) <= quota {
+            return;
+        }
+        let candidates = mm_cache::files_by_access(reader, 1000).unwrap_or_default();
+        let keep = HashSet::from([keep.clone()]);
+        let evict = files::to_evict(used.max(0) as u64, quota, &candidates, &keep);
+        let mut ops = Vec::new();
+        for file in candidates
+            .iter()
+            .filter(|file| evict.contains(&file.info.id) && !self.files.is_running(&file.info.id))
+        {
+            let _ = std::fs::remove_file(files::file_path(&dir, &file.info));
+            ops.push(Op::SetFileDownload(mm_cache::FileDownload {
+                id: file.info.id.clone(),
+                state: mm_cache::DlState::Evicted,
+                local_path: None,
+                error: None,
+                attempts: file.dl_attempts,
+                sha256: file.sha256.clone(),
+            }));
+        }
+        log::info!("files: evicted {} for the quota", ops.len());
+        if let Some(writer) = &self.writer {
+            let _ = writer.send(ops);
+        }
+    }
+
+    /// Deletes the folders of files that are gone, off the loop.
+    fn sweep_files(&mut self) {
+        let (Some(dir), Some(reader)) = (self.account_dir.clone(), self.files_reader.as_mut())
+        else {
+            return;
+        };
+        let mut live = match mm_cache::live_file_ids(reader) {
+            Ok(live) => live,
+            Err(error) => {
+                log::error!("files sweep: {error}");
+                return;
+            }
+        };
+        // A file being downloaded may not be in the cache yet.
+        live.extend(self.files.running_ids().map(ToString::to_string));
+        let internal = self.internal_tx.clone();
+        tokio::task::spawn_blocking(move || {
+            let removed = files::sweep(&dir, &live);
+            let _ = internal.send_blocking(Internal::FilesSwept(removed));
+        });
+    }
+
     /// Downloads an image once per session; [`Event::ImageReady`] when it is on disk.
     async fn fetch_image(&mut self, key: ImageKey) {
         let Some(dir) = self.account_dir.clone() else {
@@ -2323,6 +2631,8 @@ impl Engine {
             done: self.jobs_done,
             backfilling,
             paused: self.sync_paused,
+            files_queued: self.files_pending.max(self.files.queued()),
+            files_running: self.files.running(),
         }))
         .await;
     }
@@ -2369,6 +2679,15 @@ impl Engine {
                 job,
                 result,
             } => self.on_job_done(priority, job, result).await,
+            Internal::FileDone(finished) => self.on_file_done(*finished).await,
+            Internal::FileProgress { id, done, total } => {
+                self.emit(Event::FileProgress { id, done, total }).await;
+            }
+            Internal::FilesSwept(removed) => {
+                if removed > 0 {
+                    log::info!("files: deleted {removed} folders of files that are gone");
+                }
+            }
             Internal::ImageSaved { key, result } => match result {
                 Ok(()) => self.emit(Event::ImageReady(key)).await,
                 Err(error) => log::debug!("image {key:?}: {error}"),
@@ -2592,6 +2911,8 @@ impl Engine {
         if let Some(ws) = self.ws.take() {
             ws.close();
         }
+        // The reader keeps the cache file open (deleting the data needs it closed).
+        self.files_reader = None;
         // Before the cache: the worker holds a handle to its writer.
         if let Some(sense) = self.sense.take() {
             sense.stop();
@@ -2660,4 +2981,9 @@ fn pending_post(entry: &OutboxEntry, at: i64) -> Post {
         "update_at": at,
     }))
     .expect("a post from known fields")
+}
+
+/// The server allows attachments (`EnableFileAttachments`; missing counts as allowed).
+fn attachments_enabled(config: &mm_model::ClientConfig) -> bool {
+    config.get("EnableFileAttachments") != Some("false")
 }

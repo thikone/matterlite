@@ -1420,15 +1420,27 @@ fn sync_text(active: &Active) -> String {
     if sync.paused {
         return "Background sync: paused (new messages still arrive)".to_owned();
     }
+    let files = files_text(&sync);
     if sync.queued + sync.running > 0 || sync.backfilling > 0 {
         format!(
-            "Background sync: {} requests queued, {} running, {} chats loading older history",
+            "Background sync: {} requests queued, {} running, {} chats loading older history{files}",
             sync.queued, sync.running, sync.backfilling
         )
+    } else if !files.is_empty() {
+        format!("Background sync: messages up to date{files}")
     } else if active.ready {
         "Background sync: up to date".to_owned()
     } else {
         "Background sync: waiting for the connection".to_owned()
+    }
+}
+
+/// " · 412 files queued, 3 downloading", or nothing when no attachment is waiting.
+fn files_text(sync: &mm_sync::SyncStatus) -> String {
+    match (sync.files_queued, sync.files_running) {
+        (0, 0) => String::new(),
+        (queued, 0) => format!(" · {} queued", count(queued, "file")),
+        (queued, running) => format!(" · {} queued, {running} downloading", count(queued, "file")),
     }
 }
 
@@ -1465,8 +1477,11 @@ fn status_lines(active: &Active, session: &Session) -> Vec<String> {
         lines.push("Sync paused".to_owned());
     } else if sync.queued + sync.running > 0 || sync.backfilling > 0 {
         lines.push(format!(
-            "Syncing: {} queued, {} running, {} channels backfilling",
-            sync.queued, sync.running, sync.backfilling
+            "Syncing: {} queued, {} running, {} channels backfilling{}",
+            sync.queued,
+            sync.running,
+            sync.backfilling,
+            files_text(&sync)
         ));
     } else if active.ready {
         lines.push("Everything is synced.".to_owned());

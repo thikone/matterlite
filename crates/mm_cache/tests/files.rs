@@ -179,3 +179,57 @@ fn purging_a_chat_drops_its_files() {
     cache.apply(&[Op::PurgeChannel("ch".into())]).unwrap();
     assert!(cache.file(&"f1".into()).unwrap().is_none());
 }
+
+#[test]
+fn eviction_takes_the_least_recently_opened_and_the_sweep_keeps_live_ids() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite");
+    let (mut cache, _) = Cache::open(&path).unwrap();
+    cache
+        .apply(&[
+            Op::PutPost(post("p1", &[("f1", 10), ("f2", 20)], &[])),
+            Op::PutPost(post("p22", &[("f3", 5)], &[])),
+        ])
+        .unwrap();
+    let done = |id: &str| {
+        Op::SetFileDownload(FileDownload {
+            id: id.into(),
+            state: DlState::Done,
+            local_path: Some(format!("{id}/{id}.txt")),
+            error: None,
+            attempts: 1,
+            sha256: None,
+        })
+    };
+    cache
+        .apply(&[
+            done("f1"),
+            done("f2"),
+            done("f3"),
+            // f3 (created at 30) opened at 25 is older than f1 and f2 (created at 20) by use.
+            Op::TouchFile {
+                id: "f1".into(),
+                at: 100,
+            },
+            Op::TouchFile {
+                id: "f3".into(),
+                at: 25,
+            },
+        ])
+        .unwrap();
+    cache.apply(&[Op::DeletePost("p22".into())]).unwrap();
+    drop(cache);
+    let mut reader = mm_cache::open_reader(&path).unwrap();
+    let order: Vec<_> = mm_cache::files_by_access(&mut reader, 10)
+        .unwrap()
+        .into_iter()
+        .map(|file| file.info.id.to_string())
+        .collect();
+    assert_eq!(order, ["f2", "f1"]);
+    let mut live: Vec<_> = mm_cache::live_file_ids(&mut reader)
+        .unwrap()
+        .into_iter()
+        .collect();
+    live.sort();
+    assert_eq!(live, ["f1", "f2"]);
+}

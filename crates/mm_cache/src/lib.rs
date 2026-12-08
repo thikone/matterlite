@@ -42,6 +42,9 @@ pub use ops::{Op, Owner, kv, metadata_ops, ops_for, snapshot_ops};
 pub use search::{SearchHit, fts_query};
 pub use writer::{BATCH_OPS, BATCH_WINDOW, Writer};
 
+/// A read-only connection ([`open_reader`]).
+pub type Reader = SqliteConnection;
+
 /// An open cache before the session starts: read it, then turn it into the [`Writer`].
 pub struct Cache {
     conn: SqliteConnection,
@@ -191,6 +194,21 @@ pub fn files_in(
     limit: i64,
 ) -> Result<Vec<StoredFile>, CacheError> {
     files::files_in(reader, states, limit)
+}
+
+/// Downloaded files, least recently opened first, through a reader connection.
+pub fn files_by_access(
+    reader: &mut SqliteConnection,
+    limit: i64,
+) -> Result<Vec<StoredFile>, CacheError> {
+    files::done_by_access(reader, limit)
+}
+
+/// The ids of the files that aren't `gone`, through a reader connection.
+pub fn live_file_ids(
+    reader: &mut SqliteConnection,
+) -> Result<std::collections::HashSet<String>, CacheError> {
+    files::live_ids(reader)
 }
 
 /// Files and bytes by download state, through a reader connection.

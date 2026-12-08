@@ -112,6 +112,25 @@ pub enum SessionState {
     Active(Box<Active>),
 }
 
+/// An attachment's download ([`SessionEvent::File`]).
+#[derive(Clone, Debug, PartialEq)]
+pub enum FileEvent {
+    Thumbnail(mm_model::FileId),
+    Ready {
+        id: mm_model::FileId,
+        path: std::path::PathBuf,
+    },
+    Progress {
+        id: mm_model::FileId,
+        done: u64,
+        total: Option<u64>,
+    },
+    Failed {
+        id: mm_model::FileId,
+        error: String,
+    },
+}
+
 #[derive(Clone, Debug)]
 pub enum SessionEvent {
     /// Signed in or out.
@@ -128,6 +147,8 @@ pub enum SessionEvent {
     },
     /// An image asked for with `Command::FetchImage` is on disk.
     ImageReady(mm_sync::ImageKey),
+    /// An attachment's download moved on (thumbnails, progress, ready or failed).
+    File(FileEvent),
     /// Someone started or stopped typing somewhere.
     TypingChanged,
     /// A composer's draft was saved or cleared.
@@ -795,6 +816,16 @@ impl Session {
                 last_viewed_at,
             }),
             Event::ImageReady(key) => ctx.emit(SessionEvent::ImageReady(key)),
+            Event::FileThumbnail(id) => ctx.emit(SessionEvent::File(FileEvent::Thumbnail(id))),
+            Event::FileReady { id, path } => {
+                ctx.emit(SessionEvent::File(FileEvent::Ready { id, path }))
+            }
+            Event::FileProgress { id, done, total } => {
+                ctx.emit(SessionEvent::File(FileEvent::Progress { id, done, total }))
+            }
+            Event::FileFailed { id, error } => {
+                ctx.emit(SessionEvent::File(FileEvent::Failed { id, error }))
+            }
             Event::SenseUpdated { channel } => ctx.emit(SessionEvent::SenseUpdated(channel)),
             Event::SenseProgress {
                 channel,

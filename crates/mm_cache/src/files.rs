@@ -351,6 +351,32 @@ pub(crate) fn files_in(
     Ok(rows.into_iter().filter_map(stored).collect())
 }
 
+/// Downloaded files, least recently opened (else oldest) first: what eviction deletes.
+pub(crate) fn done_by_access(
+    conn: &mut SqliteConnection,
+    limit: i64,
+) -> Result<Vec<StoredFile>, CacheError> {
+    let rows: Vec<Row> = files::table
+        .filter(files::dl_state.eq(DlState::Done.as_str()))
+        .order((
+            diesel::dsl::sql::<BigInt>("COALESCE(last_access, create_at)").asc(),
+            files::id,
+        ))
+        .limit(limit)
+        .select(columns())
+        .load(conn)?;
+    Ok(rows.into_iter().filter_map(stored).collect())
+}
+
+/// The ids of every file that isn't `gone`: a folder for any other id can be deleted.
+pub(crate) fn live_ids(conn: &mut SqliteConnection) -> Result<HashSet<String>, CacheError> {
+    let ids: Vec<String> = files::table
+        .filter(files::dl_state.ne(DlState::Gone.as_str()))
+        .select(files::id)
+        .load(conn)?;
+    Ok(ids.into_iter().collect())
+}
+
 /// How many files are in each download state, and their sizes.
 pub(crate) fn counts(conn: &mut SqliteConnection) -> Result<Vec<(DlState, FileCount)>, CacheError> {
     #[derive(QueryableByName)]

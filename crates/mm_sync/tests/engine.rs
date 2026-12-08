@@ -634,3 +634,67 @@ async fn offline_shows_the_cache_and_sends_nothing() {
     engine.shutdown();
     assert_eq!(server.received_requests().await.unwrap().len(), before);
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_opened_file_is_downloaded_once_and_recorded() {
+    let server = server().await;
+    let body = vec![7u8; 300_000];
+    Mock::given(method("GET"))
+        .and(path("/api/v4/files/file1"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(body.clone()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/files/denied1"))
+        .respond_with(ResponseTemplate::new(403))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let dev: ChannelId = dev_channel().into();
+    let file = mm_model::FileInfo {
+        id: "file1".into(),
+        channel_id: dev.clone(),
+        post_id: "post1".into(),
+        name: "notes/../report.bin".into(),
+        size: body.len() as i64,
+        ..mm_model::FileInfo::default()
+    };
+    engine.send(Command::OpenFile(Box::new(file.clone())));
+    let events = until(&engine, |event| {
+        matches!(event, Event::FileReady { .. } | Event::FileFailed { .. })
+    })
+    .await;
+    let Some(Event::FileReady { id, path }) = events.last() else {
+        panic!("{events:#?}");
+    };
+    assert_eq!(id.as_str(), "file1");
+    assert_eq!(path.file_name().unwrap(), "notes_.._report.bin");
+    assert!(path.starts_with(account_dir(&server, dir.path()).join("files").join("file1")));
+    assert_eq!(std::fs::read(path).unwrap(), body);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::FileProgress { done, .. } if *done == 300_000)),
+        "{events:#?}"
+    );
+    // On disk: answered at once, without a request (the mock expects one).
+    engine.send(Command::OpenFile(Box::new(file)));
+    until(&engine, |event| matches!(event, Event::FileReady { .. })).await;
+
+    // Denied: told, not retried.
+    let denied = mm_model::FileInfo {
+        id: "denied1".into(),
+        channel_id: dev,
+        name: "secret.txt".into(),
+        ..mm_model::FileInfo::default()
+    };
+    engine.send(Command::OpenFile(Box::new(denied)));
+    let events = until(&engine, |event| matches!(event, Event::FileFailed { .. })).await;
+    assert!(
+        matches!(events.last(), Some(Event::FileFailed { id, .. }) if id.as_str() == "denied1")
+    );
+    engine.shutdown();
+}

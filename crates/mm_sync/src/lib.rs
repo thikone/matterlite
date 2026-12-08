@@ -16,6 +16,7 @@
 pub mod auth;
 mod bootstrap;
 mod engine;
+pub mod files;
 pub mod images;
 mod limiter;
 mod scheduler;
@@ -36,6 +37,7 @@ use mm_store::{Store, StoreDelta};
 
 pub use auth::{Auth, AuthError, ServerInfo, SignInOptions};
 pub use bootstrap::{SINCE_CAP, SINCE_MARGIN};
+pub use files::{AutoDownload, FileSettings};
 pub use images::ImageKey;
 pub use limiter::{Limiter, Rate};
 pub use scheduler::Priority;
@@ -87,6 +89,8 @@ pub struct SyncSettings {
     /// How long former chats (left, removed, archived) stay cached; `None` keeps them,
     /// `Some(ZERO)` deletes them at once.
     pub former_retention: Option<Duration>,
+    /// Attachments (P4, §8.6).
+    pub files: FileSettings,
 }
 
 impl Default for SyncSettings {
@@ -98,6 +102,7 @@ impl Default for SyncSettings {
             people: true,
             sweep_interval: Duration::from_secs(30 * 60),
             former_retention: Some(Duration::from_secs(90 * 24 * 60 * 60)),
+            files: FileSettings::default(),
         }
     }
 }
@@ -130,6 +135,9 @@ pub struct SyncStatus {
     /// Channels whose history doesn't cover the window yet.
     pub backfilling: usize,
     pub paused: bool,
+    /// Attachments waiting to download, and downloading.
+    pub files_queued: usize,
+    pub files_running: usize,
 }
 
 impl EngineConfig {
@@ -167,6 +175,15 @@ pub enum Command {
     /// Downloads a profile picture or custom emoji image into the account's folder unless it
     /// is there; answered with [`Event::ImageReady`] (nothing if it fails). Once per session.
     FetchImage(ImageKey),
+    /// Downloads a file now (the user opened it), whatever the download settings; answered
+    /// with [`Event::FileReady`] (at once when it is on disk) or [`Event::FileFailed`], with
+    /// [`Event::FileProgress`] meanwhile.
+    OpenFile(Box<mm_model::FileInfo>),
+    /// Fetches the thumbnails of these images first (cards on screen); answered with
+    /// [`Event::FileThumbnail`].
+    FileThumbnails(Vec<mm_model::FileInfo>),
+    /// Stops a download the user started; it resumes when opened again.
+    CancelFile(mm_model::FileId),
     /// Loads the page before the oldest loaded post of the open stretch.
     LoadOlder(ChannelId),
     /// Loads the page after the newest loaded post, when the loaded stretch doesn't reach the
@@ -365,6 +382,24 @@ pub enum Event {
     },
     /// An image asked for with [`Command::FetchImage`] is at [`ImageKey::path`].
     ImageReady(ImageKey),
+    /// An image's thumbnail and preview are at `files::thumbnail_path` and `preview_path`.
+    FileThumbnail(mm_model::FileId),
+    /// A file is downloaded.
+    FileReady {
+        id: mm_model::FileId,
+        path: PathBuf,
+    },
+    /// Bytes of a file the user is waiting for, and its size when known.
+    FileProgress {
+        id: mm_model::FileId,
+        done: u64,
+        total: Option<u64>,
+    },
+    /// A file the user opened can't be downloaded.
+    FileFailed {
+        id: mm_model::FileId,
+        error: String,
+    },
     /// A chat's topic analysis changed: read it with [`EngineHandle::sense`].
     SenseUpdated {
         channel: ChannelId,

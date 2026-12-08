@@ -760,7 +760,8 @@ FileInfo seen ──► pending ──download──► done ──extract──
   in portable mode. Write to a temp
   file and rename atomically. Store a sha256 for integrity.
   - **Thumbnails and previews** for images: `/files/{id}/thumbnail` and
-    `/files/{id}/preview` into `…/files/<file_id>/thumb.jpg` and `preview.jpg`. They're
+    `/files/{id}/preview` into `…/files/<file_id>/.thumb.jpg` and `.preview.jpg` (the
+    dot keeps them apart from any sanitized file name; M6 step 2). They're
     small, so they're fetched even when the full file is skipped for size.
 - **Download**: `GET /files/{id}` streamed to disk, resumable with HTTP `Range` (the server
   uses `http.ServeContent`, which supports ranges), with up to 3 concurrent downloads.
