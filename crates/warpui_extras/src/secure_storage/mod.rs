@@ -26,7 +26,7 @@ use windows_only::*;
 /// A type alias for the concrete type stored within a warpui
 /// app context, enabling usage such as:
 ///
-/// ```
+/// ```no_run
 /// use warpui_core::{App, SingletonEntity};
 /// use warpui_extras::secure_storage;
 ///
@@ -41,8 +41,8 @@ use windows_only::*;
 ///     });
 /// });
 /// ```
-/// Note that the above rustdoc example is `ignore`d in compilation
-/// due to API differences across platforms.
+/// The example is compiled but not run (`no_run`): it would use the system's real secret
+/// store, which on Linux waits for a locked keyring to be unlocked.
 pub type Model = Box<dyn SecureStorage>;
 
 /// Registers a platform-native Secure Storage provider with the application.
@@ -168,7 +168,7 @@ impl From<FromUtf8Error> for Error {
 
 /// An extension trait to make secure storage easier to use.
 ///
-/// ```
+/// ```no_run
 /// use warpui_core::{App, SingletonEntity};
 /// use warpui_extras::secure_storage;
 ///
@@ -184,8 +184,8 @@ impl From<FromUtf8Error> for Error {
 ///     });
 /// });
 /// ```
-/// Note that the above rustdoc example is `ignore`d in compilation
-/// due to API differences across platforms.
+/// The example is compiled but not run (`no_run`): it would use the system's real secret
+/// store, which on Linux waits for a locked keyring to be unlocked.
 pub trait AppContextExt {
     fn secure_storage(&self) -> &dyn SecureStorage;
 }
