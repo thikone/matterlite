@@ -2030,12 +2030,17 @@ fn sync_text(active: &Active) -> String {
     }
 }
 
-/// " · 412 files queued, 3 downloading", or nothing when no attachment is waiting.
+/// " · 412 files queued, 3 downloading · 20 files to index", or nothing when no attachment
+/// is waiting.
 fn files_text(sync: &mm_sync::SyncStatus) -> String {
-    match (sync.files_queued, sync.files_running) {
+    let downloads = match (sync.files_queued, sync.files_running) {
         (0, 0) => String::new(),
         (queued, 0) => format!(" · {} queued", count(queued, "file")),
         (queued, running) => format!(" · {} queued, {running} downloading", count(queued, "file")),
+    };
+    match sync.texts_queued {
+        0 => downloads,
+        texts => format!("{downloads} · {} to index", count(texts, "file")),
     }
 }
 

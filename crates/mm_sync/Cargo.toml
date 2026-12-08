@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 async-channel.workspace = true
 log.workspace = true
+ml_extract.workspace = true
 mm_api.workspace = true
 mm_cache.workspace = true
 mm_model.workspace = true

@@ -200,6 +200,7 @@ pub(crate) fn purge_channel(conn: &mut SqliteConnection, channel: &ChannelId) ->
     for statement in [
         "DELETE FROM posts_fts WHERE rowid IN (SELECT rowid FROM posts WHERE channel_id = ?)",
         "DELETE FROM file_text_fts WHERE channel_id = ?",
+        "DELETE FROM file_texts WHERE file_id IN (SELECT id FROM files WHERE channel_id = ?)",
         "DELETE FROM files WHERE channel_id = ?",
         "DELETE FROM channel_file_sync WHERE channel_id = ?",
         "DELETE FROM timeline_ranges WHERE owner_kind = 'thread' AND owner_id IN

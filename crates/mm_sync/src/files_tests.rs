@@ -27,7 +27,6 @@ fn stored(info: FileInfo, state: DlState, attempts: u32) -> StoredFile {
         dl_attempts: attempts,
         sha256: None,
         last_access: None,
-        text_state: mm_cache::TextState::Pending,
     }
 }
 

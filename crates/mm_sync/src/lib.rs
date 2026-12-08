@@ -22,6 +22,7 @@ mod limiter;
 mod scheduler;
 mod sense;
 mod sense_llm;
+mod texts;
 
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
@@ -138,6 +139,8 @@ pub struct SyncStatus {
     /// Attachments waiting to download, and downloading.
     pub files_queued: usize,
     pub files_running: usize,
+    /// Downloaded attachments waiting for text extraction, and being extracted.
+    pub texts_queued: usize,
 }
 
 impl EngineConfig {

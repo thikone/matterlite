@@ -2,7 +2,7 @@
 
 //! Attachments in the cache (MatterLite.md §8.3, §8.6).
 
-use mm_cache::{Cache, DlState, FileCount, FileDownload, Op, TextState};
+use mm_cache::{Cache, DlState, FileCount, FileDownload, FileText, Op, TextState};
 use mm_model::{ChannelId, FileInfo, Post};
 use serde_json::json;
 
@@ -60,7 +60,7 @@ fn a_posts_files_are_recorded_with_its_ids() {
     assert_eq!(f1.info.create_at, 20);
     assert_eq!(f1.info.mime_type, "text/plain");
     assert_eq!(f1.dl_state, DlState::Pending);
-    assert_eq!(f1.text_state, TextState::Pending);
+    assert!(cache.file_text(&"f1".into()).unwrap().is_none());
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn eviction_takes_the_least_recently_opened_and_the_sweep_keeps_live_ids() {
     let (mut cache, _) = Cache::open(&path).unwrap();
     cache
         .apply(&[
-            Op::PutPost(post("p1", &[("f1", 10), ("f2", 20)], &[])),
+            Op::PutPost(post("p1", &[("f1", 10), ("f2", 20), ("f4", 1)], &[])),
             Op::PutPost(post("p22", &[("f3", 5)], &[])),
         ])
         .unwrap();
@@ -201,11 +201,29 @@ fn eviction_takes_the_least_recently_opened_and_the_sweep_keeps_live_ids() {
             sha256: None,
         })
     };
+    let extracted = |id: &str| Op::PutFileText {
+        text: FileText {
+            file_id: id.into(),
+            state: TextState::Indexed,
+            extractor: "text".into(),
+            version: 1,
+            text_len: 0,
+            truncated: false,
+            error: None,
+            extracted_at: 1,
+        },
+        content: String::new(),
+    };
     cache
         .apply(&[
             done("f1"),
             done("f2"),
             done("f3"),
+            done("f4"),
+            // f4 isn't extracted yet: it keeps its bytes.
+            extracted("f1"),
+            extracted("f2"),
+            extracted("f3"),
             // f3 (created at 30) opened at 25 is older than f1 and f2 (created at 20) by use.
             Op::TouchFile {
                 id: "f1".into(),
@@ -231,5 +249,5 @@ fn eviction_takes_the_least_recently_opened_and_the_sweep_keeps_live_ids() {
         .into_iter()
         .collect();
     live.sort();
-    assert_eq!(live, ["f1", "f2"]);
+    assert_eq!(live, ["f1", "f2", "f4"]);
 }

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! Attachments (MatterLite.md §8.3, §8.6): every `FileInfo` of a cached post (or of a file
-//! search) has a row with its download and text-index states. Writing a post records its
-//! files; a deleted post's files, or files an edit removed, become `gone`.
+//! search) has a row with its download state (the text index is `file_texts`). Writing a post
+//! records its files; a deleted post's files, or files an edit removed, become `gone`.
 
 use std::collections::HashSet;
 
@@ -67,44 +67,6 @@ impl DlState {
     }
 }
 
-/// Where a file's text index stands (§8.6).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum TextState {
-    Pending,
-    Indexed,
-    /// No extractor for the format (images, binaries): only the name is searchable.
-    Unsupported,
-    TooLarge,
-    Failed,
-}
-
-impl TextState {
-    pub const ALL: [TextState; 5] = [
-        Self::Pending,
-        Self::Indexed,
-        Self::Unsupported,
-        Self::TooLarge,
-        Self::Failed,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Pending => "pending",
-            Self::Indexed => "indexed",
-            Self::Unsupported => "unsupported",
-            Self::TooLarge => "too_large",
-            Self::Failed => "failed",
-        }
-    }
-
-    pub fn parse(text: &str) -> Self {
-        Self::ALL
-            .into_iter()
-            .find(|state| state.as_str() == text)
-            .unwrap_or(Self::Pending)
-    }
-}
-
 /// A file's row.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StoredFile {
@@ -117,7 +79,6 @@ pub struct StoredFile {
     pub sha256: Option<String>,
     /// When it was last opened (ms), for eviction.
     pub last_access: Option<i64>,
-    pub text_state: TextState,
 }
 
 /// A download's outcome ([`crate::Op::SetFileDownload`]).
@@ -138,7 +99,7 @@ pub struct FileCount {
     pub bytes: i64,
 }
 
-type Row = (
+pub(crate) type Row = (
     String,
     Option<String>,
     String,
@@ -146,10 +107,9 @@ type Row = (
     i32,
     Option<String>,
     Option<i64>,
-    String,
 );
 
-fn columns() -> (
+pub(crate) fn columns() -> (
     files::json,
     files::local_path,
     files::dl_state,
@@ -157,7 +117,6 @@ fn columns() -> (
     files::dl_attempts,
     files::sha256,
     files::last_access,
-    files::text_state,
 ) {
     (
         files::json,
@@ -167,12 +126,11 @@ fn columns() -> (
         files::dl_attempts,
         files::sha256,
         files::last_access,
-        files::text_state,
     )
 }
 
-fn stored(row: Row) -> Option<StoredFile> {
-    let (json, local_path, dl_state, dl_error, dl_attempts, sha256, last_access, text) = row;
+pub(crate) fn stored(row: Row) -> Option<StoredFile> {
+    let (json, local_path, dl_state, dl_error, dl_attempts, sha256, last_access) = row;
     Some(StoredFile {
         info: serde_json::from_str(&json).ok()?,
         local_path,
@@ -181,7 +139,6 @@ fn stored(row: Row) -> Option<StoredFile> {
         dl_attempts: dl_attempts.max(0) as u32,
         sha256,
         last_access,
-        text_state: TextState::parse(&text),
     })
 }
 
@@ -274,14 +231,9 @@ pub(crate) fn delete_post_files(conn: &mut SqliteConnection, post: &PostId) -> Q
 fn mark_gone(conn: &mut SqliteConnection, ids: &[&str]) -> QueryResult<()> {
     for id in ids {
         diesel::update(files::table.filter(files::id.eq(id)))
-            .set((
-                files::dl_state.eq(DlState::Gone.as_str()),
-                files::text_state.eq(TextState::Pending.as_str()),
-            ))
+            .set(files::dl_state.eq(DlState::Gone.as_str()))
             .execute(conn)?;
-        diesel::sql_query("DELETE FROM file_text_fts WHERE file_id = ?")
-            .bind::<Text, _>(*id)
-            .execute(conn)?;
+        crate::file_texts::delete(conn, id)?;
     }
     Ok(())
 }
@@ -351,13 +303,17 @@ pub(crate) fn files_in(
     Ok(rows.into_iter().filter_map(stored).collect())
 }
 
-/// Downloaded files, least recently opened (else oldest) first: what eviction deletes.
+/// Downloaded files whose text is extracted, least recently opened (else oldest) first: what
+/// eviction deletes. Files waiting for extraction keep their bytes until it has run.
 pub(crate) fn done_by_access(
     conn: &mut SqliteConnection,
     limit: i64,
 ) -> Result<Vec<StoredFile>, CacheError> {
     let rows: Vec<Row> = files::table
         .filter(files::dl_state.eq(DlState::Done.as_str()))
+        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
+            "EXISTS (SELECT 1 FROM file_texts t WHERE t.file_id = files.id)",
+        ))
         .order((
             diesel::dsl::sql::<BigInt>("COALESCE(last_access, create_at)").asc(),
             files::id,

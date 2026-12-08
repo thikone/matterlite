@@ -19,6 +19,15 @@ const VERSION: &str = match option_env!("GIT_RELEASE_TAG") {
 use warpui::{AddWindowOptions, SingletonEntity as _, platform};
 
 fn main() -> anyhow::Result<()> {
+    // A text extraction worker (MatterLite.md §8.6): one file, then exit; no logging, no UI.
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() == Some(std::ffi::OsStr::new(ml_extract::WORKER_FLAG)) {
+        std::process::exit(ml_extract::worker_main(args));
+    }
+    // Attachments are parsed in workers: this executable run with that flag.
+    if let Some(worker) = ml_extract::Worker::current_exe() {
+        ml_extract::set_worker(worker);
+    }
     let log_dir = warp_core::paths::logs_dir();
     if let Err(err) = ml_logging::init(&log_dir) {
         // Without a log file, still log to stderr.

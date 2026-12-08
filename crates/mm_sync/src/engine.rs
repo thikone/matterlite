@@ -77,6 +77,11 @@ enum Internal {
     },
     /// The folders the sweep deleted.
     FilesSwept(usize),
+    /// A file's text extraction ended.
+    Extracted {
+        id: mm_model::FileId,
+        extracted: Box<ml_extract::Extracted>,
+    },
     UploadProgress {
         client_id: String,
         done: u64,
@@ -135,6 +140,8 @@ struct Engine {
     files_reader: Option<mm_cache::Reader>,
     /// Pending files in the cache at the last refill.
     files_pending: usize,
+    /// Text extraction of downloaded files.
+    texts: crate::texts::Texts,
     /// Uploads running, by client id.
     uploads: HashMap<String, tokio::task::AbortHandle>,
     /// The files of posts being sent, by pending id, for their pending copies.
@@ -205,6 +212,7 @@ pub(crate) async fn run(
         files: files::Queue::default(),
         files_reader: None,
         files_pending: 0,
+        texts: crate::texts::Texts::default(),
         uploads: HashMap::new(),
         pending_files: HashMap::new(),
         sense: None,
@@ -443,6 +451,7 @@ impl Engine {
                 }
             }
             self.sweep_files();
+            self.pump_texts();
         }
         if self.config.sense {
             let worker = SenseWorker::start(
@@ -949,7 +958,10 @@ impl Engine {
                     }
                     self.sweep_files();
                 }
-                _ = files_tick.tick() => self.pump_files(),
+                _ = files_tick.tick() => {
+                    self.pump_files();
+                    self.pump_texts();
+                }
             }
         }
     }
@@ -2172,6 +2184,8 @@ impl Engine {
                 path,
             })
             .await;
+            self.texts.push(finished.info.clone());
+            self.pump_texts();
             self.evict_files(&id);
         } else if finished.interactive
             && finished.kind == Kind::Full
@@ -2210,10 +2224,11 @@ impl Engine {
         let keep = HashSet::from([keep.clone()]);
         let evict = files::to_evict(used.max(0) as u64, quota, &candidates, &keep);
         let mut ops = Vec::new();
-        for file in candidates
-            .iter()
-            .filter(|file| evict.contains(&file.info.id) && !self.files.is_running(&file.info.id))
-        {
+        for file in candidates.iter().filter(|file| {
+            evict.contains(&file.info.id)
+                && !self.files.is_running(&file.info.id)
+                && !self.texts.is_running(&file.info.id)
+        }) {
             let _ = std::fs::remove_file(files::file_path(&dir, &file.info));
             ops.push(Op::SetFileDownload(mm_cache::FileDownload {
                 id: file.info.id.clone(),
@@ -2228,6 +2243,61 @@ impl Engine {
         if let Some(writer) = &self.writer {
             let _ = writer.send(ops);
         }
+    }
+
+    /// Starts text extractions while there is room: files just downloaded first, then the
+    /// backlog in the cache (§8.6). Not offline: its loop only serves the cache as it is.
+    fn pump_texts(&mut self) {
+        let (Some(dir), Some(_)) = (self.account_dir.clone(), self.writer.as_ref()) else {
+            return;
+        };
+        if self.config.offline {
+            return;
+        }
+        let now = now_ms();
+        if self.texts.wants_refill(now)
+            && let Some(reader) = self.files_reader.as_mut()
+        {
+            match mm_cache::files_to_extract(
+                reader,
+                ml_extract::VERSION,
+                self.open_channel.as_ref(),
+                crate::texts::REFILL,
+            ) {
+                Ok(files) => self.texts.refill(files, now),
+                Err(error) => {
+                    log::error!("text extraction queue: {error}");
+                    self.texts.refill(Vec::new(), now);
+                }
+            }
+        }
+        while let Some(info) = self.texts.next() {
+            let internal = self.internal_tx.clone();
+            let path = files::file_path(&dir, &info);
+            let scratch = dir.clone();
+            let id = info.id.clone();
+            let handle = tokio::spawn(async move {
+                let extracted = ml_extract::extract(path, info.name, &scratch).await;
+                let _ = internal
+                    .send(Internal::Extracted {
+                        id: info.id,
+                        extracted: Box::new(extracted),
+                    })
+                    .await;
+            });
+            self.texts.start(id, handle.abort_handle());
+        }
+    }
+
+    async fn on_extracted(&mut self, id: mm_model::FileId, extracted: ml_extract::Extracted) {
+        self.texts.finish(&id);
+        if let Some(error) = &extracted.error {
+            log::info!("files: no text from {id}: {error}");
+        }
+        if let Some(writer) = &self.writer {
+            let _ = writer.send(vec![crate::texts::record(id, extracted, now_ms())]);
+        }
+        self.pump_texts();
     }
 
     /// Deletes the folders of files that are gone, off the loop.
@@ -2247,6 +2317,7 @@ impl Engine {
         live.extend(self.files.running_ids().map(ToString::to_string));
         let internal = self.internal_tx.clone();
         tokio::task::spawn_blocking(move || {
+            crate::texts::sweep_results(&dir);
             let removed = files::sweep(&dir, &live);
             let _ = internal.send_blocking(Internal::FilesSwept(removed));
         });
@@ -2768,6 +2839,7 @@ impl Engine {
             paused: self.sync_paused,
             files_queued: self.files_pending.max(self.files.queued()),
             files_running: self.files.running(),
+            texts_queued: self.texts.queued(),
         }))
         .await;
     }
@@ -2853,6 +2925,9 @@ impl Engine {
                                 }),
                             ]);
                         }
+                        // Its bytes are the local copy: index them.
+                        self.texts.push(info.as_ref().clone());
+                        self.pump_texts();
                         self.emit(Event::Uploaded { client_id, info }).await;
                     }
                     Err(error) => self.emit(Event::UploadFailed { client_id, error }).await,
@@ -2861,6 +2936,7 @@ impl Engine {
             Internal::FileProgress { id, done, total } => {
                 self.emit(Event::FileProgress { id, done, total }).await;
             }
+            Internal::Extracted { id, extracted } => self.on_extracted(id, *extracted).await,
             Internal::FilesSwept(removed) => {
                 if removed > 0 {
                     log::info!("files: deleted {removed} folders of files that are gone");
@@ -3090,6 +3166,8 @@ impl Engine {
         if let Some(ws) = self.ws.take() {
             ws.close();
         }
+        // Before the writer closes: their results would be lost anyway.
+        self.texts.stop();
         // The reader keeps the cache file open (deleting the data needs it closed).
         self.files_reader = None;
         // Before the cache: the worker holds a handle to its writer.

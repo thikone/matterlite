@@ -13,6 +13,7 @@ mod account;
 mod accounts;
 mod db;
 mod error;
+mod file_texts;
 mod files;
 mod hydrate;
 mod lifecycle;
@@ -36,7 +37,8 @@ pub use accounts::{
 };
 pub use db::{OpenReport, open_reader};
 pub use error::CacheError;
-pub use files::{DlState, FileCount, FileDownload, StoredFile, TextState};
+pub use file_texts::{FileText, FileTextHit, MATCH_END, MATCH_START, TextCoverage, TextState};
+pub use files::{DlState, FileCount, FileDownload, StoredFile};
 pub use lifecycle::{FormerChat, OutboxEntry};
 pub use ops::{Op, Owner, kv, metadata_ops, ops_for, snapshot_ops};
 pub use search::{SearchHit, fts_query};
@@ -149,6 +151,39 @@ impl Cache {
         files::counts(&mut self.conn)
     }
 
+    /// What extraction made of a file, once it ran.
+    pub fn file_text(&mut self, id: &mm_model::FileId) -> Result<Option<FileText>, CacheError> {
+        file_texts::get(&mut self.conn, id)
+    }
+
+    /// Downloaded files without text from extractor `version` (or later).
+    pub fn files_to_extract(
+        &mut self,
+        version: i32,
+        first: Option<&ChannelId>,
+        limit: i64,
+    ) -> Result<Vec<StoredFile>, CacheError> {
+        file_texts::to_extract(&mut self.conn, version, first, limit)
+    }
+
+    /// What a search of file contents covers, in one chat or everywhere.
+    pub fn text_coverage(
+        &mut self,
+        channel: Option<&ChannelId>,
+    ) -> Result<TextCoverage, CacheError> {
+        file_texts::coverage(&mut self.conn, channel)
+    }
+
+    /// Searches file names and contents.
+    pub fn search_file_texts(
+        &mut self,
+        input: &str,
+        channel: Option<&ChannelId>,
+        limit: i64,
+    ) -> Result<Vec<FileTextHit>, CacheError> {
+        file_texts::search(&mut self.conn, input, channel, limit)
+    }
+
     /// Moves the connection to the writer thread.
     pub fn into_writer(self) -> Result<Writer, CacheError> {
         Writer::start(self.conn)
@@ -214,6 +249,34 @@ pub fn live_file_ids(
 /// Files and bytes by download state, through a reader connection.
 pub fn file_counts(reader: &mut SqliteConnection) -> Result<Vec<(DlState, FileCount)>, CacheError> {
     files::counts(reader)
+}
+
+/// Downloaded files to extract, through a reader connection.
+pub fn files_to_extract(
+    reader: &mut SqliteConnection,
+    version: i32,
+    first: Option<&ChannelId>,
+    limit: i64,
+) -> Result<Vec<StoredFile>, CacheError> {
+    file_texts::to_extract(reader, version, first, limit)
+}
+
+/// What a search of file contents covers, through a reader connection.
+pub fn text_coverage(
+    reader: &mut SqliteConnection,
+    channel: Option<&ChannelId>,
+) -> Result<TextCoverage, CacheError> {
+    file_texts::coverage(reader, channel)
+}
+
+/// Searches file names and contents through a reader connection.
+pub fn search_file_texts(
+    reader: &mut SqliteConnection,
+    input: &str,
+    channel: Option<&ChannelId>,
+    limit: i64,
+) -> Result<Vec<FileTextHit>, CacheError> {
+    file_texts::search(reader, input, channel, limit)
 }
 
 /// Former chats through a reader connection.

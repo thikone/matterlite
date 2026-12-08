@@ -386,6 +386,7 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
         }
         Op::SetFileDownload(download) => crate::files::set_download(conn, download)?,
         Op::TouchFile { id, at } => crate::files::touch(conn, id, *at)?,
+        Op::PutFileText { text, content } => crate::file_texts::put(conn, text, content)?,
         Op::PutSenseLlm {
             key,
             model,

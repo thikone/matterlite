@@ -14,6 +14,7 @@ env_logger.workspace = true
 log.workspace = true
 ml_chat.workspace = true
 ml_editor.workspace = true
+ml_extract.workspace = true
 ml_logging.workspace = true
 ml_themes.workspace = true
 ml_workspace.workspace = true

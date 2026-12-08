@@ -158,6 +158,12 @@ pub enum Op {
         id: mm_model::FileId,
         at: i64,
     },
+    /// A file's extracted text (§8.6): its row in `file_texts`, and `content` in
+    /// `file_text_fts`. Ignored when the file is gone meanwhile.
+    PutFileText {
+        text: crate::file_texts::FileText,
+        content: String,
+    },
 }
 
 fn json<T: serde::Serialize>(value: &T) -> String {

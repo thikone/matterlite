@@ -256,8 +256,20 @@ diesel::table! {
         dl_attempts -> Integer,
         sha256 -> Nullable<Text>,
         last_access -> Nullable<BigInt>,
-        text_state -> Text,
         json -> Text,
+    }
+}
+
+diesel::table! {
+    file_texts (file_id) {
+        file_id -> Text,
+        state -> Text,
+        extractor -> Text,
+        version -> Integer,
+        text_len -> BigInt,
+        truncated -> Bool,
+        error -> Nullable<Text>,
+        extracted_at -> BigInt,
     }
 }
 

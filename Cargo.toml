@@ -10,6 +10,7 @@ members = [
   "crates/matterlite",
   "crates/ml_chat",
   "crates/ml_editor",
+  "crates/ml_extract",
   "crates/ml_file_views",
   "crates/ml_logging",
   "crates/ml_themes",
@@ -63,6 +64,7 @@ languages = { path = "crates/languages" }
 markdown_parser = { path = "crates/markdown_parser" }
 ml_chat = { path = "crates/ml_chat" }
 ml_editor = { path = "crates/ml_editor" }
+ml_extract = { path = "crates/ml_extract" }
 ml_file_views = { path = "crates/ml_file_views" }
 ml_logging = { path = "crates/ml_logging" }
 ml_themes = { path = "crates/ml_themes" }

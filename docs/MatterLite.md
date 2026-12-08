@@ -610,12 +610,15 @@ CREATE TABLE files     (id TEXT PRIMARY KEY, post_id TEXT NOT NULL, channel_id T
                         --                | skipped_size | skipped_policy | denied | gone | failed
                         dl_state TEXT NOT NULL DEFAULT 'pending', dl_error TEXT, dl_attempts INTEGER DEFAULT 0,
                         sha256 TEXT, last_access INTEGER,
-                        -- text index state: pending | indexed | unsupported | too_large | failed
-                        text_state TEXT NOT NULL DEFAULT 'pending', extractor TEXT,
                         json TEXT NOT NULL);
 CREATE INDEX files_channel_time ON files(channel_id, create_at DESC);
 CREATE INDEX files_dl_queue ON files(dl_state, create_at DESC);
 CREATE TABLE channel_file_sync (channel_id TEXT PRIMARY KEY, fully_listed INTEGER, synced_at INTEGER);
+-- Text extraction (§8.6): no row = not extracted yet; an older `version` is extracted again
+CREATE TABLE file_texts (file_id TEXT PRIMARY KEY,
+                        state TEXT NOT NULL,        -- indexed | unsupported | too_large | failed
+                        extractor TEXT, version INTEGER, text_len INTEGER, truncated INTEGER,
+                        error TEXT, extracted_at INTEGER);
 -- Full-text search for the History pane (§10.8): plain-text message + attachment names
 CREATE VIRTUAL TABLE posts_fts USING fts5(post_id UNINDEXED, channel_id UNINDEXED,
                         text, file_names, tokenize = 'unicode61 remove_diacritics 2');
@@ -636,7 +639,8 @@ The implemented schema is `crates/mm_cache/migrations/` (M2): as above, except t
 belong to a channel or a thread (`timeline_ranges.owner_kind`), "known empty" timelines have
 their own table, categories, roles, custom emoji and followed threads have JSON tables, the
 `outbox` came with M2 step 6, and `files`, `channel_file_sync` and `file_text_fts` with M6
-step 1 (without the `mime_type`, `delete_at` and `extractor` columns: see `M6.md`).
+step 1 (without the `mime_type` and `delete_at` columns: see `M6.md`). The text-index state
+started in `files` and moved to `file_texts` with M6 step 7.
 
 - **Local retention = the history backfill window** (§8.5). It's the single rule for how
   long messages stay in the cache, whatever the server's own retention policy (§8.7):
@@ -784,7 +788,9 @@ FileInfo seen ──► pending ──download──► done ──extract──
 
   Limits: skip extraction for inputs > 50 MB (`too_large`) and cap extracted text at
   5 MB per file. Extractors run with a timeout and panic isolation, because
-  malformed files from chat are untrusted input.
+  malformed files from chat are untrusted input: each file with a parser is extracted in a
+  worker process (the app run with `--ml-extract-worker`), killed after 60 s (M6 step 7).
+  Eviction only takes files whose text is extracted.
 - **Index**: `file_text_fts(name, content)`, kept **even after the bytes are evicted**,
   so search still covers evicted files. Opening an evicted file re-downloads it on demand.
 
