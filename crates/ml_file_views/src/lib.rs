@@ -12,5 +12,5 @@ pub mod styles;
 pub mod view;
 
 pub use file_type::{FileViewKind, file_view_kind};
-pub use model::{DocumentFormat, FileViewModel};
+pub use model::{DocumentFormat, EditKey, FileViewModel};
 pub use view::{FileView, FileViewAction, FileViewEvent, init};

@@ -92,6 +92,8 @@ pub enum RootAction {
     RestoreVersion,
     /// Open in the "Open this file?" dialog (an executable).
     OpenFile,
+    /// Close in the "Discard your changes?" dialog.
+    DiscardAndClose,
     /// The image lightbox: close it, or show the previous or next image.
     CloseLightbox,
     StepImage(isize),
@@ -153,6 +155,11 @@ enum Dialog {
     ReactionLimit,
     /// Open a file the system would run (§14.3).
     OpenExecutable(std::path::PathBuf),
+    /// Close a file tab whose edits weren't sent or saved.
+    DiscardEdits {
+        file: mm_model::FileId,
+        name: String,
+    },
     /// Restore an earlier version of my post (`message`: that version's text).
     RestoreVersion {
         post: mm_model::PostId,
@@ -184,9 +191,14 @@ pub struct RootView {
     thread: Option<ViewHandle<ChannelView>>,
     /// The views of the open file tabs, and which one the workspace shows (none: the chat).
     file_views: HashMap<mm_model::FileId, ViewHandle<ml_file_views::FileView>>,
+    /// File tabs showing "Downloading…": made anew when their file is ready (any other view
+    /// keeps its state, edits included, whatever the pipeline reports).
+    waiting_files: HashSet<mm_model::FileId>,
     shown_file: Option<mm_model::FileId>,
     /// The image lightbox (§14.2): the chat's images and the one shown.
     lightbox: Option<Lightbox>,
+    /// New versions of edited files being uploaded, by upload client id: the file's tab.
+    versions: HashMap<String, FileTab>,
     /// A post's edit history, shown in the right panel instead of the thread.
     edit_history: Option<ViewHandle<EditHistoryView>>,
     channel_pane: Option<ViewHandle<ChannelPane>>,
@@ -246,6 +258,7 @@ impl RootView {
             SessionEvent::File(crate::session::FileEvent::Ready { id, .. }) => {
                 me.reload_file_tab(id, ctx);
             }
+            SessionEvent::Upload(event) => me.on_version_upload(event, ctx),
             SessionEvent::Error(message) => me.show_error(message.clone(), ctx),
             SessionEvent::Changed(deltas) => {
                 if deltas.iter().any(|delta| {
@@ -279,8 +292,10 @@ impl RootView {
             channel: None,
             thread: None,
             file_views: HashMap::new(),
+            waiting_files: HashSet::new(),
             shown_file: None,
             lightbox: None,
+            versions: HashMap::new(),
             edit_history: None,
             activity: None,
             channel_pane: None,
@@ -672,8 +687,94 @@ impl RootView {
         )
     }
 
+    /// A file was edited (its tab is pinned, so the tab limit never closes it), or its edits
+    /// were sent, saved or discarded: the tab's mark changes.
+    fn on_file_edited(&mut self, file: &FileTab, ctx: &mut ViewContext<Self>) {
+        let edited = self
+            .file_views
+            .get(&file.id)
+            .is_some_and(|view| view.as_ref(ctx).is_edited(ctx));
+        let key = ChatKey::File(file.clone());
+        if edited
+            && let Some(index) = self.tabs.position(&key)
+            && !self.tabs.tabs()[index].pinned
+        {
+            self.tabs.toggle_pin(index);
+            self.after_tabs_change(ctx);
+        }
+        self.sync_tabs(ctx);
+    }
+
+    /// "Send as new version" (§14.2): the edited text is uploaded and posted as a reply in
+    /// the thread of the file's message.
+    fn send_new_version(
+        &mut self,
+        file: &FileTab,
+        name: String,
+        text: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let client_id = format!(
+            "version-{}-{}",
+            file.id,
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |time| time.as_millis())
+        );
+        self.versions.insert(client_id.clone(), file.clone());
+        Session::as_ref(ctx).send(Command::UploadFile {
+            channel: file.channel.clone(),
+            client_id,
+            name,
+            source: mm_sync::UploadSource::Bytes(text.into_bytes()),
+        });
+    }
+
+    fn on_version_upload(
+        &mut self,
+        event: &crate::session::UploadEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        use crate::session::UploadEvent;
+        match event {
+            UploadEvent::Progress { .. } => {}
+            UploadEvent::Done { client_id, info } => {
+                let Some(file) = self.versions.remove(client_id) else {
+                    return;
+                };
+                // A reply in the thread of the file's message (its root, or itself).
+                let root = Session::as_ref(ctx)
+                    .store()
+                    .and_then(|store| store.read().ok())
+                    .and_then(|store| store.posts.get(&file.post).map(|post| post.root_id.clone()))
+                    .filter(|root| !root.is_empty())
+                    .unwrap_or_else(|| file.post.clone());
+                Session::as_ref(ctx).send(Command::SendPost {
+                    channel: file.channel.clone(),
+                    root,
+                    message: format!("Updated `{}`", info.name),
+                    files: vec![info.as_ref().clone()],
+                });
+                if let Some(view) = self.file_views.get(&file.id).cloned() {
+                    view.update(ctx, |view, ctx| view.mark_saved(ctx));
+                }
+            }
+            UploadEvent::Failed { client_id, error } => {
+                if let Some(file) = self.versions.remove(client_id) {
+                    self.show_error(
+                        format!("The new version of {} wasn't sent: {error}", file.name),
+                        ctx,
+                    );
+                }
+            }
+        }
+    }
+
     /// A file tab waiting for its download gets a new view.
     fn reload_file_tab(&mut self, id: &mm_model::FileId, ctx: &mut ViewContext<Self>) {
+        if !self.waiting_files.remove(id) {
+            return;
+        }
         if self.file_views.remove(id).is_some() {
             if self.shown_file.as_ref() == Some(id) {
                 self.shown_file = None;
@@ -708,6 +809,7 @@ impl RootView {
             .filter_map(|tab| tab.key.file().map(|file| file.id.clone()))
             .collect();
         self.file_views.retain(|id, _| open.contains(id));
+        self.waiting_files.retain(|id| open.contains(id));
         let file = self.tabs.active_key().and_then(ChatKey::file).cloned();
         if file.as_ref().map(|file| &file.id) == self.shown_file.as_ref() {
             return;
@@ -745,6 +847,7 @@ impl RootView {
         let view = if path.is_file() {
             ctx.add_typed_action_view(|ctx| ml_file_views::FileView::new(path, ctx))
         } else {
+            self.waiting_files.insert(file.id.clone());
             Session::as_ref(ctx).send(Command::OpenFile(Box::new(mm_model::FileInfo {
                 id: file.id.clone(),
                 name: file.name.clone(),
@@ -756,12 +859,18 @@ impl RootView {
                 ml_file_views::FileView::waiting(path, "Downloading…".to_owned(), ctx)
             })
         };
-        ctx.subscribe_to_view(&view, |me, _, event, ctx| match event {
+        let tab = file.clone();
+        ctx.subscribe_to_view(&view, move |me, _, event, ctx| match event {
             ml_file_views::FileViewEvent::OpenExternally(path) => {
                 me.open_externally(path.clone(), ctx)
             }
             ml_file_views::FileViewEvent::OpenLink(url) => ctx.open_url(url),
+            ml_file_views::FileViewEvent::SendNewVersion { name, text } => {
+                me.send_new_version(&tab, name.clone(), text.clone(), ctx)
+            }
+            ml_file_views::FileViewEvent::EditedChanged => me.on_file_edited(&tab, ctx),
         });
+        view.update(ctx, |view, ctx| view.set_can_send(true, ctx));
         self.file_views.insert(file.id.clone(), view.clone());
         view
     }
@@ -913,6 +1022,26 @@ impl RootView {
                 self.focus_chat(ctx);
             }
             WorkspaceEvent::CloseTab(index) => {
+                // A file with unsent edits asks first.
+                let edited = self
+                    .tabs
+                    .tabs()
+                    .get(index)
+                    .and_then(|tab| tab.key.file())
+                    .filter(|file| {
+                        self.file_views
+                            .get(&file.id)
+                            .is_some_and(|view| view.as_ref(ctx).is_edited(ctx))
+                    })
+                    .cloned();
+                if let Some(file) = edited {
+                    self.dialog = Some(Dialog::DiscardEdits {
+                        file: file.id,
+                        name: file.name,
+                    });
+                    ctx.notify();
+                    return;
+                }
                 self.tabs.close(index);
                 self.after_tabs_change(ctx);
             }
@@ -1155,6 +1284,15 @@ impl RootView {
                 .enumerate()
                 .map(|(index, tab)| {
                     let mut spec = tab_spec(&store, tab, Some(index) == active, &palette, offline);
+                    // Unsent edits: a dot before the file's name.
+                    if let Some(file) = tab.key.file()
+                        && self
+                            .file_views
+                            .get(&file.id)
+                            .is_some_and(|view| view.as_ref(ctx).is_edited(ctx))
+                    {
+                        spec.title = format!("● {}", spec.title);
+                    }
                     let (channel, root) = match &tab.key {
                         ChatKey::Channel(channel) => (Some(channel.clone()), Default::default()),
                         ChatKey::Thread(root) => (key_channel(&store, &tab.key), root.clone()),
@@ -1379,6 +1517,7 @@ impl RootView {
             }
             Dialog::ReactionLimit => Some(self.render_reaction_limit(appearance)),
             Dialog::OpenExecutable(path) => Some(self.render_open_executable(path, appearance)),
+            Dialog::DiscardEdits { name, .. } => Some(self.render_discard_edits(name, appearance)),
             Dialog::RestoreVersion { message, .. } => {
                 Some(self.render_restore_version(message, appearance))
             }
@@ -1489,6 +1628,32 @@ impl RootView {
             ),
         ];
         self.dialog("The server has changed", lines, buttons, false, appearance)
+    }
+
+    /// "Discard your changes?" before an edited file's tab closes.
+    fn render_discard_edits(&self, name: &str, appearance: &Appearance) -> Box<dyn Element> {
+        let lines = vec![format!(
+            "Your changes to {name} haven't been sent or saved. Closing the tab discards them."
+        )];
+        let buttons = vec![
+            self.button(
+                &self.buttons.cancel,
+                "Cancel",
+                false,
+                false,
+                RootAction::CloseDialog,
+                appearance,
+            ),
+            self.button(
+                &self.buttons.delete,
+                "Discard and close",
+                true,
+                false,
+                RootAction::DiscardAndClose,
+                appearance,
+            ),
+        ];
+        self.dialog("Discard your changes?", lines, buttons, true, appearance)
     }
 
     /// "Open this file?" before the system runs a program from a chat (§14.3).
@@ -2090,6 +2255,23 @@ impl TypedActionView for RootView {
                 match &self.edit_history {
                     Some(history) if history.as_ref(ctx).post().is_some() => ctx.focus(history),
                     _ => self.focus_chat(ctx),
+                }
+                ctx.notify();
+            }
+            RootAction::DiscardAndClose => {
+                if let Some(Dialog::DiscardEdits { file, .. }) = self.dialog.take() {
+                    if let Some(view) = self.file_views.get(&file).cloned() {
+                        view.update(ctx, |view, ctx| view.discard(ctx));
+                    }
+                    if let Some(index) = self
+                        .tabs
+                        .tabs()
+                        .iter()
+                        .position(|tab| tab.key.file().is_some_and(|tab| tab.id == file))
+                    {
+                        self.tabs.close(index);
+                        self.after_tabs_change(ctx);
+                    }
                 }
                 ctx.notify();
             }

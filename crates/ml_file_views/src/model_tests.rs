@@ -141,3 +141,50 @@ fn links_are_found_in_rendered_markdown() {
         });
     });
 }
+
+#[test]
+fn edits_need_edit_mode_and_mark_the_file_edited() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let model = add_model(&mut app, DocumentFormat::PlainText, "alpha\nbeta");
+        model.update(&mut app, |model, ctx| {
+            assert!(!model.is_edited());
+            // Read-only: typing does nothing.
+            model.type_text("X", ctx);
+            assert_eq!(model.text(ctx), "alpha\nbeta");
+            model.set_editing(true);
+            let start = model.line_start(1, ctx);
+            model.select_at(start, ctx);
+            model.end_selection(ctx);
+            model.type_text("new ", ctx);
+            assert_eq!(model.text(ctx), "alpha\nnew beta");
+            assert!(model.is_edited());
+            model.edit(EditKey::Backspace, ctx);
+            assert_eq!(model.text(ctx), "alpha\nnewbeta");
+            model.edit(EditKey::Enter, ctx);
+            assert_eq!(model.text(ctx), "alpha\nnew\nbeta");
+            model.edit(EditKey::Undo, ctx);
+            assert_eq!(model.text(ctx), "alpha\nnewbeta");
+            // Discarding reloads the file: no edits.
+            model.set_editing(false);
+            model.load("alpha\nbeta", ctx);
+            model.mark_saved();
+            assert_eq!(model.text(ctx), "alpha\nbeta");
+            assert!(!model.is_edited());
+        });
+    });
+}
+
+#[test]
+fn rendered_documents_are_not_edited() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let model = add_model(&mut app, DocumentFormat::Markdown, "# Title\n");
+        model.update(&mut app, |model, ctx| {
+            model.set_editing(true);
+            assert!(!model.is_editing());
+            model.type_text("X", ctx);
+            assert!(!model.is_edited());
+        });
+    });
+}

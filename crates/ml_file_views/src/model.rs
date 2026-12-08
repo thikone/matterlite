@@ -23,9 +23,9 @@ use warp_editor::content::text::{IndentBehavior, TextStyles};
 use warp_editor::content::version::BufferVersion;
 use warp_editor::decoration::DecorationLayer as _;
 use warp_editor::editor::TextDecoration;
-use warp_editor::model::{CoreEditorModel, RichTextEditorModel};
+use warp_editor::model::{CoreEditorModel, PlainTextEditorModel, RichTextEditorModel};
 use warp_editor::render::model::{RenderEvent, RenderState, RichTextStyles, WidthSetting};
-use warp_editor::selection::{SelectionMode, SelectionModel};
+use warp_editor::selection::{SelectionMode, SelectionModel, TextDirection, TextUnit};
 use warpui::text::word_boundaries::WordBoundariesPolicy;
 use warpui::{AppContext, Entity, ModelAsRef, ModelContext, ModelHandle, SingletonEntity as _};
 
@@ -51,6 +51,38 @@ pub struct FileViewModel {
     render_state: ModelHandle<RenderState>,
     syntax_tree: ModelHandle<SyntaxTreeState>,
     format: DocumentFormat,
+    /// Edits are allowed (plain text only), and the selection is kept in view.
+    editing: bool,
+    /// The user changed the text since it was loaded (or saved).
+    edited: bool,
+}
+
+/// An editing key ([`FileViewModel::edit`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditKey {
+    Backspace,
+    Delete,
+    Enter,
+    Tab,
+    ShiftTab,
+    Left,
+    Right,
+    Up,
+    Down,
+    Home,
+    End,
+    WordLeft,
+    WordRight,
+    SelectLeft,
+    SelectRight,
+    SelectUp,
+    SelectDown,
+    SelectHome,
+    SelectEnd,
+    Undo,
+    Redo,
+    Cut,
+    Paste,
 }
 
 impl FileViewModel {
@@ -109,6 +141,99 @@ impl FileViewModel {
             render_state,
             syntax_tree,
             format,
+            editing: false,
+            edited: false,
+        }
+    }
+
+    pub fn is_editing(&self) -> bool {
+        self.editing
+    }
+
+    /// Allows edits (plain text only).
+    pub fn set_editing(&mut self, editing: bool) {
+        self.editing = editing && self.format == DocumentFormat::PlainText;
+    }
+
+    pub fn is_edited(&self) -> bool {
+        self.edited
+    }
+
+    /// The edits are saved somewhere (sent, saved as): nothing is lost on closing.
+    pub fn mark_saved(&mut self) {
+        self.edited = false;
+    }
+
+    /// Types text at the selection.
+    pub fn type_text(&mut self, text: &str, ctx: &mut ModelContext<Self>) {
+        if self.editing {
+            self.user_insert(text, ctx);
+            self.edited = true;
+        }
+    }
+
+    /// An editing key.
+    pub fn edit(&mut self, key: EditKey, ctx: &mut ModelContext<Self>) {
+        if !self.editing {
+            return;
+        }
+        let word = TextUnit::Word(WordBoundariesPolicy::Default);
+        // The buffer's change events arrive after this update; keys that change the text mark
+        // it edited at once.
+        if matches!(
+            key,
+            EditKey::Backspace
+                | EditKey::Delete
+                | EditKey::Enter
+                | EditKey::Tab
+                | EditKey::ShiftTab
+                | EditKey::Undo
+                | EditKey::Redo
+                | EditKey::Cut
+                | EditKey::Paste
+        ) {
+            self.edited = true;
+        }
+        match key {
+            EditKey::Backspace => self.backspace(ctx),
+            EditKey::Delete => PlainTextEditorModel::delete(
+                self,
+                TextDirection::Forwards,
+                TextUnit::Character,
+                false,
+                ctx,
+            ),
+            EditKey::Enter => PlainTextEditorModel::enter(self, ctx),
+            EditKey::Tab => self.indent(false, ctx),
+            EditKey::ShiftTab => self.indent(true, ctx),
+            EditKey::Left => self.move_left(ctx),
+            EditKey::Right => self.move_right(ctx),
+            EditKey::Up => self.move_up(ctx),
+            EditKey::Down => self.move_down(ctx),
+            EditKey::Home => self.move_to_line_start(ctx),
+            EditKey::End => self.move_to_line_end(ctx),
+            EditKey::WordLeft => self.backward_word_with_unit(false, word, ctx),
+            EditKey::WordRight => self.forward_word_with_unit(false, word, ctx),
+            EditKey::SelectLeft => self.select_left(ctx),
+            EditKey::SelectRight => self.select_right(ctx),
+            EditKey::SelectUp => self.select_up(ctx),
+            EditKey::SelectDown => self.select_down(ctx),
+            EditKey::SelectHome => self.select_to_line_start(ctx),
+            EditKey::SelectEnd => self.select_to_line_end(ctx),
+            EditKey::Undo => self.undo(ctx),
+            EditKey::Redo => self.redo(ctx),
+            EditKey::Cut => {
+                if !self.selection_is_single_cursor(ctx) {
+                    self.copy(ctx);
+                    self.backspace(ctx);
+                }
+            }
+            EditKey::Paste => {
+                let content = ctx.clipboard().read();
+                if !content.plain_text.is_empty() {
+                    self.user_insert(&content.plain_text, ctx);
+                }
+            }
         }
     }
 
@@ -319,8 +444,12 @@ impl FileViewModel {
                 delta,
                 should_autoscroll,
                 buffer_version,
+                origin,
                 ..
             } => {
+                if origin.from_user() {
+                    self.edited = true;
+                }
                 if self.format == DocumentFormat::PlainText {
                     let snapshot = self.content.as_ref(ctx).buffer_snapshot();
                     let deltas = delta.precise_deltas.clone();
@@ -354,9 +483,14 @@ impl FileViewModel {
                     selection.tail -= CharOffset::from(1);
                 }
                 let version = *buffer_version;
-                // No autoscroll: in a viewer, selecting (even everything) keeps the position.
+                // A viewer keeps its position when text is selected (even all of it); an editor
+                // keeps the cursor in view.
+                let follow = self.editing;
                 self.render_state.update(ctx, move |render_state, ctx| {
                     render_state.update_selection(selections, version);
+                    if follow {
+                        render_state.request_autoscroll();
+                    }
                     ctx.notify();
                 });
             }
@@ -411,6 +545,8 @@ impl CoreEditorModel for FileViewModel {
 }
 
 impl RichTextEditorModel for FileViewModel {}
+
+impl PlainTextEditorModel for FileViewModel {}
 
 #[cfg(test)]
 #[path = "model_tests.rs"]

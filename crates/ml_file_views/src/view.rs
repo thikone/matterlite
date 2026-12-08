@@ -48,7 +48,7 @@ use warpui::{
 
 use crate::file_type::{FileViewKind, file_view_kind};
 use crate::gutter::{LineNumbers, gutter_width};
-use crate::model::{DocumentFormat, FileViewModel, FileViewModelEvent};
+use crate::model::{DocumentFormat, EditKey, FileViewModel, FileViewModelEvent};
 use crate::styles::{code_text_styles, document_text_styles};
 
 const HEADER_HEIGHT: f32 = 34.;
@@ -57,6 +57,8 @@ const HEADER_PADDING: f32 = 12.;
 const CONTENT_GUTTER: f32 = 16.;
 const CODE_GUTTER: f32 = 8.;
 const SCROLLBAR_WIDTH: ScrollbarWidth = ScrollbarWidth::Auto;
+/// Keymap context while the file is being edited: the arrows move the cursor.
+const EDITING: &str = "FileViewEditing";
 
 pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
@@ -74,19 +76,32 @@ pub fn init(app: &mut AppContext) {
             FileViewAction::Page { down: true },
             id!("FileView"),
         ),
-        FixedBinding::new("up", FileViewAction::Line { down: false }, id!("FileView")),
-        FixedBinding::new("down", FileViewAction::Line { down: true }, id!("FileView")),
+        FixedBinding::new(
+            "up",
+            FileViewAction::Line { down: false },
+            id!("FileView") & !id!(EDITING),
+        ),
+        FixedBinding::new(
+            "down",
+            FileViewAction::Line { down: true },
+            id!("FileView") & !id!(EDITING),
+        ),
         FixedBinding::new(
             "left",
             FileViewAction::Sideways { right: false },
-            id!("FileView"),
+            id!("FileView") & !id!(EDITING),
         ),
         FixedBinding::new(
             "right",
             FileViewAction::Sideways { right: true },
-            id!("FileView"),
+            id!("FileView") & !id!(EDITING),
         ),
         FixedBinding::new("cmdorctrl-f", FileViewAction::Find, id!("FileView")),
+        FixedBinding::new(
+            "cmdorctrl-s",
+            FileViewAction::SaveAs,
+            id!("FileView") & id!(EDITING),
+        ),
         FixedBinding::new("cmdorctrl-g", FileViewAction::GoToLine, id!("FileView")),
         FixedBinding::new(
             "f3",
@@ -98,6 +113,39 @@ pub fn init(app: &mut AppContext) {
             FileViewAction::FindStep { next: false },
             id!("FileView"),
         ),
+    ]);
+    let editing = |keys: &str, key: EditKey| {
+        FixedBinding::new(
+            keys,
+            FileViewAction::Key(key),
+            id!("FileView") & id!(EDITING),
+        )
+    };
+    app.register_fixed_bindings([
+        editing("backspace", EditKey::Backspace),
+        editing("delete", EditKey::Delete),
+        editing("enter", EditKey::Enter),
+        editing("tab", EditKey::Tab),
+        editing("shift-tab", EditKey::ShiftTab),
+        editing("left", EditKey::Left),
+        editing("right", EditKey::Right),
+        editing("up", EditKey::Up),
+        editing("down", EditKey::Down),
+        editing("home", EditKey::Home),
+        editing("end", EditKey::End),
+        editing("cmdorctrl-left", EditKey::WordLeft),
+        editing("cmdorctrl-right", EditKey::WordRight),
+        editing("shift-left", EditKey::SelectLeft),
+        editing("shift-right", EditKey::SelectRight),
+        editing("shift-up", EditKey::SelectUp),
+        editing("shift-down", EditKey::SelectDown),
+        editing("shift-home", EditKey::SelectHome),
+        editing("shift-end", EditKey::SelectEnd),
+        editing("cmdorctrl-z", EditKey::Undo),
+        editing("cmdorctrl-shift-Z", EditKey::Redo),
+        editing("cmdorctrl-y", EditKey::Redo),
+        editing("cmdorctrl-x", EditKey::Cut),
+        editing("cmdorctrl-v", EditKey::Paste),
     ]);
 }
 
@@ -138,6 +186,16 @@ pub enum FileViewAction {
     GoToLine,
     /// A link in a rendered document was clicked.
     OpenLink(String),
+    /// "Edit": the text becomes editable (Markdown as its source).
+    Edit,
+    /// Characters typed while editing.
+    Type(String),
+    /// An editing key.
+    Key(EditKey),
+    /// "Discard changes": the file as it is on disk again, read-only.
+    Discard,
+    /// "Send as new version": the host uploads the text and posts it.
+    SendNewVersion,
 }
 
 /// What the host does for the view.
@@ -148,6 +206,11 @@ pub enum FileViewEvent {
     OpenExternally(PathBuf),
     /// A link in the document was clicked.
     OpenLink(String),
+    /// "Send as new version" (§14.2): the edited text, for the host to upload and post as a
+    /// reply to the file's message.
+    SendNewVersion { name: String, text: String },
+    /// The text was edited, or its edits were saved or discarded (for the tab's mark).
+    EditedChanged,
 }
 
 /// The find bar and its searcher (over the model shown when it opened).
@@ -183,6 +246,13 @@ pub struct FileView {
     raw_toggle_mouse_state: MouseStateHandle,
     open_mouse_state: MouseStateHandle,
     save_mouse_state: MouseStateHandle,
+    edit_mouse_state: MouseStateHandle,
+    discard_mouse_state: MouseStateHandle,
+    send_mouse_state: MouseStateHandle,
+    /// The host can post a new version (the file came from a chat).
+    can_send: bool,
+    /// The last edited state reported.
+    edited: bool,
     horizontal_scroll_state: ScrollStateHandle,
     find: Option<Find>,
     go_to_line: Option<ViewHandle<SearchBarView>>,
@@ -224,6 +294,11 @@ impl FileView {
             raw_toggle_mouse_state: Default::default(),
             open_mouse_state: Default::default(),
             save_mouse_state: Default::default(),
+            edit_mouse_state: Default::default(),
+            discard_mouse_state: Default::default(),
+            send_mouse_state: Default::default(),
+            can_send: false,
+            edited: false,
             horizontal_scroll_state: Default::default(),
             find: None,
             go_to_line: None,
@@ -245,6 +320,11 @@ impl FileView {
             raw_toggle_mouse_state: Default::default(),
             open_mouse_state: Default::default(),
             save_mouse_state: Default::default(),
+            edit_mouse_state: Default::default(),
+            discard_mouse_state: Default::default(),
+            send_mouse_state: Default::default(),
+            can_send: false,
+            edited: false,
             horizontal_scroll_state: Default::default(),
             find: None,
             go_to_line: None,
@@ -442,8 +522,82 @@ impl FileView {
         ctx.notify();
     }
 
-    /// "Save as…": the system's save dialog, then a copy of the file there.
+    /// Lets the host post new versions (files from chats).
+    pub fn set_can_send(&mut self, can_send: bool, ctx: &mut ViewContext<Self>) {
+        self.can_send = can_send;
+        ctx.notify();
+    }
+
+    pub fn is_editing(&self, app: &AppContext) -> bool {
+        self.active_model()
+            .is_some_and(|model| model.as_ref(app).is_editing())
+    }
+
+    /// Edits not sent or saved anywhere yet.
+    pub fn is_edited(&self, app: &AppContext) -> bool {
+        self.active_model()
+            .is_some_and(|model| model.as_ref(app).is_edited())
+    }
+
+    /// Whether the file can be edited here: code, text, and Markdown as its source.
+    fn can_edit(&self) -> bool {
+        matches!(self.content, Content::Document { .. })
+            && matches!(
+                self.kind,
+                FileViewKind::Code | FileViewKind::Text | FileViewKind::Markdown
+            )
+    }
+
+    fn start_editing(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.can_edit() {
+            return;
+        }
+        if self.kind == FileViewKind::Markdown && !self.showing_raw {
+            self.toggle_raw(ctx);
+        }
+        self.with_active_model(ctx, |model, _| model.set_editing(true));
+        ctx.focus_self();
+        ctx.notify();
+    }
+
+    /// The edits go: the file as on disk again, read-only.
+    pub fn discard(&mut self, ctx: &mut ViewContext<Self>) {
+        let Content::Document { source, .. } = &self.content else {
+            return;
+        };
+        let source = source.clone();
+        self.with_active_model(ctx, |model, ctx| {
+            model.set_editing(false);
+            model.load(&source, ctx);
+            model.mark_saved();
+        });
+        self.report_edited(ctx);
+    }
+
+    /// The edits went somewhere (sent, saved as).
+    pub fn mark_saved(&mut self, ctx: &mut ViewContext<Self>) {
+        self.with_active_model(ctx, |model, _| model.mark_saved());
+        self.report_edited(ctx);
+    }
+
+    /// Tells the host when the edited state changed.
+    fn report_edited(&mut self, ctx: &mut ViewContext<Self>) {
+        let edited = self.is_edited(ctx);
+        if edited != self.edited {
+            self.edited = edited;
+            ctx.emit(FileViewEvent::EditedChanged);
+        }
+        ctx.notify();
+    }
+
+    /// The text shown (with any edits).
+    pub fn text(&self, app: &AppContext) -> Option<String> {
+        self.active_model().map(|model| model.as_ref(app).text(app))
+    }
+
+    /// "Save as…": the system's save dialog, then the file there (with its edits).
     fn save_as(&self, ctx: &mut ViewContext<Self>) {
+        let edited = self.is_edited(ctx).then(|| self.text(ctx)).flatten();
         let source = self.path.clone();
         let name = source
             .file_name()
@@ -453,12 +607,18 @@ impl FileView {
             config = config.with_default_filename(name);
         }
         ctx.open_save_file_picker(
-            move |target, _, _| {
+            move |target, view, ctx| {
                 let Some(target) = target else {
                     return;
                 };
-                if let Err(error) = std::fs::copy(&source, &target) {
-                    log::warn!("save as {target}: {error}");
+                let result = match &edited {
+                    Some(text) => std::fs::write(&target, text),
+                    None => std::fs::copy(&source, &target).map(drop),
+                };
+                match result {
+                    Ok(()) if edited.is_some() => view.mark_saved(ctx),
+                    Ok(()) => {}
+                    Err(error) => log::warn!("save as {target}: {error}"),
                 }
             },
             config,
@@ -645,7 +805,14 @@ impl FileView {
                 details.push("no highlighting".to_string());
             }
         }
-        details.push("read-only".to_string());
+        details.push(
+            match (self.is_editing(app), self.is_edited(app)) {
+                (_, true) => "edited",
+                (true, false) => "editing",
+                (false, false) => "read-only",
+            }
+            .to_string(),
+        );
 
         let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
@@ -704,12 +871,35 @@ impl FileView {
                 FileViewAction::ToggleRaw,
             ));
         }
-        if self.path.is_file() {
+        if self.can_edit() && !self.is_editing(app) {
+            buttons.add_child(button(
+                &self.edit_mouse_state,
+                "Edit".to_owned(),
+                FileViewAction::Edit,
+            ));
+        }
+        if self.is_edited(app) {
+            if self.can_send {
+                buttons.add_child(button(
+                    &self.send_mouse_state,
+                    "Send as new version".to_owned(),
+                    FileViewAction::SendNewVersion,
+                ));
+            }
+            buttons.add_child(button(
+                &self.discard_mouse_state,
+                "Discard changes".to_owned(),
+                FileViewAction::Discard,
+            ));
+        }
+        if self.path.is_file() && !self.is_edited(app) {
             buttons.add_child(button(
                 &self.open_mouse_state,
                 "Open with app".to_owned(),
                 FileViewAction::OpenExternally,
             ));
+        }
+        if self.path.is_file() {
             buttons.add_child(button(
                 &self.save_mouse_state,
                 "Save as…".to_owned(),
@@ -790,9 +980,9 @@ impl FileView {
             .is_some_and(|handle| handle.is_focused(app));
 
         let display_options = DisplayOptions {
-            editable: false,
+            editable: self.is_editing(app),
             focused,
-            blink_cursors: false,
+            blink_cursors: self.is_editing(app),
             // `DisplayOptions::default()` turns this on.
             debug_bounds: false,
             left_gutter: gutter,
@@ -860,6 +1050,14 @@ impl Entity for FileView {
 impl View for FileView {
     fn ui_name() -> &'static str {
         "FileView"
+    }
+
+    fn keymap_context(&self, app: &AppContext) -> warpui::keymap::Context {
+        let mut context = Self::default_keymap_context();
+        if self.is_editing(app) {
+            context.set.insert(EDITING);
+        }
+        context
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
@@ -955,6 +1153,28 @@ impl TypedActionView for FileView {
             }
             FileViewAction::GoToLine => self.open_go_to_line(ctx),
             FileViewAction::OpenLink(url) => ctx.emit(FileViewEvent::OpenLink(url.clone())),
+            FileViewAction::Edit => self.start_editing(ctx),
+            FileViewAction::Type(text) => {
+                let text = text.clone();
+                self.with_active_model(ctx, |model, ctx| model.type_text(&text, ctx));
+                self.report_edited(ctx);
+            }
+            FileViewAction::Key(key) => {
+                let key = *key;
+                self.with_active_model(ctx, |model, ctx| model.edit(key, ctx));
+                self.report_edited(ctx);
+            }
+            FileViewAction::Discard => self.discard(ctx),
+            FileViewAction::SendNewVersion => {
+                if let Some(text) = self.text(ctx) {
+                    let name = self
+                        .path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| "file.txt".to_owned());
+                    ctx.emit(FileViewEvent::SendNewVersion { name, text });
+                }
+            }
         }
     }
 }
@@ -1003,8 +1223,11 @@ impl RichTextAction<FileView> for FileViewAction {
         }
     }
 
-    fn user_typed(_: String, _: &WeakViewHandle<FileView>, _: &AppContext) -> Option<Self> {
-        None
+    fn user_typed(text: String, view: &WeakViewHandle<FileView>, app: &AppContext) -> Option<Self> {
+        view.upgrade(app)?
+            .as_ref(app)
+            .is_editing(app)
+            .then_some(FileViewAction::Type(text))
     }
 
     fn vim_user_typed(_: String, _: &WeakViewHandle<FileView>, _: &AppContext) -> Option<Self> {
