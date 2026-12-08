@@ -54,6 +54,11 @@ const LINE_HEIGHT: f32 = 17.;
 const LINES: usize = 3;
 const MORE_HEIGHT: f32 = 14.;
 const WEEK_ROW: f32 = 2. + DAY_HEAD + LINES as f32 * LINE_HEIGHT + MORE_HEIGHT + 2.;
+/// A row's month and year labels, from the row's top, and the strip under the weekday
+/// heading that keeps the month in view when its labels aren't.
+const WEEK_LABEL_TOP: f32 = 17.;
+const WEEK_LABEL_BOTTOM: f32 = 45.;
+const WEEK_MONTH_HEAD: f32 = 22.;
 /// Month level: a month's heading, its weekday heading, a cell.
 const MONTH_HEAD: f32 = 26.;
 const WEEKDAY_HEAD: f32 = 16.;
@@ -410,6 +415,51 @@ struct MonthBlock {
     top: f32,
     first_row: NaiveDate,
     rows: usize,
+}
+
+/// At the Year level, the year whose heading is kept at the top, as a month's is at the
+/// Month level: the year there, while its heading is scrolled away and the rest of it isn't.
+fn year_kept(geometry: &Geometry, offset: f32) -> Option<i32> {
+    let Geometry::Year {
+        first,
+        years,
+        block,
+        ..
+    } = *geometry
+    else {
+        return None;
+    };
+    let top = (offset / block).floor().max(0.);
+    ((top as usize) < years && top * block < offset && (top + 1.) * block > offset + YEAR_HEAD)
+        .then_some(first + top as i32)
+}
+
+/// At the Week level, the month kept in view under the weekday heading: that of the row
+/// beneath the heading and the month strip (its last day's), while the row with its month
+/// and year labels isn't wholly below the heading.
+fn week_month_kept(
+    geometry: &Geometry,
+    model: &CalendarModel,
+    start: WeekStart,
+    height: f32,
+    offset: f32,
+) -> Option<Month> {
+    let Geometry::Week { first_row, rows } = *geometry else {
+        return None;
+    };
+    if rows == 0 {
+        return None;
+    }
+    let index = (((offset + WEEK_MONTH_HEAD) / WEEK_ROW).floor().max(0.) as usize).min(rows - 1);
+    let row = first_row + Days::new(7 * index as u64);
+    let day = (row + Days::new(6)).min(model.end).max(model.start);
+    let month = Month::of(day);
+    // The row labelled with the month: its first day's, or the first row.
+    let labelled = month_first(month).max(model.start);
+    let label_index = (week_start_of(labelled, start) - first_row).num_days() / 7;
+    let label_top = WEEK_HEAD + label_index as f32 * WEEK_ROW - offset;
+    let seen = label_top + WEEK_LABEL_TOP >= WEEK_HEAD && label_top + WEEK_LABEL_BOTTOM <= height;
+    (!seen).then_some(month)
 }
 
 fn month_height(rows: usize) -> f32 {
@@ -899,6 +949,40 @@ impl Calendar {
             let y = WEEK_HEAD + index as f32 * WEEK_ROW - offset;
             self.week_row(row_at(index), index == 0, &cols, width, y);
         }
+        // The month of the row under the heading (and the strip) stays in view while its
+        // labels aren't, as the Month level keeps its heading.
+        if let Some(month) = week_month_kept(
+            geometry,
+            &self.input.model,
+            self.input.week_start,
+            height,
+            offset,
+        ) {
+            let background = self.colors.background;
+            self.rect(
+                STICKY,
+                RectF::new(vec2f(0., WEEK_HEAD), vec2f(width, WEEK_MONTH_HEAD)),
+                background,
+                0.,
+            );
+            let line = self.colors.line;
+            self.rect(
+                STICKY,
+                RectF::new(
+                    vec2f(0., WEEK_HEAD + WEEK_MONTH_HEAD - 1.),
+                    vec2f(width, 1.),
+                ),
+                line,
+                0.,
+            );
+            let heading = self.text(month.label(), self.font_size - 1., self.colors.text, true);
+            self.label(
+                STICKY,
+                vec2f(PAD + 2., WEEK_HEAD + 3.),
+                width - 2. * PAD,
+                heading,
+            );
+        }
         // The weekday heading stays at the top.
         let background = self.colors.background;
         self.rect(
@@ -941,11 +1025,9 @@ impl Calendar {
         if let Some(label_day) = starts_month.or(first.then_some(model.start)) {
             let month = MONTHS[label_day.month0() as usize];
             let label = self.text(month, self.small(), text, true);
-            self.label(CELLS, vec2f(PAD, y + 17.), LEAD - 2., label);
-            if label_day.month() == 1 || first {
-                let year = self.text(label_day.year().to_string(), self.small(), text, false);
-                self.label(CELLS, vec2f(PAD, y + 31.), LEAD - 2., year);
-            }
+            self.label(CELLS, vec2f(PAD, y + WEEK_LABEL_TOP), LEAD - 2., label);
+            let year = self.text(label_day.year().to_string(), self.small(), text, false);
+            self.label(CELLS, vec2f(PAD, y + WEEK_LABEL_TOP + 14.), LEAD - 2., year);
         }
         for (column, &date) in days.iter().enumerate() {
             if !model.contains(date) {
@@ -1286,6 +1368,22 @@ impl Calendar {
                     date = next;
                 }
             }
+        }
+        if let Some(year) = year_kept(geometry, offset) {
+            let background = self.colors.background;
+            self.rect(
+                STICKY,
+                RectF::new(Vector2F::zero(), vec2f(width, YEAR_HEAD)),
+                background,
+                0.,
+            );
+            let heading = self.text(
+                year.to_string(),
+                self.font_size - 1.,
+                self.colors.text,
+                true,
+            );
+            self.label(STICKY, vec2f(PAD + 2., 8.), width - 2. * PAD, heading);
         }
     }
 

@@ -126,3 +126,31 @@ fn heat_ramps_from_the_background_to_the_accent() {
     assert!(reds.windows(2).all(|pair| pair[0] > pair[1]), "{reds:?}");
     assert_eq!(colors.heat(5).unwrap().b, 255);
 }
+
+#[test]
+fn the_week_level_keeps_the_month_in_view_while_its_labels_are_not() {
+    let model = model(date(2025, 1, 15), date(2026, 11, 18));
+    let week = Geometry::new(Level::Week, &model, WeekStart::Monday, 320.);
+    let kept = |offset: f32| week_month_kept(&week, &model, WeekStart::Monday, 400., offset);
+    // The first row carries January 2025's labels.
+    assert_eq!(kept(0.), None);
+    assert_eq!(kept(30.), Some(Month::of(date(2025, 1, 15))));
+    // The third row (27 Jan to 2 Feb) carries February's: in view, then scrolled under.
+    assert_eq!(kept(2. * WEEK_ROW - 10.), None);
+    assert_eq!(kept(2. * WEEK_ROW + 10.), None);
+    assert_eq!(kept(2. * WEEK_ROW + 20.), Some(Month::of(date(2025, 2, 1))));
+}
+
+#[test]
+fn the_year_level_keeps_the_year_at_the_top() {
+    let model = model(date(2025, 1, 15), date(2026, 11, 18));
+    let year = Geometry::new(Level::Year, &model, WeekStart::Monday, 320.);
+    let Geometry::Year { block, .. } = year else {
+        panic!()
+    };
+    // Its own heading in view; then scrolled away; then the year about to end.
+    assert_eq!(year_kept(&year, 0.), None);
+    assert_eq!(year_kept(&year, 40.), Some(2025));
+    assert_eq!(year_kept(&year, block - 10.), None);
+    assert_eq!(year_kept(&year, block + 40.), Some(2026));
+}
