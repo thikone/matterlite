@@ -55,6 +55,10 @@ pub enum ComposerEvent {
     Escape,
     /// `↑` in the empty composer: edit my last post (§13).
     EditLast,
+    /// "New snippet": a new file to write and attach (§14.2).
+    NewSnippet,
+    /// A chip of an uploaded file was clicked: open it (to change it before sending).
+    OpenAttachment(Box<mm_model::FileInfo>),
 }
 
 /// Why the chat takes no posts.
@@ -84,6 +88,7 @@ pub struct ComposerView {
     /// Names this session's uploads.
     upload_prefix: String,
     attach_state: MouseStateHandle,
+    snippet_state: MouseStateHandle,
     send_as_file_state: MouseStateHandle,
     /// The remove buttons of the chips, by client id.
     chip_states: HashMap<String, MouseStateHandle>,
@@ -97,6 +102,9 @@ pub enum ComposerAction {
     Remove(String),
     /// The message is too long: send it as a file.
     SendAsFile,
+    NewSnippet,
+    /// A chip was clicked.
+    OpenChip(String),
 }
 
 impl ComposerView {
@@ -139,6 +147,7 @@ impl ComposerView {
                     .map_or(0, |time| time.as_millis())
             ),
             attach_state: MouseStateHandle::default(),
+            snippet_state: MouseStateHandle::default(),
             send_as_file_state: MouseStateHandle::default(),
             chip_states: HashMap::new(),
         }
@@ -170,6 +179,37 @@ impl ComposerView {
                 break;
             }
         }
+    }
+
+    /// Attaches text as a file (a snippet).
+    pub fn attach_text(&mut self, name: String, text: String, ctx: &mut ViewContext<Self>) {
+        let bytes = text.into_bytes();
+        let size = bytes.len() as u64;
+        self.add_upload(name, size, mm_sync::UploadSource::Bytes(bytes), ctx);
+    }
+
+    /// An uploaded attachment was changed before sending: its new text replaces it.
+    pub fn replace_attachment(
+        &mut self,
+        file: &mm_model::FileId,
+        name: String,
+        text: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        let old = self
+            .attachments
+            .list(&channel, &self.root)
+            .iter()
+            .find(|attachment| matches!(&attachment.upload, Upload::Done(info) if info.id == *file))
+            .map(|attachment| attachment.client_id.clone());
+        if let Some(old) = old {
+            self.attachments.remove(&old);
+            self.chip_states.remove(&old);
+        }
+        self.attach_text(name, text, ctx);
     }
 
     /// Starts an upload for the next post; false when no more files fit.
@@ -668,6 +708,18 @@ impl View for ComposerView {
                     );
                 if self.can_attach(app) {
                     row.add_child(
+                        Hoverable::new(self.snippet_state.clone(), move |state| {
+                            icon(
+                                Icon::TextBlock,
+                                if state.is_hovered() { text } else { muted },
+                                size + 2.,
+                            )
+                        })
+                        .with_cursor(Cursor::PointingHand)
+                        .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::NewSnippet))
+                        .finish(),
+                    );
+                    row.add_child(
                         Hoverable::new(self.attach_state.clone(), move |state| {
                             icon(
                                 Icon::Paperclip,
@@ -717,21 +769,30 @@ impl View for ComposerView {
                     ctx.dispatch_typed_action(ComposerAction::Remove(client_id.clone()))
                 })
                 .finish();
+                let open_id = attachment.client_id.clone();
+                let uploaded = matches!(attachment.upload, Upload::Done(_));
+                let mut label = warpui::elements::EventHandler::new(
+                    ConstrainedBox::new(
+                        Text::new_inline(attachment.name.clone(), font, size - 1.)
+                            .with_color(if uploaded { chat.link } else { text })
+                            .finish(),
+                    )
+                    .with_max_width(220.)
+                    .finish(),
+                );
+                if uploaded {
+                    label = label.on_left_mouse_down(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(ComposerAction::OpenChip(open_id.clone()));
+                        warpui::elements::DispatchEventResult::StopPropagation
+                    });
+                }
                 chips.add_child(
                     Container::new(
                         Flex::row()
                             .with_spacing(6.)
                             .with_cross_axis_alignment(CrossAxisAlignment::Center)
                             .with_child(icon(Icon::File, muted, size))
-                            .with_child(
-                                ConstrainedBox::new(
-                                    Text::new_inline(attachment.name.clone(), font, size - 1.)
-                                        .with_color(text)
-                                        .finish(),
-                                )
-                                .with_max_width(220.)
-                                .finish(),
-                            )
+                            .with_child(label.finish())
                             .with_child(
                                 Text::new_inline(attachment.detail(), font, size - 2.)
                                     .with_color(if failed { chat.error_text } else { muted })
@@ -810,6 +871,22 @@ impl warpui::TypedActionView for ComposerView {
                 ctx.notify();
             }
             ComposerAction::SendAsFile => self.send_as_file(ctx),
+            ComposerAction::NewSnippet => ctx.emit(ComposerEvent::NewSnippet),
+            ComposerAction::OpenChip(client_id) => {
+                let info = self.channel.as_ref().and_then(|channel| {
+                    self.attachments
+                        .list(channel, &self.root)
+                        .iter()
+                        .find(|attachment| attachment.client_id == *client_id)
+                        .and_then(|attachment| match &attachment.upload {
+                            Upload::Done(info) => Some(info.clone()),
+                            _ => None,
+                        })
+                });
+                if let Some(info) = info {
+                    ctx.emit(ComposerEvent::OpenAttachment(info));
+                }
+            }
         }
     }
 }

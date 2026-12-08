@@ -55,7 +55,30 @@ pub struct FileTab {
     pub id: FileId,
     pub name: String,
     pub channel: ChannelId,
+    /// Empty for a file not posted yet (a snippet, an attachment before sending).
     pub post: PostId,
+    /// What the tab is for, when it isn't a file from a message.
+    #[serde(default, skip_serializing_if = "FileRole::is_posted")]
+    pub role: FileRole,
+}
+
+/// What a file tab is for.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum FileRole {
+    /// A file from a message: edits go out as a new version.
+    #[default]
+    Posted,
+    /// A new snippet at this path: it goes out as an attachment.
+    Snippet(std::path::PathBuf),
+    /// A file attached to the composer, not sent yet: edits replace it.
+    Attachment,
+}
+
+impl FileRole {
+    pub fn is_posted(&self) -> bool {
+        *self == Self::Posted
+    }
 }
 
 impl ChatKey {

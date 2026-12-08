@@ -43,7 +43,7 @@ use crate::login_view::LoginView;
 use crate::session::{Active, Session, SessionEvent, SessionState};
 use crate::settings::ChatSettings;
 use crate::switcher_view::{SwitcherEvent, SwitcherView};
-use crate::tabs::{ChatKey, ChatTabs, DEFAULT_MAX_TABS, FileTab, Tab, thread_title};
+use crate::tabs::{ChatKey, ChatTabs, DEFAULT_MAX_TABS, FileRole, FileTab, Tab, thread_title};
 
 const DIALOG_WIDTH: f32 = 600.;
 /// Errors shown at once, how long, and how wide.
@@ -514,6 +514,19 @@ impl RootView {
                 ctx.notify();
             }
             ChannelEvent::OpenFile { path, info } => self.open_file(path.clone(), info, ctx),
+            ChannelEvent::NewSnippet(channel) => self.new_snippet(channel.clone(), ctx),
+            ChannelEvent::OpenAttachment(info) => {
+                self.open_key(
+                    ChatKey::File(FileTab {
+                        id: info.id.clone(),
+                        name: info.name.clone(),
+                        channel: info.channel_id.clone(),
+                        post: PostId::default(),
+                        role: FileRole::Attachment,
+                    }),
+                    ctx,
+                );
+            }
             ChannelEvent::OpenImages { images, index } => {
                 self.open_lightbox(images.clone(), *index, ctx)
             }
@@ -572,6 +585,7 @@ impl RootView {
                     name: info.name.clone(),
                     channel: info.channel_id.clone(),
                     post: info.post_id.clone(),
+                    role: FileRole::Posted,
                 }),
                 ctx,
             );
@@ -685,6 +699,66 @@ impl RootView {
                 },
             },
         )
+    }
+
+    /// "New snippet" (§14.2): an empty text file in the account's snippets folder, open for
+    /// writing in a tab of its own; "Attach to message" puts it in the chat's composer.
+    fn new_snippet(&mut self, channel: ChannelId, ctx: &mut ViewContext<Self>) {
+        let Some(dir) = Session::as_ref(ctx)
+            .active()
+            .map(|active| active.account_dir().to_owned())
+        else {
+            return;
+        };
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |time| time.as_millis());
+        let path = dir
+            .join("snippets")
+            .join(stamp.to_string())
+            .join("snippet.txt");
+        let created = path
+            .parent()
+            .map_or(Ok(()), std::fs::create_dir_all)
+            .and_then(|()| std::fs::write(&path, ""));
+        if let Err(error) = created {
+            self.show_error(format!("Couldn't create the snippet: {error}"), ctx);
+            return;
+        }
+        self.open_key(
+            ChatKey::File(FileTab {
+                id: format!("snippet-{stamp}").into(),
+                name: "snippet.txt".to_owned(),
+                channel,
+                post: PostId::default(),
+                role: FileRole::Snippet(path),
+            }),
+            ctx,
+        );
+    }
+
+    /// Shows the file's chat and runs `update` on its view (to reach its composer).
+    fn with_chat(
+        &mut self,
+        file: &FileTab,
+        ctx: &mut ViewContext<Self>,
+        update: impl FnOnce(&mut ChannelView, &mut ViewContext<ChannelView>),
+    ) {
+        self.open_chat(file.channel.clone(), ctx);
+        if let Some(view) = self.channel.clone() {
+            view.update(ctx, update);
+        }
+    }
+
+    /// Closes a file's tab without asking (its edits went somewhere).
+    fn close_file_tab(&mut self, file: &FileTab, ctx: &mut ViewContext<Self>) {
+        if let Some(view) = self.file_views.get(&file.id).cloned() {
+            view.update(ctx, |view, ctx| view.mark_saved(ctx));
+        }
+        if let Some(index) = self.tabs.position(&ChatKey::File(file.clone())) {
+            self.tabs.close(index);
+            self.after_tabs_change(ctx);
+        }
     }
 
     /// A file was edited (its tab is pinned, so the tab limit never closes it), or its edits
@@ -842,8 +916,19 @@ impl RootView {
             .active()
             .map(|active| active.account_dir().to_owned())
             .unwrap_or_default();
-        let path =
-            mm_sync::files::file_dir(&dir, &file.id).join(mm_sync::files::sanitize(&file.name));
+        let path = match &file.role {
+            FileRole::Snippet(path) => path.clone(),
+            FileRole::Posted | FileRole::Attachment => {
+                mm_sync::files::file_dir(&dir, &file.id).join(mm_sync::files::sanitize(&file.name))
+            }
+        };
+        // A snippet whose file went (cleared data) starts empty again.
+        if matches!(file.role, FileRole::Snippet(_)) && !path.is_file() {
+            let _ = path
+                .parent()
+                .map_or(Ok(()), std::fs::create_dir_all)
+                .and_then(|()| std::fs::write(&path, ""));
+        }
         let view = if path.is_file() {
             ctx.add_typed_action_view(|ctx| ml_file_views::FileView::new(path, ctx))
         } else {
@@ -865,12 +950,40 @@ impl RootView {
                 me.open_externally(path.clone(), ctx)
             }
             ml_file_views::FileViewEvent::OpenLink(url) => ctx.open_url(url),
-            ml_file_views::FileViewEvent::SendNewVersion { name, text } => {
-                me.send_new_version(&tab, name.clone(), text.clone(), ctx)
-            }
+            ml_file_views::FileViewEvent::SendNewVersion { name, text } => match &tab.role {
+                FileRole::Posted => me.send_new_version(&tab, name.clone(), text.clone(), ctx),
+                FileRole::Snippet(path) => {
+                    let path = path.clone();
+                    me.with_chat(&tab, ctx, |view, ctx| {
+                        view.attach_text(name.clone(), text.clone(), ctx)
+                    });
+                    me.close_file_tab(&tab, ctx);
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                }
+                FileRole::Attachment => {
+                    let id = tab.id.clone();
+                    me.with_chat(&tab, ctx, |view, ctx| {
+                        view.replace_attachment(&id, name.clone(), text.clone(), ctx)
+                    });
+                    me.close_file_tab(&tab, ctx);
+                }
+            },
             ml_file_views::FileViewEvent::EditedChanged => me.on_file_edited(&tab, ctx),
         });
-        view.update(ctx, |view, ctx| view.set_can_send(true, ctx));
+        let label = match &file.role {
+            FileRole::Posted => "Send as new version",
+            FileRole::Snippet(_) => "Attach to message",
+            FileRole::Attachment => "Replace attachment",
+        };
+        let snippet = matches!(file.role, FileRole::Snippet(_));
+        view.update(ctx, |view, ctx| {
+            view.set_send_label(Some(label.to_owned()), ctx);
+            if snippet {
+                view.edit_now(ctx);
+            }
+        });
         self.file_views.insert(file.id.clone(), view.clone());
         view
     }

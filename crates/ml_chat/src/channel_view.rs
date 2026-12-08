@@ -195,6 +195,10 @@ pub enum ChannelEvent {
         images: Vec<mm_model::FileInfo>,
         index: usize,
     },
+    /// "New snippet" in the composer of this chat.
+    NewSnippet(ChannelId),
+    /// An attachment chip was clicked (before sending).
+    OpenAttachment(Box<mm_model::FileInfo>),
     /// A file the user opened is on disk here.
     OpenFile {
         path: PathBuf,
@@ -525,6 +529,14 @@ impl ChannelView {
             }
             ComposerEvent::Escape => me.handle_action(&ChannelAction::MarkRead, ctx),
             ComposerEvent::EditLast => me.edit_last(ctx),
+            ComposerEvent::NewSnippet => {
+                if let Some(channel) = me.channel.clone() {
+                    ctx.emit(ChannelEvent::NewSnippet(channel));
+                }
+            }
+            ComposerEvent::OpenAttachment(info) => {
+                ctx.emit(ChannelEvent::OpenAttachment(info.clone()))
+            }
         });
         let options = editor_options(Appearance::as_ref(ctx));
         let edit_editor = ctx.add_typed_action_view(|ctx| EditorView::new(options, ctx));
@@ -1158,6 +1170,27 @@ impl ChannelView {
             ChatKey::Thread(root) => post.id == *root || post.root_id == *root,
             ChatKey::File(_) => false,
         }
+    }
+
+    /// Attaches text as a file to the composer (a snippet).
+    pub fn attach_text(&mut self, name: String, text: String, ctx: &mut ViewContext<Self>) {
+        self.composer
+            .update(ctx, |composer, ctx| composer.attach_text(name, text, ctx));
+        ctx.focus(&self.composer);
+    }
+
+    /// Replaces an attachment of the composer with changed text.
+    pub fn replace_attachment(
+        &mut self,
+        file: &mm_model::FileId,
+        name: String,
+        text: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.composer.update(ctx, |composer, ctx| {
+            composer.replace_attachment(file, name, text, ctx)
+        });
+        ctx.focus(&self.composer);
     }
 
     /// Whether a post has a row now.

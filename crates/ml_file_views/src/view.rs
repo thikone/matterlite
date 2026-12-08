@@ -249,8 +249,8 @@ pub struct FileView {
     edit_mouse_state: MouseStateHandle,
     discard_mouse_state: MouseStateHandle,
     send_mouse_state: MouseStateHandle,
-    /// The host can post a new version (the file came from a chat).
-    can_send: bool,
+    /// What "Send as new version" says, when the host takes the edited text (none: hidden).
+    send_label: Option<String>,
     /// The last edited state reported.
     edited: bool,
     horizontal_scroll_state: ScrollStateHandle,
@@ -297,7 +297,7 @@ impl FileView {
             edit_mouse_state: Default::default(),
             discard_mouse_state: Default::default(),
             send_mouse_state: Default::default(),
-            can_send: false,
+            send_label: None,
             edited: false,
             horizontal_scroll_state: Default::default(),
             find: None,
@@ -323,7 +323,7 @@ impl FileView {
             edit_mouse_state: Default::default(),
             discard_mouse_state: Default::default(),
             send_mouse_state: Default::default(),
-            can_send: false,
+            send_label: None,
             edited: false,
             horizontal_scroll_state: Default::default(),
             find: None,
@@ -522,10 +522,16 @@ impl FileView {
         ctx.notify();
     }
 
-    /// Lets the host post new versions (files from chats).
-    pub fn set_can_send(&mut self, can_send: bool, ctx: &mut ViewContext<Self>) {
-        self.can_send = can_send;
+    /// Lets the host take the edited text ([`FileViewEvent::SendNewVersion`]) under this
+    /// label ("Send as new version", "Attach to message", …).
+    pub fn set_send_label(&mut self, label: Option<String>, ctx: &mut ViewContext<Self>) {
+        self.send_label = label;
         ctx.notify();
+    }
+
+    /// Starts editing at once (a new snippet).
+    pub fn edit_now(&mut self, ctx: &mut ViewContext<Self>) {
+        self.start_editing(ctx);
     }
 
     pub fn is_editing(&self, app: &AppContext) -> bool {
@@ -796,10 +802,14 @@ impl FileView {
         {
             // A notebook's lines are JSON lines; not worth showing.
             if self.kind != FileViewKind::Notebook {
-                details.push(format!(
-                    "{line_count} line{}",
-                    if *line_count == 1 { "" } else { "s" }
-                ));
+                // While edited, the lines of the text as it is now.
+                let lines = match self.active_model() {
+                    Some(model) if model.as_ref(app).is_edited() => {
+                        model.as_ref(app).line_count(app)
+                    }
+                    _ => *line_count,
+                };
+                details.push(format!("{lines} line{}", if lines == 1 { "" } else { "s" }));
             }
             if self.kind == FileViewKind::Code && !primary.as_ref(app).has_highlighting(app) {
                 details.push("no highlighting".to_string());
@@ -879,10 +889,10 @@ impl FileView {
             ));
         }
         if self.is_edited(app) {
-            if self.can_send {
+            if let Some(label) = &self.send_label {
                 buttons.add_child(button(
                     &self.send_mouse_state,
-                    "Send as new version".to_owned(),
+                    label.clone(),
                     FileViewAction::SendNewVersion,
                 ));
             }

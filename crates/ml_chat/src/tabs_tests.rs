@@ -180,6 +180,7 @@ fn files_have_tabs_that_are_saved_with_their_names() {
         name: "notes.md".into(),
         channel: "a".into(),
         post: "p1".into(),
+        role: FileRole::Posted,
     });
     tabs.open(file.clone());
     assert_eq!(names(&tabs), ["a", "file:f1*"]);
