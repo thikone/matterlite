@@ -731,6 +731,11 @@ impl Client {
         .await
     }
 
+    /// `POST /posts/ids`: the posts with these ids that I may see (at most 1,000).
+    pub async fn posts_by_ids(&self, ids: &[PostId]) -> Result<Vec<Post>, ApiError> {
+        self.json(self.post(&["posts", "ids"]).json(&ids)).await
+    }
+
     /// `GET /posts/{id}`.
     pub async fn get_post(&self, post_id: &PostId) -> Result<Post, ApiError> {
         self.json(self.get(&["posts", post_id.as_str()])).await

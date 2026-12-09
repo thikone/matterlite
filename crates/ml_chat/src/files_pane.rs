@@ -17,7 +17,7 @@ use std::time::Duration;
 use diesel::sqlite::SqliteConnection;
 use ml_editor::NavigationKey;
 use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec};
-use mm_cache::{ExplorerFile, MATCH_END, MATCH_START, TextCoverage};
+use mm_cache::{ExplorerFile, TextCoverage};
 use mm_model::{ChannelId, FileId, FileInfo, PostId, UserId};
 use mm_store::StoreDelta;
 use mm_sync::Command;
@@ -42,7 +42,7 @@ use warpui::{
 
 use crate::chats_view::{channel_icon, fade, icon};
 use crate::file_cards::{self, FileKind};
-use crate::files_explorer::{self, Filter, Line, TypeFilter};
+use crate::files_explorer::{self, Filter, Line, TypeFilter, snippet_text};
 use crate::message::Palette;
 use crate::session::{FileEvent, Session, SessionEvent};
 use crate::timeline::Clock;
@@ -815,35 +815,6 @@ fn affects_files(delta: &StoreDelta) -> bool {
 
 fn fixed(width: f32, child: Box<dyn Element>) -> Box<dyn Element> {
     ConstrainedBox::new(child).with_width(width).finish()
-}
-
-/// The snippet on one line (runs of white space as one space) without its match marks, and
-/// the characters to highlight.
-fn snippet_text(marked: &str) -> (String, Vec<usize>) {
-    let mut text = String::new();
-    let mut highlighted = Vec::new();
-    let mut inside = false;
-    let mut index = 0;
-    for c in marked.chars() {
-        match c {
-            MATCH_START => inside = true,
-            MATCH_END => inside = false,
-            c if c.is_whitespace() => {
-                if !text.is_empty() && !text.ends_with(' ') {
-                    text.push(' ');
-                    index += 1;
-                }
-            }
-            _ => {
-                if inside {
-                    highlighted.push(index);
-                }
-                text.push(c);
-                index += 1;
-            }
-        }
-    }
-    (text, highlighted)
 }
 
 #[allow(clippy::too_many_arguments)]

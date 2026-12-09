@@ -246,10 +246,12 @@ pub enum Command {
     },
     /// Searches a chat's messages on the server (History's "Search older on server"):
     /// `{query} in:{channel}` (`in:@user` for a DM) in the chat's team
-    /// (`Store::server_search`).
+    /// (`Store::server_search`). With `files`, the chat's files too (`files/search`): the
+    /// messages of the files found join the matches, and the files the cache.
     SearchChannel {
         channel: ChannelId,
         query: String,
+        files: bool,
     },
     /// Searches my recent mentions (`Store::mentions`), as the webapp's Recent mentions.
     LoadMentions,

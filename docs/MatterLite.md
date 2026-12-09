@@ -1260,6 +1260,11 @@ step 5): the Outline replaced the date groups below; see [`M5.md`](M5.md) §5.
      either toggle on, the server pass is unavailable and the pane says so.
   - Groups with matches expand automatically and show match counts; groups without
     matches are hidden while a query is active.
+  - As built (M6 step 9, `M6.md`): 📎 is a third toggle beside 💬 and ◆. Each matching
+    file is a line under its message (name and words, the match in bold); the coverage
+    line and "Download & search remaining" sit at the top of the Outline. File contents
+    are searched by words (regex leaves them out). The server pass fetches the messages
+    of the files it finds by id (`POST /posts/ids`).
 - **Navigate**: click a row → scroll the chat tab to that message and highlight it
   (permalink-style flash); `Enter`/`↑`/`↓` move through results from the keyboard.
   Shift/Ctrl-click to multi-select (copy as text, later "forward").

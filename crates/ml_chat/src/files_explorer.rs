@@ -9,7 +9,7 @@
 use std::collections::{HashMap, HashSet};
 
 use chrono::Datelike as _;
-use mm_cache::{DlState, ExplorerFile, TextCoverage, TextState};
+use mm_cache::{DlState, ExplorerFile, MATCH_END, MATCH_START, TextCoverage, TextState};
 use mm_model::{ChannelId, FileId, FileInfo, UserId};
 
 use crate::chats::ChannelIcon;
@@ -431,6 +431,35 @@ pub fn coverage_lines(
 /// Whether "Download & search remaining" has anything to do in this coverage.
 pub fn has_remaining(coverage: &TextCoverage) -> bool {
     coverage.not_downloaded + coverage.over_size + coverage.not_wanted > 0
+}
+
+/// The snippet on one line (runs of white space as one space) without its match marks, and
+/// the characters to highlight.
+pub fn snippet_text(marked: &str) -> (String, Vec<usize>) {
+    let mut text = String::new();
+    let mut highlighted = Vec::new();
+    let mut inside = false;
+    let mut index = 0;
+    for c in marked.chars() {
+        match c {
+            MATCH_START => inside = true,
+            MATCH_END => inside = false,
+            c if c.is_whitespace() => {
+                if !text.is_empty() && !text.ends_with(' ') {
+                    text.push(' ');
+                    index += 1;
+                }
+            }
+            _ => {
+                if inside {
+                    highlighted.push(index);
+                }
+                text.push(c);
+                index += 1;
+            }
+        }
+    }
+    (text, highlighted)
 }
 
 #[cfg(test)]

@@ -34,6 +34,8 @@ use crate::{
 const ACTIVITY_PAGE: u32 = 60;
 /// Results of History's server search.
 const SEARCH_PAGE: u32 = 100;
+/// Messages fetched for the files a chat's server search found (History's 📎 scope).
+const FILE_POSTS: usize = 200;
 /// How long a resumed connection may take to be confirmed before the engine bootstraps anyway.
 const RESUME_WAIT: Duration = Duration::from_secs(10);
 /// Unconfirmed WebSocket connections in a row before the token is checked over REST (the
@@ -1376,7 +1378,11 @@ impl Engine {
             Command::LoadAround { channel, post } => {
                 self.enqueue(Priority::Interactive, Job::Around { channel, post })
             }
-            Command::SearchChannel { channel, query } => self.search_channel(channel, query).await,
+            Command::SearchChannel {
+                channel,
+                query,
+                files,
+            } => self.search_channel(channel, query, files).await,
             Command::LoadMentions => self.load_mentions().await,
             Command::LoadSaved => {
                 let me = self.store.read().expect("store lock").me.clone();
@@ -1693,9 +1699,20 @@ impl Engine {
     /// Searches files on the server for the Files tab: in a chat (its team, or across teams
     /// for a DM or GM), or everywhere.
     async fn search_files(&mut self, query: String, channel: Option<ChannelId>) {
+        let result = self.find_files(&query, channel.as_ref()).await;
+        self.emit(Event::FilesFound { query, result }).await;
+    }
+
+    /// Files matching `query` on the server, in one chat or everywhere; they go into the
+    /// cache and the download queue.
+    async fn find_files(
+        &mut self,
+        query: &str,
+        channel: Option<&ChannelId>,
+    ) -> Result<Vec<mm_model::FileInfo>, String> {
         let (team, terms) = {
             let store = self.store.read().expect("store lock");
-            match &channel {
+            match channel {
                 Some(channel) => (
                     store
                         .channels
@@ -1704,7 +1721,7 @@ impl Engine {
                         .filter(|team| !team.is_empty()),
                     format!("{query} channel:{channel}"),
                 ),
-                None => (None, query.clone()),
+                None => (None, query.to_owned()),
             }
         };
         self.limiter.acquire().await;
@@ -1719,13 +1736,70 @@ impl Engine {
                     .collect::<Vec<_>>()
             })
             .map_err(|error| error.to_string());
-        if let (Ok(found), Some(writer)) = (&result, &self.writer) {
-            let _ = writer.send(vec![Op::PutFiles(found.clone())]);
+        if let Ok(found) = &result {
+            if let Some(writer) = &self.writer {
+                let _ = writer.send(vec![Op::PutFiles(found.clone())]);
+            }
+            self.files.push_new(found.iter().cloned());
         }
-        self.emit(Event::FilesFound { query, result }).await;
+        result
     }
 
-    async fn search_channel(&mut self, channel: ChannelId, query: String) {
+    /// Adds the messages of the chat's files matching `query` on the server to a search's
+    /// posts (History's 📎 scope): those not loaded are fetched by id.
+    async fn add_file_posts(
+        &mut self,
+        channel: &ChannelId,
+        query: &str,
+        list: &mut mm_model::PostList,
+    ) {
+        let found = match self.find_files(query, Some(channel)).await {
+            Ok(found) => found,
+            Err(error) => {
+                log::warn!("server file search in {channel}: {error}");
+                return;
+            }
+        };
+        let mut wanted: Vec<PostId> = Vec::new();
+        for info in found {
+            let post = info.post_id;
+            if post.is_empty() || list.posts.contains_key(&post) || wanted.contains(&post) {
+                continue;
+            }
+            wanted.push(post);
+        }
+        let mut missing = Vec::new();
+        {
+            let store = self.store.read().expect("store lock");
+            for id in wanted {
+                match store.posts.get(&id) {
+                    Some(post) => {
+                        list.order.push(id.clone());
+                        list.posts.insert(id, (**post).clone());
+                    }
+                    None => missing.push(id),
+                }
+            }
+        }
+        if missing.is_empty() {
+            return;
+        }
+        missing.truncate(FILE_POSTS);
+        self.limiter.acquire().await;
+        match self.client.posts_by_ids(&missing).await {
+            Ok(posts) => {
+                for post in posts {
+                    if post.channel_id == *channel && !post.is_deleted() {
+                        list.order.push(post.id.clone());
+                        list.posts.insert(post.id.clone(), post);
+                    }
+                }
+            }
+            Err(error) => log::warn!("posts of the files found in {channel}: {error}"),
+        }
+    }
+
+    async fn search_channel(&mut self, channel: ChannelId, query: String, files: bool) {
         let scope = {
             let store = self.store.read().expect("store lock");
             store.channels.get(&channel).and_then(|info| {
@@ -1751,10 +1825,13 @@ impl Engine {
         };
         let terms = format!("{query} in:{name}");
         self.limiter.acquire().await;
-        let result = self
+        let mut result = self
             .client
             .search_posts(Some(&team), &terms, false, offset, 0, SEARCH_PAGE)
             .await;
+        if files && let Ok(list) = &mut result {
+            self.add_file_posts(&channel, &query, list).await;
+        }
         if let Ok(list) = &result {
             self.fetch_missing_authors(list, Priority::Interactive);
         }

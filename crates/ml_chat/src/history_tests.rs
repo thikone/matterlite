@@ -90,3 +90,80 @@ fn matching_text_files_and_authors() {
         Some("Local history: all of it, since 10 Jan 2026")
     );
 }
+
+fn post_with_files(id: &str, files: &[(&str, &str)]) -> Arc<Post> {
+    let files: Vec<Value> = files
+        .iter()
+        .map(|(id, name)| json!({"id": id, "name": name}))
+        .collect();
+    Arc::new(
+        serde_json::from_value(json!({
+            "id": id, "channel_id": "c", "metadata": {"files": files},
+        }))
+        .unwrap(),
+    )
+}
+
+fn hit(file: &str, post: &str, snippet: &str) -> FileTextHit {
+    FileTextHit {
+        file: FileId::new(file),
+        channel: ChannelId::new("c"),
+        post: PostId::new(post),
+        snippet: snippet.to_owned(),
+    }
+}
+
+#[test]
+fn file_matches_group_hits_by_message_in_file_order() {
+    let posts = vec![
+        post_with_files("p1", &[("f1", "plan.docx"), ("f2", "budget.xlsx")]),
+        post_with_files("p2", &[("f3", "notes.txt")]),
+    ];
+    let hits = vec![
+        hit("f2", "p1", "the \u{2}Budget\u{3} total"),
+        hit("f1", "p1", "a \u{2}budget\u{3} line"),
+        // The same file twice, and a message that isn't shown.
+        hit("f2", "p1", "\u{2}budget\u{3} again"),
+        hit("f9", "gone", "\u{2}budget\u{3}"),
+    ];
+    let found = file_matches(hits, &posts, |_| true);
+    assert_eq!(found.len(), 1);
+    let names: Vec<&str> = found[&PostId::new("p1")]
+        .iter()
+        .map(|file| file.name.as_str())
+        .collect();
+    assert_eq!(names, ["plan.docx", "budget.xlsx"]);
+}
+
+#[test]
+fn file_matches_keep_only_what_the_filter_accepts() {
+    let posts = vec![post_with_files("p1", &[("f1", "a.txt"), ("f2", "b.txt")])];
+    let hits = vec![
+        hit("f1", "p1", "the \u{2}Budget\u{3} total"),
+        hit("f2", "p1", "a \u{2}budget\u{3} line"),
+    ];
+    // A case-sensitive "Budget": the snippet's text without its marks.
+    let found = file_matches(hits, &posts, |text| text.contains("Budget"));
+    assert_eq!(found[&PostId::new("p1")].len(), 1);
+    assert_eq!(found[&PostId::new("p1")][0].file, FileId::new("f1"));
+}
+
+#[test]
+fn a_snippet_starts_shortly_before_its_match() {
+    let text = "# Notes A Markdown attachment for the file viewers.";
+    let first = text.find("viewers").unwrap();
+    let highlighted: Vec<usize> = (first..first + 7).collect();
+    let (cut, moved) = lead_to_match(text, &highlighted, 12);
+    assert_eq!(cut, "…the file viewers.");
+    let shown: String = moved.iter().map(|&i| cut.chars().nth(i).unwrap()).collect();
+    assert_eq!(shown, "viewers");
+    // A match near the start stays where it is.
+    assert_eq!(
+        lead_to_match("a viewers", &[2], 12),
+        ("a viewers".to_owned(), vec![2])
+    );
+    assert_eq!(
+        lead_to_match("plain", &[], 12),
+        ("plain".to_owned(), Vec::new())
+    );
+}

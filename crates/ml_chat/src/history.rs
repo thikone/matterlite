@@ -4,11 +4,12 @@
 //! view (MatterLite.md §10.8): the active chat's loaded messages, matching a query against
 //! message text, file names and authors, excerpts, and the covered range.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use ml_workspace::Matcher;
-use mm_model::{ChannelId, Post, PostId};
+use mm_cache::FileTextHit;
+use mm_model::{ChannelId, FileId, Post, PostId};
 use mm_store::{JOIN_LEAVE_POST_TYPES, Store};
 
 use crate::timeline::Clock;
@@ -51,6 +52,86 @@ pub fn scan(store: &Store, posts: &[Arc<Post>], matcher: &Matcher) -> HashSet<Po
         })
         .map(|post| post.id.clone())
         .collect()
+}
+
+/// An attached file whose name or content matched in the content index (the 📎 scope).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileMatch {
+    pub file: FileId,
+    pub name: String,
+    /// Words around the match, marked as in [`FileTextHit::snippet`].
+    pub snippet: String,
+}
+
+/// The content index's hits among `posts`, by message, in the order of each message's files.
+/// `keep` sees a hit's snippet without its marks (case-sensitive queries keep only the hits
+/// whose snippet has the exact text).
+pub fn file_matches(
+    hits: Vec<FileTextHit>,
+    posts: &[Arc<Post>],
+    keep: impl Fn(&str) -> bool,
+) -> HashMap<PostId, Vec<FileMatch>> {
+    let by_id: HashMap<&PostId, &Arc<Post>> = posts.iter().map(|post| (&post.id, post)).collect();
+    let mut out: HashMap<PostId, Vec<(usize, FileMatch)>> = HashMap::new();
+    for hit in hits {
+        let Some(post) = by_id.get(&hit.post) else {
+            continue;
+        };
+        if !keep(&crate::files_explorer::snippet_text(&hit.snippet).0) {
+            continue;
+        }
+        let files = post.metadata.iter().flat_map(|metadata| &metadata.files);
+        let (position, name) = files
+            .enumerate()
+            .find(|(_, file)| file.id == hit.file)
+            .map_or((usize::MAX, String::new()), |(k, file)| {
+                (k, file.name.clone())
+            });
+        let found = out.entry(hit.post.clone()).or_default();
+        if found.iter().any(|(_, known)| known.file == hit.file) {
+            continue;
+        }
+        found.push((
+            position,
+            FileMatch {
+                file: hit.file,
+                name,
+                snippet: hit.snippet,
+            },
+        ));
+    }
+    out.into_iter()
+        .map(|(post, mut found)| {
+            found.sort_by_key(|(position, _)| *position);
+            (post, found.into_iter().map(|(_, found)| found).collect())
+        })
+        .collect()
+}
+
+/// A snippet's text cut to start shortly before its first match (`lead` characters, at a
+/// word's start, after "…"), so a narrow line shows it; the highlighted characters move with
+/// it.
+pub fn lead_to_match(text: &str, highlighted: &[usize], lead: usize) -> (String, Vec<usize>) {
+    let Some(&first) = highlighted.first() else {
+        return (text.to_owned(), Vec::new());
+    };
+    if first <= lead {
+        return (text.to_owned(), highlighted.to_vec());
+    }
+    let chars: Vec<char> = text.chars().collect();
+    let mut start = first - lead;
+    // The start of the next word, unless the match is the next word.
+    if let Some(space) = chars[start..first].iter().position(|c| *c == ' ') {
+        start += space + 1;
+    }
+    let mut out = String::from("…");
+    out.extend(&chars[start..]);
+    let moved = highlighted
+        .iter()
+        .filter(|&&i| i >= start)
+        .map(|&i| i - start + 1)
+        .collect();
+    (out, moved)
 }
 
 /// A message as one line: Markdown removed, whitespace folded, cut at `max` characters.

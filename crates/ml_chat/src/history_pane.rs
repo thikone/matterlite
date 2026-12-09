@@ -11,7 +11,11 @@
 //!
 //! The search field matches messages (💬: text, file names and authors; plain queries through
 //! the cache's word index plus a literal scan, regex and case-sensitive ones by scanning) and
-//! topics and dates (◆: segment titles, topic names, typed dates). Topics and days with
+//! topics and dates (◆: segment titles, topic names, typed dates). 📎 files (off by default)
+//! also matches the content of the chat's downloaded attachments through the content index
+//! (word search: regex queries leave it out), each match a line with its file's name and
+//! words under its message; a coverage line says how many files were searched and what
+//! wasn't, with "Download & search remaining". Topics and days with
 //! matches show, with the matching messages as their children; "Filter the chat" makes the
 //! chat show only the matching messages. "Search older on server" (or Enter with no local
 //! match while older history isn't here) runs the query on the server, in the chat; its
@@ -49,9 +53,10 @@ use warp_core::ui::icons::Icon;
 use warpui::color::ColorU;
 use warpui::elements::{
     ChildAnchor, ChildView, ConstrainedBox, Container, CrossAxisAlignment, Dismiss, Empty,
-    Expanded, Flex, Hoverable, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentElement,
-    PositionedElementAnchor, PositionedElementOffsetBounds, Rect, SavePosition, ScrollStateHandle,
-    Scrollable, ScrollableElement as _, Shrinkable, Stack, Text, UniformList, UniformListState,
+    Expanded, Flex, Highlight, HighlightedRange, Hoverable, MainAxisSize, MouseStateHandle,
+    OffsetPositioning, ParentElement, PositionedElementAnchor, PositionedElementOffsetBounds, Rect,
+    SavePosition, ScrollStateHandle, Scrollable, ScrollableElement as _, Shrinkable, Stack, Text,
+    UniformList, UniformListState,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
@@ -66,13 +71,14 @@ use crate::calendar_view::{
     Calendar, CalendarAction, CalendarColors, CalendarInput, CalendarState, Marking, TipDue,
 };
 use crate::chats_view::{fade, icon};
+use crate::files_explorer;
 use crate::history;
 use crate::label_editor::{LabelEditor, LabelEditorEvent};
 use crate::llm_editor::{LlmEditor, LlmEditorEvent};
 use crate::map_wrap::{is_dark, topic_color};
 use crate::message::Palette;
 use crate::outline::{self, Entry, Month, OpenMonths, TopicFocus};
-use crate::session::{Session, SessionEvent};
+use crate::session::{FileEvent, Session, SessionEvent};
 use crate::settings::HistorySettings;
 use crate::timeline::{ChatLookup, Clock};
 use settings::Setting as _;
@@ -90,6 +96,11 @@ const EXCERPT_CHARS: usize = 200;
 const FTS_LIMIT: i64 = 2000;
 const MESSAGES_TOGGLE: &str = "messages";
 const TOPICS_TOGGLE: &str = "topics";
+const FILES_TOGGLE: &str = "files";
+/// Characters of a file snippet kept before its first match.
+const SNIPPET_LEAD: usize = 12;
+/// Indexed files gathered this long before a file search runs again.
+const FILES_DELAY: std::time::Duration = std::time::Duration::from_millis(800);
 const FILTER_TOGGLE: &str = "filter_chat";
 /// The saved position of the focus button (the focus menu opens under it).
 const FOCUS_POSITION: &str = "ml_chat:history:focus";
@@ -158,6 +169,8 @@ pub enum HistoryAction {
     },
     LoadOlder,
     SearchServer,
+    /// Downloads the chat's files whose content isn't searchable for want of their bytes.
+    DownloadRemaining,
     /// The focus menu.
     ToggleFocusMenu,
     CloseFocusMenu,
@@ -231,9 +244,26 @@ enum Line {
         matches: Option<usize>,
     },
     Post(Box<PostLine>),
+    /// A file of the message above whose name or content matches (📎).
+    File(Box<FileLine>),
     LoadOlder,
     Note(String),
     Server(Server),
+    /// What the 📎 search covered (§8.6).
+    Coverage(String),
+    /// "Download & search remaining"; `true` once asked.
+    DownloadRemaining(bool),
+}
+
+#[derive(Clone, Debug)]
+struct FileLine {
+    post: PostId,
+    /// The line of its message: a click shows the message.
+    owner: usize,
+    name: String,
+    /// Marked as in `mm_cache::FileTextHit::snippet`.
+    snippet: String,
+    depth: u8,
 }
 
 #[derive(Clone, Debug)]
@@ -324,6 +354,12 @@ pub struct HistoryPane {
     sent_matches: Option<SearchMatches>,
     /// The (chat, query) whose server search is running.
     searching: Option<(ChannelId, String)>,
+    /// 📎: the files matching the query, by message.
+    file_matches: HashMap<PostId, Vec<history::FileMatch>>,
+    /// The chat whose remaining files were asked for.
+    downloading: Option<ChannelId>,
+    /// A refresh waits for more files to be indexed.
+    refresh_queued: bool,
     list_state: UniformListState,
     scroll_state: ScrollStateHandle,
     mouse_states: Vec<MouseStateHandle>,
@@ -381,6 +417,12 @@ impl HistoryPane {
                                     icon: Icon::Hash,
                                     tooltip: "Match topic titles, topic names and dates",
                                     on: true,
+                                },
+                                ToggleSpec {
+                                    id: FILES_TOGGLE,
+                                    icon: Icon::Paperclip,
+                                    tooltip: "Match the content of downloaded attachments",
+                                    on: false,
                                 },
                             ],
                             keep_one_on: true,
@@ -450,6 +492,11 @@ impl HistoryPane {
                     editor.update(ctx, |editor, ctx| editor.set_suggestions(result, ctx));
                 }
             }
+            SessionEvent::File(FileEvent::Indexed(_) | FileEvent::ChatListed(_))
+                if me.searches_files(ctx) =>
+            {
+                me.refresh_soon(ctx)
+            }
             SessionEvent::SenseProgress(channel, done, total) => {
                 if done < total {
                     me.embedding.insert(channel.clone(), (*done, *total));
@@ -489,6 +536,9 @@ impl HistoryPane {
             sent_filter: None,
             sent_matches: None,
             searching: None,
+            file_matches: HashMap::new(),
+            downloading: None,
+            refresh_queued: false,
             list_state: UniformListState::new(),
             scroll_state: ScrollStateHandle::default(),
             mouse_states: Vec::new(),
@@ -625,6 +675,62 @@ impl HistoryPane {
         ctx.notify();
     }
 
+    /// Whether a query runs with 📎 on.
+    fn searches_files(&self, app: &AppContext) -> bool {
+        let search = self.search.as_ref(app);
+        search.is_toggle_on(FILES_TOGGLE) && !search.query(app).trim().is_empty()
+    }
+
+    /// A refresh after more files are indexed (they come in bursts).
+    fn refresh_soon(&mut self, ctx: &mut ViewContext<Self>) {
+        if std::mem::replace(&mut self.refresh_queued, true) {
+            return;
+        }
+        let _ = ctx.spawn(
+            async { warpui::r#async::Timer::after(FILES_DELAY).await },
+            |me, _, ctx| {
+                me.refresh_queued = false;
+                me.refresh(ctx);
+            },
+        );
+    }
+
+    /// The cache's reader, opened at first use.
+    fn reader(&mut self, dir: Option<&std::path::Path>) -> Option<&mut SqliteConnection> {
+        if self.reader.is_none()
+            && let Some(dir) = dir
+        {
+            self.reader = mm_cache::open_reader(&dir.join("cache.sqlite"))
+                .map_err(|error| log::warn!("history search: {error}"))
+                .ok();
+        }
+        self.reader.as_mut()
+    }
+
+    /// 📎: the content index's hits in the chat, and what it covers. Regex queries can't use
+    /// the word index (no hits); case-sensitive ones keep the hits with the exact text.
+    fn search_files(
+        &mut self,
+        channel: &ChannelId,
+        matcher: &Matcher,
+        query: &str,
+        dir: Option<&std::path::Path>,
+    ) -> (Vec<mm_cache::FileTextHit>, mm_cache::TextCoverage) {
+        let Some(reader) = self.reader(dir) else {
+            return Default::default();
+        };
+        let coverage = mm_cache::text_coverage(reader, Some(channel))
+            .map_err(|error| log::warn!("history file coverage: {error}"))
+            .unwrap_or_default();
+        if matches!(matcher, Matcher::Regex(_)) {
+            return (Vec::new(), coverage);
+        }
+        let hits = mm_cache::search_file_texts(reader, query, Some(channel), FTS_LIMIT)
+            .map_err(|error| log::warn!("history file search: {error}"))
+            .unwrap_or_default();
+        (hits, coverage)
+    }
+
     /// The posts matching the query in the chat: the cache's word index for plain queries,
     /// and a scan of the loaded messages (literal substrings, authors, regex, case).
     fn find(
@@ -634,29 +740,22 @@ impl HistoryPane {
         posts: &[Arc<mm_model::Post>],
         matcher: &Matcher,
         query: &str,
-        dir: Option<std::path::PathBuf>,
+        dir: Option<&std::path::Path>,
     ) -> HashSet<PostId> {
         let mut found = history::scan(store, posts, matcher);
-        if matches!(matcher, Matcher::LiteralInsensitive(_)) {
-            if self.reader.is_none()
-                && let Some(dir) = dir
-            {
-                self.reader = mm_cache::open_reader(&dir.join("cache.sqlite"))
-                    .map_err(|error| log::warn!("history search: {error}"))
-                    .ok();
-            }
-            if let Some(reader) = &mut self.reader {
-                match mm_cache::search(reader, query, Some(channel), FTS_LIMIT) {
-                    Ok(hits) => {
-                        let shown: HashSet<&PostId> = posts.iter().map(|post| &post.id).collect();
-                        found.extend(
-                            hits.into_iter()
-                                .map(|hit| hit.post)
-                                .filter(|id| shown.contains(id)),
-                        );
-                    }
-                    Err(error) => log::warn!("history search: {error}"),
+        if matches!(matcher, Matcher::LiteralInsensitive(_))
+            && let Some(reader) = self.reader(dir)
+        {
+            match mm_cache::search(reader, query, Some(channel), FTS_LIMIT) {
+                Ok(hits) => {
+                    let shown: HashSet<&PostId> = posts.iter().map(|post| &post.id).collect();
+                    found.extend(
+                        hits.into_iter()
+                            .map(|hit| hit.post)
+                            .filter(|id| shown.contains(id)),
+                    );
                 }
+                Err(error) => log::warn!("history search: {error}"),
             }
         }
         found
@@ -1092,6 +1191,7 @@ impl HistoryPane {
         let query = search.query(ctx);
         let messages_on = search.is_toggle_on(MESSAGES_TOGGLE);
         let topics_on = search.is_toggle_on(TOPICS_TOGGLE);
+        let files_on = search.is_toggle_on(FILES_TOGGLE);
         let mut posts = history::messages(&store, &channel);
         self.total = posts.len();
         let clock = Clock::of(&store);
@@ -1143,9 +1243,21 @@ impl HistoryPane {
                 .collect()
         });
         self.matches = match &matcher {
-            Some(matcher) if messages_on => Some(Arc::new(
-                self.find(&store, &channel, &posts, matcher, &query, dir),
-            )),
+            Some(matcher) if messages_on => Some(Arc::new(self.find(
+                &store,
+                &channel,
+                &posts,
+                matcher,
+                &query,
+                dir.as_deref(),
+            ))),
+            Some(_) if files_on => Some(Arc::default()),
+            _ => None,
+        };
+        let file_search = match &matcher {
+            Some(matcher) if files_on => {
+                Some(self.search_files(&channel, matcher, query.trim(), dir.as_deref()))
+            }
             _ => None,
         };
         if let (Some(matches), Some(only)) = (&mut self.matches, &only) {
@@ -1208,6 +1320,22 @@ impl HistoryPane {
             }
             (Some(_), None) => Some(Server::Offer),
         };
+        // 📎: messages with matching files match too.
+        let mut coverage = None;
+        self.file_matches = match (file_search, &matcher) {
+            (Some((hits, covered)), Some(matcher)) => {
+                coverage = Some(covered);
+                let mut found = history::file_matches(hits, &posts, |text| matcher.is_match(text));
+                if let Some(only) = &only {
+                    found.retain(|id, _| only.contains(id) || from_server.contains(id));
+                }
+                if let Some(matches) = &mut self.matches {
+                    Arc::make_mut(matches).extend(found.keys().cloned());
+                }
+                found
+            }
+            _ => HashMap::new(),
+        };
         // Oldest first.
         posts.sort_by_key(|post| (post.create_at, post.id.clone()));
         let topic_fn;
@@ -1250,9 +1378,40 @@ impl HistoryPane {
             lines.push(Line::Server(server));
             line_entries.push(placeholder());
         }
+        if let Some(coverage) = &coverage {
+            if self.downloading.as_ref() == Some(&channel)
+                && !files_explorer::has_remaining(coverage)
+            {
+                self.downloading = None;
+            }
+            let files: usize = self.file_matches.values().map(Vec::len).sum();
+            let (searched, gaps) = files_explorer::coverage_lines(coverage, Some(files), 0);
+            lines.push(Line::Coverage(format!("Files: {searched}")));
+            line_entries.push(placeholder());
+            if matches!(matcher, Some(Matcher::Regex(_))) {
+                lines.push(Line::Coverage(
+                    "File contents are searched by words: turn off regex".to_owned(),
+                ));
+                line_entries.push(placeholder());
+            }
+            if !gaps.is_empty() {
+                lines.push(Line::Coverage(gaps));
+                line_entries.push(placeholder());
+            }
+            if files_explorer::has_remaining(coverage) {
+                lines.push(Line::DownloadRemaining(
+                    self.downloading.as_ref() == Some(&channel),
+                ));
+                line_entries.push(placeholder());
+            }
+        }
         let searching = matcher.is_some();
         for entry in entries {
             let kept = entry.clone();
+            let message = match &entry {
+                Entry::Message { post, depth } => Some((post.clone(), *depth)),
+                _ => None,
+            };
             lines.push(match entry {
                 Entry::Month {
                     month,
@@ -1330,6 +1489,21 @@ impl HistoryPane {
                 }
             });
             line_entries.push(kept);
+            if let Some((post, depth)) = message
+                && let Some(files) = self.file_matches.get(&post)
+            {
+                let owner = lines.len() - 1;
+                for file in files {
+                    lines.push(Line::File(Box::new(FileLine {
+                        post: post.clone(),
+                        owner,
+                        name: file.name.clone(),
+                        snippet: file.snippet.clone(),
+                        depth: depth + 1,
+                    })));
+                    line_entries.push(placeholder());
+                }
+            }
         }
         if !lines.iter().any(|line| line.post().is_some()) {
             line_entries.push(placeholder());
@@ -2529,6 +2703,110 @@ fn render_line(
             })
             .finish()
         }
+        Line::File(file) => {
+            let (text, highlighted) = files_explorer::snippet_text(&file.snippet);
+            let (text, highlighted) = history::lead_to_match(&text, &highlighted, SNIPPET_LEAD);
+            let name = if file.name.is_empty() {
+                "attachment".to_owned()
+            } else {
+                file.name.clone()
+            };
+            let palette = palette.clone();
+            let post = file.post.clone();
+            let owner = file.owner;
+            let depth = file.depth;
+            let dim = state.dim;
+            Hoverable::new(mouse_state, move |mouse| {
+                let muted = if dim {
+                    fade(palette.muted, 0.35)
+                } else {
+                    palette.muted
+                };
+                let text_color = if dim {
+                    fade(palette.text, 0.35)
+                } else {
+                    palette.text
+                };
+                let mut words = Text::new_inline(text.clone(), font, size - 1.)
+                    .with_color(muted)
+                    .with_clip(ClipConfig::ellipsis());
+                if !highlighted.is_empty() {
+                    words = words.with_highlights([HighlightedRange {
+                        highlight: Highlight::new()
+                            .with_foreground_color(text_color)
+                            .with_properties(Properties::default().weight(Weight::Bold)),
+                        highlight_indices: highlighted.clone(),
+                    }]);
+                }
+                let row = Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(
+                        Container::new(icon(Icon::Paperclip, muted, size - 1.))
+                            .with_margin_right(4.)
+                            .finish(),
+                    )
+                    .with_child(
+                        Container::new(
+                            Text::new_inline(name.clone(), font, size - 1.)
+                                .with_color(text_color)
+                                .finish(),
+                        )
+                        .with_margin_right(8.)
+                        .finish(),
+                    )
+                    .with_child(Shrinkable::new(1., words.finish()).finish());
+                let mut container = Container::new(row.finish())
+                    .with_padding_left(12. + TIME_WIDTH + 14. * f32::from(depth.saturating_sub(1)))
+                    .with_padding_right(12.)
+                    .with_vertical_padding(4.);
+                if mouse.is_hovered() {
+                    container = container.with_background_color(fade(palette.text, 0.05));
+                }
+                container.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(HistoryAction::Show {
+                    post: post.clone(),
+                    line: owner,
+                })
+            })
+            .finish()
+        }
+        Line::Coverage(note) => Container::new(
+            Text::new_inline(note.clone(), font, size - 1.)
+                .with_color(palette.muted)
+                .with_clip(ClipConfig::ellipsis())
+                .finish(),
+        )
+        .with_horizontal_padding(12.)
+        .with_vertical_padding(4.)
+        .finish(),
+        Line::DownloadRemaining(true) => Container::new(
+            Text::new_inline("Downloading the remaining files…", font, size - 1.)
+                .with_color(palette.muted)
+                .finish(),
+        )
+        .with_horizontal_padding(12.)
+        .with_vertical_padding(4.)
+        .finish(),
+        Line::DownloadRemaining(false) => Hoverable::new(mouse_state, {
+            let palette = palette.clone();
+            move |_| {
+                Container::new(
+                    Text::new_inline("Download & search remaining", font, size - 1.)
+                        .with_color(palette.link)
+                        .finish(),
+                )
+                .with_horizontal_padding(12.)
+                .with_vertical_padding(4.)
+                .finish()
+            }
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(|ctx, _, _| ctx.dispatch_typed_action(HistoryAction::DownloadRemaining))
+        .finish(),
         Line::LoadOlder => Hoverable::new(mouse_state, {
             let palette = palette.clone();
             move |_| {
@@ -2813,6 +3091,23 @@ impl TypedActionView for HistoryPane {
                 ctx.notify();
             }
             HistoryAction::LoadOlder => Session::as_ref(ctx).send(Command::LoadOlder(channel)),
+            HistoryAction::DownloadRemaining => {
+                let Some(reader) = self.reader.as_mut() else {
+                    return;
+                };
+                let files = match mm_cache::explorer_files(reader) {
+                    Ok(files) => files_explorer::remaining(&files, Some(&channel)),
+                    Err(error) => {
+                        log::warn!("history: the chat's files: {error}");
+                        return;
+                    }
+                };
+                if !files.is_empty() {
+                    Session::as_ref(ctx).send(Command::DownloadFiles(files));
+                    self.downloading = Some(channel);
+                    self.refresh(ctx);
+                }
+            }
             HistoryAction::SearchServer => {
                 let query = self.search.as_ref(ctx).query(ctx).trim().to_owned();
                 if query.is_empty() {
@@ -2828,7 +3123,12 @@ impl TypedActionView for HistoryPane {
                     ),
                     None => query,
                 };
-                Session::as_ref(ctx).send(Command::SearchChannel { channel, query });
+                let files = self.search.as_ref(ctx).is_toggle_on(FILES_TOGGLE);
+                Session::as_ref(ctx).send(Command::SearchChannel {
+                    channel,
+                    query,
+                    files,
+                });
                 self.refresh(ctx);
             }
             HistoryAction::ToggleFocusMenu => {

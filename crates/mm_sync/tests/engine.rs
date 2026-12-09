@@ -893,3 +893,68 @@ async fn a_chats_file_list_is_completed_and_files_are_searched_on_the_server() {
     drop(reader);
     engine.shutdown();
 }
+
+/// History's 📎 server pass: the messages of the files the server finds join the chat's
+/// server search, fetched by id when they aren't loaded.
+#[tokio::test]
+async fn a_chat_search_with_files_adds_the_messages_of_the_files_found() {
+    let server = server().await;
+    let dev = dev_channel();
+    let team: String = {
+        let channels: Vec<Value> = serde_json::from_str(captured!("channels.json")).unwrap();
+        channels
+            .iter()
+            .find(|channel| channel["id"] == dev.as_str())
+            .unwrap()["team_id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v4/teams/{team}/posts/search")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"order": [], "posts": {}})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("/api/v4/teams/{team}/files/search")))
+        .and(body_partial_json(
+            json!({"terms": format!("budget channel:{dev}")}),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "order": ["found1"],
+            "file_infos": {"found1": {"id": "found1", "name": "plan.pdf", "channel_id": dev,
+                                      "post_id": "filepost1", "size": 4, "user_id": ALICE,
+                                      "create_at": 5}}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/posts/ids"))
+        .and(body_partial_json(json!(["filepost1"])))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([{
+            "id": "filepost1", "channel_id": dev, "user_id": ALICE, "message": "the plan",
+            "create_at": 5, "update_at": 5, "file_ids": ["found1"]
+        }])))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let dev = ChannelId::new(dev);
+
+    engine.send(Command::SearchChannel {
+        channel: dev.clone(),
+        query: "budget".into(),
+        files: true,
+    });
+    let key = (dev.clone(), "budget".to_owned());
+    until_store(&engine, |store| store.server_search.contains_key(&key)).await;
+    let store = engine.store().read().unwrap();
+    assert_eq!(
+        store.server_search[&key],
+        Ok(vec![PostId::new("filepost1")])
+    );
+    assert_eq!(store.posts[&PostId::new("filepost1")].message, "the plan");
+    drop(store);
+    engine.shutdown();
+}
