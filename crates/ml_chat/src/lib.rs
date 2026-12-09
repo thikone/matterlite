@@ -37,6 +37,7 @@ mod post_menu;
 mod root_view;
 pub mod session;
 pub mod settings;
+mod steady_text;
 mod switcher_view;
 mod table;
 pub mod tabs;

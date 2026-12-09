@@ -1711,14 +1711,20 @@ impl RootView {
             );
         }
         let close = Hoverable::new(self.error_close.clone(), move |state| {
-            let mut properties = warpui::fonts::Properties::default();
-            if state.is_hovered() {
-                properties = properties.weight(warpui::fonts::Weight::Bold);
-            }
-            Text::new_inline("Dismiss", font, size - 1.)
-                .with_color(chat.link)
-                .with_style(properties)
-                .finish()
+            use warpui::fonts::Weight;
+            let weight = if state.is_hovered() {
+                Weight::Bold
+            } else {
+                Weight::Normal
+            };
+            crate::steady_text::steady_text(
+                "Dismiss",
+                font,
+                size - 1.,
+                chat.link,
+                weight,
+                Weight::Bold,
+            )
         })
         .with_cursor(warpui::platform::Cursor::PointingHand)
         .on_click(|ctx, _, _| ctx.dispatch_typed_action(RootAction::DismissError))

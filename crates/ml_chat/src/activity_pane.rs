@@ -31,6 +31,7 @@ use crate::chats_view::fade;
 use crate::clip_width::ClipWidth;
 use crate::message::{MessageRenderer, Palette, Target};
 use crate::session::{Session, SessionEvent};
+use crate::steady_text::steady_text;
 use crate::timeline::{self, ChatLookup, Clock};
 
 const PADDING: f32 = 16.;
@@ -182,16 +183,15 @@ impl ActivityPane {
         for (index, (section, label)) in SECTIONS.into_iter().enumerate() {
             let active = section == self.section;
             let button = Hoverable::new(self.section_states[index].clone(), move |state| {
-                let mut container = Container::new(
-                    Text::new_inline(label, font, size - 1.)
-                        .with_color(if active { text } else { fade(text, 0.7) })
-                        .with_style(Properties::default().weight(if active {
-                            Weight::Bold
-                        } else {
-                            Weight::Normal
-                        }))
-                        .finish(),
-                )
+                // As wide bold as not, so the tabs don't move when one becomes active.
+                let mut container = Container::new(steady_text(
+                    label,
+                    font,
+                    size - 1.,
+                    if active { text } else { fade(text, 0.7) },
+                    if active { Weight::Bold } else { Weight::Normal },
+                    Weight::Bold,
+                ))
                 .with_horizontal_padding(6.)
                 .with_vertical_padding(6.);
                 if active {

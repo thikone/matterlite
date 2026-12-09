@@ -32,6 +32,7 @@ use crate::chats::{ChannelIcon, Presence};
 use crate::chats_view::{channel_icon, fade};
 use crate::message::{MessageRenderer, Palette, Target};
 use crate::session::{Session, SessionEvent};
+use crate::steady_text::steady_text;
 use crate::timeline::{ChatLookup, Clock};
 
 const PADDING: f32 = 16.;
@@ -189,16 +190,15 @@ impl ChannelPane {
         {
             let active = section == self.section;
             let button = Hoverable::new(self.section_mouse_states[index].clone(), move |state| {
-                let mut container = Container::new(
-                    Text::new_inline(label, font, size)
-                        .with_color(if active { text } else { fade(text, 0.7) })
-                        .with_style(Properties::default().weight(if active {
-                            Weight::Bold
-                        } else {
-                            Weight::Normal
-                        }))
-                        .finish(),
-                )
+                // As wide bold as not, so the tabs don't move when one becomes active.
+                let mut container = Container::new(steady_text(
+                    label,
+                    font,
+                    size,
+                    if active { text } else { fade(text, 0.7) },
+                    if active { Weight::Bold } else { Weight::Normal },
+                    Weight::Bold,
+                ))
                 .with_horizontal_padding(8.)
                 .with_vertical_padding(6.);
                 if active {
