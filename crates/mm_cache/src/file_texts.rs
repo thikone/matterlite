@@ -279,7 +279,8 @@ pub struct ExplorerFile {
     pub text: Option<TextState>,
 }
 
-/// Every file that isn't gone, newest first.
+/// Every file that isn't gone, newest first. Uploads not in a post yet (an attachment chip in
+/// the composer, or one removed before sending) aren't listed.
 pub(crate) fn explorer_files(conn: &mut SqliteConnection) -> Result<Vec<ExplorerFile>, CacheError> {
     #[derive(QueryableByName)]
     struct Row {
@@ -293,7 +294,7 @@ pub(crate) fn explorer_files(conn: &mut SqliteConnection) -> Result<Vec<Explorer
     let rows: Vec<Row> = diesel::sql_query(
         "SELECT f.json AS json, f.dl_state AS dl_state, t.state AS text_state
          FROM files f LEFT JOIN file_texts t ON t.file_id = f.id
-         WHERE f.dl_state != 'gone'
+         WHERE f.dl_state != 'gone' AND f.post_id != ''
          ORDER BY f.create_at DESC, f.id",
     )
     .load(conn)?;
@@ -324,7 +325,8 @@ pub struct FileTextHit {
     pub snippet: String,
 }
 
-/// Searches the files' names and text; best match first.
+/// Searches the files' names and text; best match first. The chat and post come from `files`
+/// (an upload is indexed before its post exists); uploads not in a post are left out.
 pub(crate) fn search(
     conn: &mut SqliteConnection,
     input: &str,
@@ -346,10 +348,11 @@ pub(crate) fn search(
         snippet: String,
     }
     let hits: Vec<Hit> = diesel::sql_query(
-        "SELECT file_id, channel_id, post_id,
+        "SELECT file_text_fts.file_id AS file_id, f.channel_id AS channel_id,
+                f.post_id AS post_id,
                 snippet(file_text_fts, -1, char(2), char(3), '…', 16) AS snippet
-         FROM file_text_fts
-         WHERE file_text_fts MATCH ? AND (? IS NULL OR channel_id = ?)
+         FROM file_text_fts JOIN files f ON f.id = file_text_fts.file_id
+         WHERE file_text_fts MATCH ? AND f.post_id != '' AND (? IS NULL OR f.channel_id = ?)
          ORDER BY bm25(file_text_fts)
          LIMIT ?",
     )

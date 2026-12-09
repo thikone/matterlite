@@ -305,7 +305,7 @@ pub(crate) fn touch(conn: &mut SqliteConnection, id: &FileId, at: i64) -> QueryR
     Ok(())
 }
 
-/// A chat's files, newest first (`gone` ones left out).
+/// A chat's files, newest first (`gone` ones and uploads not in a post yet left out).
 pub(crate) fn channel_files(
     conn: &mut SqliteConnection,
     channel: &ChannelId,
@@ -313,6 +313,7 @@ pub(crate) fn channel_files(
     let rows: Vec<Row> = files::table
         .filter(files::channel_id.eq(channel.as_str()))
         .filter(files::dl_state.ne(DlState::Gone.as_str()))
+        .filter(files::post_id.ne(""))
         .order((files::create_at.desc(), files::id))
         .select(columns())
         .load(conn)?;

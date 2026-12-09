@@ -916,9 +916,12 @@ impl FileView {
         {
             // A notebook's lines are JSON lines; not worth showing.
             if self.kind != FileViewKind::Notebook {
-                // While edited, the lines of the text as it is now.
+                // While edited or editing (after "Send as new version" the text is no longer
+                // edited but differs from the file), the lines of the text as it is now.
                 let lines = match self.active_model() {
-                    Some(model) if model.as_ref(app).is_edited() => {
+                    Some(model)
+                        if model.as_ref(app).is_edited() || model.as_ref(app).is_editing() =>
+                    {
                         model.as_ref(app).line_count(app)
                     }
                     _ => *line_count,

@@ -603,7 +603,6 @@ fn titles_come_from_the_language_model_once_it_is_allowed() {
             .iter()
             .all(|seg| seg.title == "Pumps and valves" && seg.title_source == TitleSource::Llm)
     );
-    let asked = requests(&runtime, &server);
     // An excluded chat goes back to its own titles and asks nothing more.
     s.worker.send(Request::Llm(Some(LlmSetup {
         consented: true,
@@ -615,6 +614,10 @@ fn titles_come_from_the_language_model_once_it_is_allowed() {
         assert!(Instant::now() < deadline, "still the model's titles");
         std::thread::sleep(Duration::from_millis(20));
     }
+    // Counted once the exclusion is in: a name asked for just before it may still have
+    // arrived (it did on a loaded Linux run).
+    let asked = requests(&runtime, &server);
+    std::thread::sleep(Duration::from_millis(300));
     s.worker.stop();
     assert_eq!(requests(&runtime, &server), asked);
     // Identical segments ask once: one question per distinct excerpt, then the names.

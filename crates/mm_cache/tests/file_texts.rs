@@ -279,3 +279,44 @@ fn listed_chats_and_forgotten_files() {
     assert_eq!(explorer[0].dl_state, DlState::Evicted);
     assert_eq!(explorer[0].text, None);
 }
+
+#[test]
+fn uploads_show_once_they_are_in_a_post() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite");
+    let (mut cache, _) = Cache::open(&path).unwrap();
+    // Uploaded from the composer: no post yet, the bytes are the local copy, and the text is
+    // indexed at once.
+    let upload: mm_model::FileInfo = serde_json::from_value(json!({
+        "id": "up", "channel_id": "ch", "user_id": "alice", "name": "snippet.txt", "size": 10,
+        "create_at": 20
+    }))
+    .unwrap();
+    cache
+        .apply(&[
+            Op::PutFiles(vec![upload]),
+            done("up"),
+            text("up", TextState::Indexed, 1, "wombat notes"),
+        ])
+        .unwrap();
+    let mut reader = mm_cache::open_reader(&path).unwrap();
+    assert!(mm_cache::explorer_files(&mut reader).unwrap().is_empty());
+    assert!(cache.channel_files(&"ch".into()).unwrap().is_empty());
+    assert!(
+        cache
+            .search_file_texts("wombat", None, 10)
+            .unwrap()
+            .is_empty()
+    );
+
+    // Sent: the post claims it, and a search finds it under that post.
+    cache
+        .apply(&[Op::PutPost(post("p9", "ch", &["up"]))])
+        .unwrap();
+    assert_eq!(mm_cache::explorer_files(&mut reader).unwrap().len(), 1);
+    assert_eq!(ids(cache.channel_files(&"ch".into()).unwrap()), ["up"]);
+    let hits = cache.search_file_texts("wombat", None, 10).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].post.as_str(), "p9");
+    assert_eq!(hits[0].channel.as_str(), "ch");
+}
