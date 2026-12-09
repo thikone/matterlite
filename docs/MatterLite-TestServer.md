@@ -7,6 +7,14 @@ data, the expected starting state, how to drive live events, and how to deploy t
 
 The scripts that build and seed the server are in `script/test-server/`.
 
+There are two servers on the VM, seeded with the same accounts and data:
+
+- **Team server** (`https://ubuntu`, `http://ubuntu:8065`): Team Edition built from source, no
+  license. §1–§14 describe it.
+- **Entry server** (`https://ubuntu:8443`, `http://ubuntu:8066`): the official Enterprise
+  Edition image in Docker, running under the free, built-in "Mattermost Entry" license. Use it
+  for licensed features: §16.
+
 ---
 
 ## Contents
@@ -26,6 +34,7 @@ The scripts that build and seed the server are in `script/test-server/`.
 13. [Limitations](#13-limitations)
 14. [Troubleshooting](#14-troubleshooting)
 15. [Open tests that need a licensed server](#15-open-tests-that-need-a-licensed-server)
+16. [Entry server (Enterprise Edition in Docker)](#16-entry-server-enterprise-edition-in-docker)
 
 ---
 
@@ -42,6 +51,7 @@ The scripts that build and seed the server are in `script/test-server/`.
 | Main account | `alice` (in every channel, with unreads and mentions waiting) |
 | Tokens, MFA secret | `ssh andrew@ubuntu cat mm-test-server/credentials.env`; they change on every seed |
 | Reset | `reset.sh`, then `seed.sh` (§10) |
+| Licensed features | The Entry server: `https://ubuntu:8443`, same accounts and data (§16) |
 
 ## 2. Topology
 
@@ -64,6 +74,8 @@ Windows host                                  Ubuntu 26.04 VM (VMware), ssh andr
 - **Host name:** clients must use `ubuntu`, the name in the Windows hosts file. The VM calls
   itself `andrew-ubuntu`, which doesn't resolve from Windows. On the VM, `ubuntu` maps to
   `127.0.1.1`. The server's `SiteURL` is `http://ubuntu:8065` for both URLs (§12).
+- **Entry server:** Docker containers on the same VM (Mattermost on `:8066`, its own
+  PostgreSQL), behind the same nginx on `:8443` (§16).
 - **On the VM:**
 
   | What | Where |
@@ -525,7 +537,7 @@ Neither is set up permanently.
 
 - **Team Edition, unlicensed.** No guest accounts, LDAP, SAML, announcement banners,
   compliance export, read-only channels, data retention, shared channels or other licensed
-  features. MatterLite features that only work with a license wait for one: §15.
+  features. The Entry server (§16) has most of them; the open tests are in §15.
 - **No SSO.** GitLab, Google, Office 365 and OpenID aren't configured; only e-mail/username
   login works (`WebApp §3.4` can't be tested here).
 - **No e-mail.** Password reset and e-mail invites don't arrive (no SMTP). `RequireEmailVerification`
@@ -555,12 +567,13 @@ Neither is set up permanently.
 
 ## 15. Open tests that need a licensed server
 
-These MatterLite features follow the license as the webapp does, so on this unlicensed
-server only their fallback has been seen. They have unit and mock-server tests; the live
-pass waits until a trial license is started (planned once more features are ready; the
-trial contacts Mattermost's licensing service, so it is the owner's call).
+These MatterLite features follow the license as the webapp does, so on the unlicensed Team
+server only their fallback has been seen. They have unit and mock-server tests; run the live
+pass on the Entry server (§16), which is licensed and needs no trial. Checked there over the
+API (2026-12-09): a bookmark and a scheduled post can be created and deleted as alice, and
+`LockTeammateNameDisplay` is among the license features.
 
-| Feature | Built in | Seen here so far | Live test to run with a license |
+| Feature | Built in | Seen on the Team server | Live test to run on the Entry server |
 |---|---|---|---|
 | Channel › **Bookmarks** | M6 step 11 (`M6.md` §11) | The sub-tab is hidden | In Dev as alice: the tab shows; add a link (with and without `https://`, and without a name), edit it, attach a file, move both up and down, copy each, open each (the file in a tab), delete them (confirmed). As bob in the webapp, add and delete one: the list follows live. As a channel member without the bookmark permissions, the actions are gone. Remove every bookmark afterwards. |
 | Activity › **Scheduled** | M4 (`M4.md`, Activity tab) | The "needs a licence" note | With `ScheduledPosts` on: schedule a throwaway post in the webapp, see it listed with its time, delete it from MatterLite. |
@@ -569,3 +582,111 @@ trial contacts Mattermost's licensing service, so it is the owner's call).
 
 After the pass, record the results in the milestone documents named above and remove the
 rows from this table.
+
+## 16. Entry server (Enterprise Edition in Docker)
+
+A second server for licensed features, with the same accounts and data as the Team server. It
+runs the official Enterprise Edition image. Without a license key, Enterprise Edition applies
+**Mattermost Entry**, Mattermost's free tier: most Enterprise Advanced features, with no trial
+and no expiry. Rebuild it from scratch whenever you need a clean server (`RESET=1`).
+
+| | |
+|---|---|
+| URLs | `https://ubuntu:8443` (TLS through nginx, same certificate and CA as §12) and `http://ubuntu:8066` (plain, straight to the container) |
+| REST / WebSocket | `https://ubuntu:8443/api/v4`, `wss://ubuntu:8443/api/v4/websocket`; plain: `http://ubuntu:8066/api/v4`, `ws://ubuntu:8066/api/v4/websocket` |
+| Version | Mattermost **12.2.0** release build (`mattermost/mattermost-enterprise-edition:12.2.0`, build hash `e365ec7415`), not the source commit of the Team server. The web UI is the one in the image |
+| License | `IsLicensed` `true`, `SkuShortName` `entry`, `SkuName` "Mattermost Entry", `IsTrial` `false`, `Users` 100000 |
+| Accounts, data, starting state | As §4–§6. Checked after a seed: `mm_cli bootstrap --login alice` matches §6 exactly |
+| Credentials | `ssh andrew@ubuntu cat mm-entry-server/credentials.env` (its own tokens and MFA secret; same passwords) |
+| `SiteURL` | `http://ubuntu:8066` |
+| Containers | `mm-entry` (Mattermost) and `mm-entry-postgres-1` (PostgreSQL 18), compose project `~/mm-entry/docker-compose.yml` |
+| Storage | Docker volumes `mm-entry_*` (database, config, files, plugins, logs, search indexes) |
+
+```sh
+eval "$(ssh andrew@ubuntu cat mm-entry-server/credentials.env)"
+cargo run -p mm_cli -- https://ubuntu:8443 ping
+MM_PASSWORD=matterlite cargo run -p mm_cli -- https://ubuntu:8443 bootstrap --login alice
+MM_TOKEN=$MM_ALICE_TOKEN cargo run -p mm_cli -- https://ubuntu:8443 events
+```
+
+In MatterLite, add the server as `https://ubuntu:8443`. It is a different server from
+`https://ubuntu` (its own ids, tokens and sessions), so both can be added side by side.
+§8's recipes work unchanged once `API=$MM_SERVER_URL/api/v4` points here: use the credentials
+above.
+
+### What Entry includes
+
+The license features this server reports (`GET /api/v4/license/client?format=old`):
+
+| On | Off |
+|---|---|
+| `GuestAccounts`, `GuestAccountsPermissions`, `LDAP`, `LDAPGroups`, `SAML`, `OpenId`, `GoogleOAuth`, `Office365OAuth`, `Announcement`, `LockTeammateNameDisplay`, `SharedChannels`, `RemoteClusterService`, `OutgoingOAuthConnections`, `MFA`, `MHPNS`, `IDLoadedPushNotifications`, `EmailNotificationContents`, `Metrics` | `DataRetention`, `Compliance`, `MessageExport`, `CustomPermissionsSchemes`, `CustomTermsOfService`, `Cluster`, `Elasticsearch` |
+
+- **Features gated by the license tier** (not by a flag above) work too. Checked: channel
+  bookmarks and scheduled posts (§15).
+- **Off and confirmed:** `GET /data_retention/policy` returns 501
+  (`ent.data_retention.generic.license.error`); `POST /schemes` returns 501.
+- **Configured but not turned on:** guest accounts (`GuestAccountsSettings.Enable` is
+  `false`), LDAP, SAML and OpenID (nothing to connect to). Turn them on in the System Console
+  as a test needs.
+- **History limit:** only the newest **10,000 channel messages**, across all channels, can be
+  viewed or searched. Older posts stay in the database. When a page reaches the limit, post
+  lists carry `first_inaccessible_post_time`. The seed has about 620 posts, so the limit only
+  shows up if you post more than 10,000.
+- **Documented caps not yet enforced:** Boards, Playbooks, Calls, AI and push notification
+  limits ("will take effect in a future release").
+- **No compliance features, no delegated admin roles, no high availability.** For data
+  retention or compliance export, use a real license (below).
+
+**The license.** The server generates the Entry license in memory at startup:
+`"Mattermost Entry is enabled. Unlocking enterprise features."` in the log. It is valid for
+100 days and regenerated on every start and on the daily license reload, so it never lapses.
+The code is `server/channels/app/platform/license.go` (`LoadLicense`) in the Mattermost repo.
+It works only in Enterprise builds; the Team server can't get it.
+
+**A real license** (a trial or one from Mattermost) replaces Entry:
+
+- **Upload:** System Console → Edition and License, or
+  `sudo docker cp <file> mm-entry:/tmp/license && sudo docker exec mm-entry mmctl --local license upload /tmp/license`.
+- **Remove:** `sudo docker exec mm-entry mmctl --local license remove`. The server then runs
+  unlicensed until its next start (`sudo docker restart mm-entry`), which applies Entry again.
+- **After a rebuild:** a license file isn't tied to a server, so a rebuilt server takes the
+  same file again until it expires.
+- **Trials:** starting one from the System Console sends the admin's name and e-mail to
+  Mattermost's licensing service, which decides whether to grant it.
+
+### Operating it
+
+From the MatterLite repository on Windows:
+
+| Task | Command |
+|---|---|
+| Install Docker, start, configure (idempotent; needs `setup.sh` first for the CA and nginx) | `ssh andrew@ubuntu 'bash -s' < script/test-server/entry-setup.sh` |
+| Seed (no-op if already seeded) | `ssh andrew@ubuntu 'TARGET=entry bash -s' < script/test-server/seed.sh` |
+| Rebuild from scratch (deletes the containers and every volume; then seed) | `ssh andrew@ubuntu 'RESET=1 bash -s' < script/test-server/entry-setup.sh` |
+| Another image | `ssh andrew@ubuntu 'MM_IMAGE=mattermost/mattermost-enterprise-edition:<tag> bash -s' < script/test-server/entry-setup.sh`. Going back to an older version needs `RESET=1` |
+| Stop, start, restart | `ssh andrew@ubuntu sudo docker compose -f mm-entry/docker-compose.yml stop` (`start`); `sudo docker restart mm-entry` |
+| Log | `ssh andrew@ubuntu sudo docker logs -f mm-entry` |
+| Admin CLI | `ssh andrew@ubuntu sudo docker exec mm-entry mmctl --local <command>` |
+| SQL | `ssh andrew@ubuntu sudo docker exec -it mm-entry-postgres-1 psql -U mmuser mattermost` |
+| nginx site | `/etc/nginx/sites-available/mattermost-entry` |
+
+- **Settings:** `entry-setup.sh` patches the same settings as §9, apart from `SiteURL`. The
+  database and local mode come from the environment, so the System Console shows them
+  read-only.
+- **No shell in the image.** Use `docker exec mm-entry mmctl …` or `mattermost …`, and
+  `docker cp` for files (plugin bundles, licenses). §11's REST deploy works as is with the
+  Entry admin token.
+- **Diagnostics:** unlike the source build, the release image sends anonymous usage
+  statistics to Mattermost (`LogSettings.EnableDiagnostics` `true`, the default). To turn
+  them off: `mmctl --local config set LogSettings.EnableDiagnostics false`.
+- **Resources:** about 450 MB of RAM for both containers, about 3 GB of images and 340 MB of
+  volumes after a seed. The VM disk was 90 % full after the install (9.6 GB free): see §14's
+  "Disk full" row and `sudo docker system prune`.
+
+| Problem | Fix |
+|---|---|
+| `Run setup.sh first` | `entry-setup.sh` reuses the certificate and nginx from `setup.sh` |
+| 502 on `:8443` | The container is down or still starting: `sudo docker ps`, `sudo docker logs mm-entry` |
+| `Already seeded` | Rebuild with `RESET=1`, then seed |
+| `License: IsLicensed=false` after setup | An image without Entry (a Team Edition image, or a version before Entry) |
