@@ -7609,8 +7609,7 @@ mod movement {
 }
 
 mod model {
-    // Vim's operations on the model (M6 step 12b).
-    #[path = "../EditorView_vim_model.rs"]
+    // Vim's operations on the model (M6 step 12b), in `src/model/vim_ops.rs`.
     mod vim_ops;
 
     use std::collections::{HashMap, HashSet};
