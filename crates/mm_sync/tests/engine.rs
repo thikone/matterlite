@@ -744,17 +744,19 @@ async fn an_upload_is_kept_locally_indexed_and_goes_with_the_post() {
         .join("notes.txt");
     assert_eq!(std::fs::read(&local).unwrap(), b"hello notes");
     // Its text goes to the content index (the mock's file info has no chat).
+    until(
+        &engine,
+        |event| matches!(event, Event::FileIndexed(id) if id.as_str() == "upload1"),
+    )
+    .await;
     let mut reader =
         mm_cache::open_reader(&account_dir(&server, dir.path()).join("cache.sqlite")).unwrap();
-    let deadline = std::time::Instant::now() + WAIT;
-    while mm_cache::text_coverage(&mut reader, None).unwrap().indexed != 1 {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "the upload's text wasn't indexed"
-        );
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    // Searches find it once it is in a post, not while it is only an attachment chip.
+    // Searches and coverage count it once it is in a post, not while it is only an
+    // attachment chip.
+    assert_eq!(
+        mm_cache::text_coverage(&mut reader, None).unwrap().indexed,
+        0
+    );
     assert!(
         mm_cache::search_file_texts(&mut reader, "hello", None, 5)
             .unwrap()

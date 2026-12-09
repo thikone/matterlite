@@ -242,7 +242,7 @@ pub(crate) fn coverage(
     let rows: Vec<Count> = diesel::sql_query(
         "SELECT f.dl_state AS dl_state, t.state AS text_state, COUNT(*) AS files
          FROM files f LEFT JOIN file_texts t ON t.file_id = f.id
-         WHERE f.dl_state != 'gone' AND (? IS NULL OR f.channel_id = ?)
+         WHERE f.dl_state != 'gone' AND f.post_id != '' AND (? IS NULL OR f.channel_id = ?)
          GROUP BY f.dl_state, t.state",
     )
     .bind::<Nullable<Text>, _>(channel.map(ChannelId::as_str))

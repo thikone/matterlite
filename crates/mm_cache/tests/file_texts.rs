@@ -309,6 +309,11 @@ fn uploads_show_once_they_are_in_a_post() {
             .is_empty()
     );
 
+    assert_eq!(
+        mm_cache::text_coverage(&mut reader, None).unwrap().indexed,
+        0
+    );
+
     // Sent: the post claims it, and a search finds it under that post.
     cache
         .apply(&[Op::PutPost(post("p9", "ch", &["up"]))])
@@ -319,4 +324,8 @@ fn uploads_show_once_they_are_in_a_post() {
     assert_eq!(hits.len(), 1);
     assert_eq!(hits[0].post.as_str(), "p9");
     assert_eq!(hits[0].channel.as_str(), "ch");
+    assert_eq!(
+        mm_cache::text_coverage(&mut reader, None).unwrap().indexed,
+        1
+    );
 }
