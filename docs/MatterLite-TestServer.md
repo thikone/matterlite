@@ -25,6 +25,7 @@ The scripts that build and seed the server are in `script/test-server/`.
 12. [HTTPS and WSS](#12-https-and-wss)
 13. [Limitations](#13-limitations)
 14. [Troubleshooting](#14-troubleshooting)
+15. [Open tests that need a licensed server](#15-open-tests-that-need-a-licensed-server)
 
 ---
 
@@ -524,7 +525,7 @@ Neither is set up permanently.
 
 - **Team Edition, unlicensed.** No guest accounts, LDAP, SAML, announcement banners,
   compliance export, read-only channels, data retention, shared channels or other licensed
-  features.
+  features. MatterLite features that only work with a license wait for one: §15.
 - **No SSO.** GitLab, Google, Office 365 and OpenID aren't configured; only e-mail/username
   login works (`WebApp §3.4` can't be tested here).
 - **No e-mail.** Password reset and e-mail invites don't arrive (no SMTP). `RequireEmailVerification`
@@ -551,3 +552,20 @@ Neither is set up permanently.
 | 413 on upload through https | Above nginx's `client_max_body_size` (110M); use `:8065` or raise it in `/etc/nginx/sites-available/mattermost` |
 | Web UI blank after a source update | Rebuild the web UI: `REBUILD=1 … setup.sh` |
 | Disk full | `df -h /` on the VM; Go caches are in `~/go` and `~/.cache/go-build` |
+
+## 15. Open tests that need a licensed server
+
+These MatterLite features follow the license as the webapp does, so on this unlicensed
+server only their fallback has been seen. They have unit and mock-server tests; the live
+pass waits until a trial license is started (planned once more features are ready; the
+trial contacts Mattermost's licensing service, so it is the owner's call).
+
+| Feature | Built in | Seen here so far | Live test to run with a license |
+|---|---|---|---|
+| Channel › **Bookmarks** | M6 step 11 (`M6.md` §11) | The sub-tab is hidden | In Dev as alice: the tab shows; add a link (with and without `https://`, and without a name), edit it, attach a file, move both up and down, copy each, open each (the file in a tab), delete them (confirmed). As bob in the webapp, add and delete one: the list follows live. As a channel member without the bookmark permissions, the actions are gone. Remove every bookmark afterwards. |
+| Activity › **Scheduled** | M4 (`M4.md`, Activity tab) | The "needs a licence" note | With `ScheduledPosts` on: schedule a throwaway post in the webapp, see it listed with its time, delete it from MatterLite. |
+| **Edit time limit** (`PostEditTimeLimit`) | M4 (`M4.md`, post actions) | No limit (enforced only with a license) | Set a short limit (e.g. 60 s) in the System Console: Edit disappears from my posts older than that. Restore `-1` afterwards. |
+| **Locked name format** (`LockTeammateNameDisplay`) | M2 (name format) | The personal setting always wins | Lock the teammate name display in the System Console: names follow `TeammateNameDisplay` whatever my display setting is. Unlock afterwards. |
+
+After the pass, record the results in the milestone documents named above and remove the
+rows from this table.
