@@ -11,12 +11,17 @@
 //! Code and text have line numbers and scroll sideways (Shift+wheel, ←/→). Ctrl+F opens a find
 //! bar (Enter or ↓ for the next match, ↑ for the previous, Esc to close), Ctrl+G a "go to
 //! line" field. A click on a link in a rendered document is [`FileViewEvent::OpenLink`].
+//!
+//! With Vim mode on (`text_editing.vim_mode_enabled`), editing starts in Normal mode and the
+//! keys are Vim's ([`vim_handler`]); the header shows the mode.
 
 use std::path::{Path, PathBuf};
 
+use ml_editor::vim_registers::{VimSettings, mode_label};
 use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView};
 use rangemap::RangeSet;
 use string_offset::CharOffset;
+use vim::vim::{Direction, VimMode, VimModel, VimSubscriber as _};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::color::internal_colors;
 use warp_editor::content::version::BufferVersion;
@@ -37,7 +42,7 @@ use warpui::elements::{
     Scrollable, ScrollableElement, ScrollbarWidth, Shrinkable, Text,
 };
 use warpui::event::ModifiersState;
-use warpui::keymap::FixedBinding;
+use warpui::keymap::{FixedBinding, Keystroke};
 use warpui::platform::Cursor;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::units::Pixels;
@@ -59,9 +64,18 @@ const CODE_GUTTER: f32 = 8.;
 const SCROLLBAR_WIDTH: ScrollbarWidth = ScrollbarWidth::Auto;
 /// Keymap context while the file is being edited: the arrows move the cursor.
 const EDITING: &str = "FileViewEditing";
+/// Keymap contexts while editing with Vim mode on, and in its Normal and Visual modes.
+const VIM: &str = "Vim";
+const VIM_NORMAL: &str = "VimNormalMode";
+const VIM_VISUAL: &str = "VimVisualMode";
+
+#[path = "vim_handler.rs"]
+mod vim_handler;
 
 pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
+
+    ml_editor::vim_registers::init(app);
 
     app.register_fixed_bindings([
         FixedBinding::new("cmdorctrl-c", FileViewAction::Copy, id!("FileView")),
@@ -121,12 +135,48 @@ pub fn init(app: &mut AppContext) {
             id!("FileView") & id!(EDITING),
         )
     };
+    // Keys the Vim state machine takes in place of the plain editing action.
+    let plain = |keys: &str, key: EditKey| {
+        FixedBinding::new(
+            keys,
+            FileViewAction::Key(key),
+            id!("FileView") & id!(EDITING) & !id!(VIM),
+        )
+    };
+    let vim = |keys: &str, keystroke: &'static str| {
+        FixedBinding::new(
+            keys,
+            FileViewAction::VimKey(keystroke),
+            id!("FileView") & id!(EDITING) & id!(VIM),
+        )
+    };
+    let vim_normal_or_visual = |keys: &str, keystroke: &'static str| {
+        FixedBinding::new(
+            keys,
+            FileViewAction::VimKey(keystroke),
+            id!("FileView") & id!(EDITING) & (id!(VIM_NORMAL) | id!(VIM_VISUAL)),
+        )
+    };
     app.register_fixed_bindings([
-        editing("backspace", EditKey::Backspace),
-        editing("delete", EditKey::Delete),
-        editing("enter", EditKey::Enter),
-        editing("tab", EditKey::Tab),
-        editing("shift-tab", EditKey::ShiftTab),
+        plain("backspace", EditKey::Backspace),
+        plain("delete", EditKey::Delete),
+        plain("enter", EditKey::Enter),
+        plain("tab", EditKey::Tab),
+        plain("shift-tab", EditKey::ShiftTab),
+        vim("backspace", "backspace"),
+        vim("delete", "delete"),
+        vim("enter", "enter"),
+        vim("tab", "tab"),
+        vim("shift-tab", "shift-tab"),
+        vim("escape", "escape"),
+        vim("ctrl-[", "escape"),
+        vim_normal_or_visual("ctrl-d", "ctrl-d"),
+        vim_normal_or_visual("ctrl-u", "ctrl-u"),
+        FixedBinding::new(
+            "ctrl-r",
+            FileViewAction::Key(EditKey::Redo),
+            id!("FileView") & id!(EDITING) & id!(VIM_NORMAL),
+        ),
         editing("left", EditKey::Left),
         editing("right", EditKey::Right),
         editing("up", EditKey::Up),
@@ -192,6 +242,10 @@ pub enum FileViewAction {
     Type(String),
     /// An editing key.
     Key(EditKey),
+    /// Characters typed in Vim mode, for the Vim state machine.
+    VimTyped(String),
+    /// A key the Vim state machine takes (`escape`, `enter`, `ctrl-d`, …).
+    VimKey(&'static str),
     /// "Discard changes": the file as it is on disk again, read-only.
     Discard,
     /// "Send as new version": the host uploads the text and posts it.
@@ -256,6 +310,12 @@ pub struct FileView {
     horizontal_scroll_state: ScrollStateHandle,
     find: Option<Find>,
     go_to_line: Option<ViewHandle<SearchBarView>>,
+    /// Vim mode's state machine (used while editing with Vim mode on).
+    vim: ModelHandle<VimModel>,
+    /// The direction of the last `/`, `?`, `*` or `#`, for `n` and `N`.
+    last_search_direction: Direction,
+    /// `*` or `#` waits for the search to finish to jump: forward or not.
+    vim_jump_pending: Option<bool>,
 }
 
 impl FileView {
@@ -281,6 +341,7 @@ impl FileView {
             me.update_styles(ctx);
             ctx.notify();
         });
+        ctx.subscribe_to_model(&VimSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
 
         Self {
             path,
@@ -302,7 +363,26 @@ impl FileView {
             horizontal_scroll_state: Default::default(),
             find: None,
             go_to_line: None,
+            vim: Self::add_vim(ctx),
+            last_search_direction: Direction::Forward,
+            vim_jump_pending: None,
         }
+    }
+
+    /// Vim's state machine; its events edit the model on screen.
+    fn add_vim(ctx: &mut ViewContext<Self>) -> ModelHandle<VimModel> {
+        let vim = ctx.add_model(|_| VimModel::new());
+        ctx.subscribe_to_model(&vim, |me, handle, event, ctx| {
+            me.handle_vim_event(handle, event, ctx);
+            me.report_edited(ctx);
+        });
+        vim
+    }
+
+    /// The Vim mode while editing with Vim mode on; otherwise none.
+    pub fn vim_mode(&self, app: &AppContext) -> Option<VimMode> {
+        (VimSettings::as_ref(app).vim_mode_enabled() && self.is_editing(app))
+            .then(|| self.vim.as_ref(app).state().mode)
     }
 
     /// A view for a file that isn't on disk yet: `message` until it is opened again.
@@ -328,6 +408,9 @@ impl FileView {
             horizontal_scroll_state: Default::default(),
             find: None,
             go_to_line: None,
+            vim: Self::add_vim(ctx),
+            last_search_direction: Direction::Forward,
+            vim_jump_pending: None,
         }
     }
 
@@ -354,7 +437,13 @@ impl FileView {
         };
         let searcher = ctx.add_model(|ctx| Searcher::new(buffer, selection, ctx));
         ctx.subscribe_to_model(&searcher, |me, _, event, ctx| match event {
-            SearchEvent::Updated | SearchEvent::SelectedResultChanged => me.show_matches(ctx),
+            SearchEvent::Updated => {
+                me.show_matches(ctx);
+                if let Some(forward) = me.vim_jump_pending.take() {
+                    me.vim_search_step(forward, ctx);
+                }
+            }
+            SearchEvent::SelectedResultChanged => me.show_matches(ctx),
             SearchEvent::InvalidQuery => ctx.notify(),
         });
         let bar = ctx.add_typed_action_view(|ctx| {
@@ -380,6 +469,11 @@ impl FileView {
                         searcher.set_query(query, ctx);
                     });
                 }
+            }
+            // Vim: Enter takes the cursor to the match and back to the text.
+            SearchBarEvent::Submit if me.vim_mode(ctx).is_some() => {
+                me.vim_go_to_match(ctx);
+                ctx.focus_self();
             }
             SearchBarEvent::Submit => me.find_step(true, ctx),
             SearchBarEvent::Navigate(key) => match key {
@@ -513,10 +607,17 @@ impl FileView {
         let Some(model) = self.active_model().cloned() else {
             return;
         };
+        // Vim's `:12`: the cursor on the line's first non-blank; otherwise the line selected.
+        let vim = self.vim_mode(ctx).is_some();
         model.update(ctx, |model, ctx| {
             let start = model.line_start(line, ctx);
-            model.select_line_at(start, ctx);
-            model.end_selection(ctx);
+            if vim {
+                model.cursor_at(start, ctx);
+                model.vim_move_to_first_nonwhitespace(false, ctx);
+            } else {
+                model.select_line_at(start, ctx);
+                model.end_selection(ctx);
+            }
             model.show_range(start..start, ctx);
         });
         ctx.notify();
@@ -562,6 +663,19 @@ impl FileView {
             self.toggle_raw(ctx);
         }
         self.with_active_model(ctx, |model, _| model.set_editing(true));
+        if self.vim_mode(ctx).is_some() {
+            // Vim starts in Normal mode, at the top unless a place in the text was clicked (a
+            // loaded file has its cursor at the end).
+            self.with_active_model(ctx, |model, ctx| {
+                let end = model.content().as_ref(ctx).max_charoffset();
+                if model.selection_is_single_cursor(ctx)
+                    && model.selection_head(ctx) + CharOffset::from(1) >= end
+                {
+                    model.jump_to_line_column(0, None, ctx);
+                }
+            });
+            self.vim_escape(ctx);
+        }
         ctx.focus_self();
         ctx.notify();
     }
@@ -873,6 +987,20 @@ impl FileView {
         let mut buttons = Flex::row()
             .with_spacing(6.)
             .with_cross_axis_alignment(CrossAxisAlignment::Center);
+        if let Some(mode) = self.vim_mode(app)
+            && VimSettings::as_ref(app).shows_status()
+        {
+            let label = mode_label(mode, self.vim.as_ref(app).state().showcmd);
+            buttons.add_child(
+                Container::new(
+                    Text::new_inline(label, appearance.monospace_font_family(), size - 1.)
+                        .with_color(theme.accent().into_solid())
+                        .finish(),
+                )
+                .with_margin_right(6.)
+                .finish(),
+            );
+        }
         if self.kind == FileViewKind::Markdown && matches!(self.content, Content::Document { .. }) {
             let label = if self.showing_raw { "Rendered" } else { "Raw" };
             buttons.add_child(button(
@@ -1000,13 +1128,24 @@ impl FileView {
             ..Default::default()
         };
         let render_state = model.as_ref(app).render_state().clone();
+        let vim_mode = self.vim_mode(app);
+        // Render offsets are one less than buffer offsets (Warp's code editor does the same).
+        let vim_visual_tails = match vim_mode {
+            Some(_) => model
+                .as_ref(app)
+                .vim_visual_tails()
+                .iter()
+                .map(|tail| num_traits::SaturatingSub::saturating_sub(tail, &CharOffset::from(1)))
+                .collect(),
+            None => Vec::new(),
+        };
         let rich_text = RichTextElement::<Self>::new(
             render_state.clone(),
             self.self_handle.clone(),
             display_options,
             self.display_state.clone(),
-            None,
-            Vec::new(),
+            vim_mode,
+            vim_visual_tails,
         );
         if is_code {
             // Line numbers, and sideways scrolling for long lines.
@@ -1066,6 +1205,18 @@ impl View for FileView {
         let mut context = Self::default_keymap_context();
         if self.is_editing(app) {
             context.set.insert(EDITING);
+        }
+        if let Some(mode) = self.vim_mode(app) {
+            context.set.insert(VIM);
+            match mode {
+                VimMode::Normal => {
+                    context.set.insert(VIM_NORMAL);
+                }
+                VimMode::Visual(_) => {
+                    context.set.insert(VIM_VISUAL);
+                }
+                VimMode::Insert | VimMode::Replace => {}
+            }
         }
         context
     }
@@ -1131,6 +1282,7 @@ impl TypedActionView for FileView {
                 self.with_active_model(ctx, |model, ctx| model.select_line_at(offset, ctx));
             }
             FileViewAction::SelectionEnd => {
+                self.vim_maybe_enforce_cursor_line_cap(ctx);
                 self.selecting = false;
                 self.with_active_model(ctx, |model, ctx| model.end_selection(ctx));
             }
@@ -1172,7 +1324,20 @@ impl TypedActionView for FileView {
             FileViewAction::Key(key) => {
                 let key = *key;
                 self.with_active_model(ctx, |model, ctx| model.edit(key, ctx));
+                self.vim_maybe_enforce_cursor_line_cap(ctx);
                 self.report_edited(ctx);
+            }
+            FileViewAction::VimTyped(text) => {
+                let text = text.clone();
+                self.vim_user_insert(&text, ctx);
+                // A key may only change what is pending ("2d"), which the header shows.
+                ctx.notify();
+            }
+            FileViewAction::VimKey(keystroke) => {
+                if let Ok(keystroke) = Keystroke::parse(keystroke) {
+                    self.vim_keystroke(&keystroke, ctx);
+                }
+                ctx.notify();
             }
             FileViewAction::Discard => self.discard(ctx),
             FileViewAction::SendNewVersion => {
@@ -1233,15 +1398,22 @@ impl RichTextAction<FileView> for FileViewAction {
         }
     }
 
+    // Typed text reaches this element even while the find bar inside the view has focus; only
+    // the focused text takes it.
     fn user_typed(text: String, view: &WeakViewHandle<FileView>, app: &AppContext) -> Option<Self> {
-        view.upgrade(app)?
-            .as_ref(app)
-            .is_editing(app)
+        let view = view.upgrade(app)?;
+        (view.is_focused(app) && view.as_ref(app).is_editing(app))
             .then_some(FileViewAction::Type(text))
     }
 
-    fn vim_user_typed(_: String, _: &WeakViewHandle<FileView>, _: &AppContext) -> Option<Self> {
-        None
+    fn vim_user_typed(
+        text: String,
+        view: &WeakViewHandle<FileView>,
+        app: &AppContext,
+    ) -> Option<Self> {
+        let view = view.upgrade(app)?;
+        (view.is_focused(app) && view.as_ref(app).vim_mode(app).is_some())
+            .then_some(FileViewAction::VimTyped(text))
     }
 
     fn left_mouse_down(

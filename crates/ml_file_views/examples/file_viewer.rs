@@ -7,7 +7,8 @@
 //! ```
 //!
 //! Without arguments it opens the repository README and this crate's view source. Ctrl+1…9
-//! switch files. Set `MATTERLITE_THEME` to a theme name (e.g. `dracula`) to try another theme.
+//! switch files. Set `MATTERLITE_THEME` to a theme name (e.g. `dracula`) to try another theme,
+//! and `MATTERLITE_VIM` (any value) to edit with Vim mode on.
 
 use std::path::PathBuf;
 
@@ -198,6 +199,12 @@ fn main() -> anyhow::Result<()> {
         // The find bar's text field.
         ml_editor::init(ctx);
         ml_file_views::init(ctx);
+        if std::env::var_os("MATTERLITE_VIM").is_some() {
+            use settings::Setting as _;
+            ml_editor::vim_registers::VimSettings::handle(ctx).update(ctx, |settings, ctx| {
+                let _ = settings.vim_mode.set_value(true, ctx);
+            });
+        }
 
         use warpui::keymap::macros::*;
         ctx.register_fixed_bindings((1..=9).map(|number| {

@@ -51,8 +51,8 @@ routing are adapted from Warp's app code.
 
 > **M6 status** ([M6.md](M6.md) step 4): horizontal scrolling, line numbers, find, go to
 > line, clicking links, the image lightbox and the external-app fallback ("Open with app",
-> "Save as…") are done. Highlighting inside document code blocks, editing and Vim mode are
-> still open (editing is M6 step 6, Vim step 12).
+> "Save as…") are done; so are editing (step 6) and Vim mode (step 12a). Highlighting inside
+> document code blocks is still open.
 
 | Missing | Notes | Warp source | Size there |
 |---|---|---|---:|

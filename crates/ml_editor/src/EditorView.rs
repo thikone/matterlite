@@ -83,6 +83,7 @@ pub fn init(ctx: &mut AppContext) {
 
     EditorSettings::register(ctx);
     SelectionSettings::register(ctx);
+    crate::vim_registers::init(ctx);
 
     ctx.register_fixed_bindings(vec![
         // Below are default bindings that are similar to the behavior in all other text editors.

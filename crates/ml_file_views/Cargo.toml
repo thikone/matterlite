@@ -8,13 +8,18 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+itertools.workspace = true
 languages.workspace = true
 log.workspace = true
+ml_editor.workspace = true
 ml_workspace.workspace = true
+num-traits.workspace = true
 pathfinder_color.workspace = true
 rangemap.workspace = true
 string-offset.workspace = true
 syntax_tree.workspace = true
+vec1.workspace = true
+vim.workspace = true
 warp_core.workspace = true
 warp_editor.workspace = true
 warp_util.workspace = true
@@ -23,7 +28,6 @@ warpui.workspace = true
 [dev-dependencies]
 anyhow.workspace = true
 env_logger.workspace = true
-ml_editor.workspace = true
 ml_themes.workspace = true
 rust-embed.workspace = true
 settings.workspace = true

@@ -38,6 +38,10 @@ pub enum DocumentFormat {
     PlainText,
 }
 
+#[path = "vim_model.rs"]
+mod vim_model;
+pub use vim_model::{CaseTransform, LineBound};
+
 #[derive(Clone, Copy, Debug)]
 pub enum FileViewModelEvent {
     /// New syntax highlighting is ready; repaint.
@@ -55,6 +59,8 @@ pub struct FileViewModel {
     editing: bool,
     /// The user changed the text since it was loaded (or saved).
     edited: bool,
+    /// Where Vim's Visual mode started, one per cursor.
+    vim_visual_tails: Vec<CharOffset>,
 }
 
 /// An editing key ([`FileViewModel::edit`]).
@@ -143,6 +149,7 @@ impl FileViewModel {
             format,
             editing: false,
             edited: false,
+            vim_visual_tails: Vec::new(),
         }
     }
 

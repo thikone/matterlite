@@ -2,13 +2,24 @@
 
 use std::fs;
 
+use settings::Setting as _;
 use warpui::platform::WindowStyle;
 use warpui::{App, ViewHandle};
+use warpui_extras::user_preferences::in_memory::InMemoryPreferences;
 
 use super::*;
 
 fn initialize_app(app: &mut App) {
+    app.add_singleton_model(|_| {
+        settings::PublicPreferences::new(Box::<InMemoryPreferences>::default())
+    });
+    app.add_singleton_model(|_| {
+        settings::PrivatePreferences::new(Box::<InMemoryPreferences>::default())
+    });
+    app.add_singleton_model(|_| settings::SettingsManager::default());
     app.add_singleton_model(|_| Appearance::mock());
+    // The find bar's text field.
+    app.update(ml_editor::init);
     app.update(init);
 }
 
@@ -99,5 +110,249 @@ fn files_that_are_not_text_get_a_placeholder() {
                 assert!(view.active_model().is_none());
             });
         }
+    });
+}
+
+fn set_vim_mode(app: &mut App, on: bool) {
+    app.update(|ctx| {
+        VimSettings::handle(ctx).update(ctx, |settings, ctx| {
+            settings.vim_mode.set_value(on, ctx).unwrap();
+        })
+    });
+}
+
+/// A code file open for editing.
+fn edit_code(app: &mut App, dir: &Path, text: &str) -> ViewHandle<FileView> {
+    let path = dir.join("notes.txt");
+    fs::write(&path, text).unwrap();
+    let view = open(app, &path);
+    view.update(app, |view, ctx| {
+        view.handle_action(&FileViewAction::Edit, ctx)
+    });
+    view
+}
+
+fn typed(app: &mut App, view: &ViewHandle<FileView>, keys: &str) {
+    view.update(app, |view, ctx| {
+        view.handle_action(&FileViewAction::VimTyped(keys.to_owned()), ctx)
+    });
+}
+
+fn key(app: &mut App, view: &ViewHandle<FileView>, keystroke: &'static str) {
+    view.update(app, |view, ctx| {
+        view.handle_action(&FileViewAction::VimKey(keystroke), ctx)
+    });
+}
+
+fn text(app: &App, view: &ViewHandle<FileView>) -> String {
+    view.read(app, |view, ctx| view.text(ctx).unwrap())
+}
+
+fn mode(app: &App, view: &ViewHandle<FileView>) -> Option<VimMode> {
+    view.read(app, |view, ctx| view.vim_mode(ctx))
+}
+
+#[test]
+fn vim_editing_starts_in_normal_mode_and_takes_vim_commands() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        set_vim_mode(&mut app, true);
+        let dir = tempfile::tempdir().unwrap();
+        let view = edit_code(
+            &mut app,
+            dir.path(),
+            "one
+two
+three
+",
+        );
+
+        assert_eq!(mode(&app, &view), Some(VimMode::Normal));
+        view.read(&app, |view, ctx| {
+            let context = view.keymap_context(ctx);
+            assert!(context.set.contains(VIM) && context.set.contains(VIM_NORMAL));
+        });
+
+        typed(&mut app, &view, "dd");
+        assert_eq!(
+            text(&app, &view),
+            "two
+three
+"
+        );
+        view.read(&app, |view, ctx| assert!(view.is_edited(ctx)));
+
+        typed(&mut app, &view, "u");
+        assert_eq!(
+            text(&app, &view),
+            "one
+two
+three
+"
+        );
+
+        // Yank the first line and put it below; delete a word on the last.
+        typed(&mut app, &view, "ggyyp");
+        assert_eq!(
+            text(&app, &view),
+            "one
+one
+two
+three
+"
+        );
+        // `G` lands on the empty line after the final newline (as in Warp), so `k` first.
+        typed(&mut app, &view, "Gkdw");
+        assert!(!text(&app, &view).contains("three"));
+    });
+}
+
+#[test]
+fn vim_insert_visual_and_back_to_normal() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        set_vim_mode(&mut app, true);
+        let dir = tempfile::tempdir().unwrap();
+        let view = edit_code(
+            &mut app,
+            dir.path(),
+            "alpha
+beta
+gamma
+",
+        );
+
+        typed(&mut app, &view, "A");
+        assert_eq!(mode(&app, &view), Some(VimMode::Insert));
+        typed(&mut app, &view, "!");
+        key(&mut app, &view, "escape");
+        assert_eq!(mode(&app, &view), Some(VimMode::Normal));
+        assert_eq!(
+            text(&app, &view),
+            "alpha!
+beta
+gamma
+"
+        );
+
+        // Two lines in Visual line mode, deleted.
+        typed(&mut app, &view, "Vj");
+        assert!(matches!(mode(&app, &view), Some(VimMode::Visual(_))));
+        typed(&mut app, &view, "d");
+        assert_eq!(mode(&app, &view), Some(VimMode::Normal));
+        assert_eq!(
+            text(&app, &view),
+            "gamma
+"
+        );
+
+        // A new line below, typed into.
+        typed(&mut app, &view, "onew");
+        key(&mut app, &view, "escape");
+        assert_eq!(
+            text(&app, &view),
+            "gamma
+new
+"
+        );
+    });
+}
+
+#[test]
+fn without_vim_mode_keys_are_plain_editing() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let dir = tempfile::tempdir().unwrap();
+        let view = edit_code(
+            &mut app,
+            dir.path(),
+            "one
+",
+        );
+
+        assert_eq!(mode(&app, &view), None);
+        view.read(&app, |view, ctx| {
+            assert!(!view.keymap_context(ctx).set.contains(VIM));
+        });
+        // The element sends typed text as plain typing then.
+        let weak = view.downgrade();
+        app.read(|ctx| {
+            assert!(FileViewAction::vim_user_typed("x".into(), &weak, ctx).is_none());
+            assert!(FileViewAction::user_typed("x".into(), &weak, ctx).is_some());
+        });
+
+        // Turned on while editing: Vim's keys from then on (Insert until Esc).
+        set_vim_mode(&mut app, true);
+        assert!(mode(&app, &view).is_some());
+    });
+}
+
+fn cursor(app: &App, view: &ViewHandle<FileView>) -> usize {
+    view.read(app, |view, ctx| {
+        view.active_model()
+            .unwrap()
+            .as_ref(ctx)
+            .selection_head(ctx)
+            .as_usize()
+    })
+}
+
+#[test]
+fn vim_search_moves_the_cursor_from_match_to_match() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        set_vim_mode(&mut app, true);
+        let dir = tempfile::tempdir().unwrap();
+        let view = edit_code(&mut app, dir.path(), "one\ngreet a\ngreet b\n");
+
+        typed(&mut app, &view, "/");
+        let bar = view.read(&app, |view, _| view.find.as_ref().unwrap().bar.clone());
+        bar.update(&mut app, |bar, ctx| bar.set_query("greet", ctx));
+        for _ in 0..100 {
+            let count = view.read(&app, |view, ctx| {
+                view.find
+                    .as_ref()
+                    .unwrap()
+                    .searcher
+                    .as_ref(ctx)
+                    .match_count()
+            });
+            if count == 2 {
+                break;
+            }
+            warpui::r#async::Timer::after(std::time::Duration::from_millis(10)).await;
+        }
+        let selected = |app: &App| {
+            view.read(app, |view, ctx| {
+                view.find
+                    .as_ref()
+                    .unwrap()
+                    .searcher
+                    .as_ref(ctx)
+                    .selected_match_range()
+            })
+        };
+        let first = selected(&app).unwrap();
+
+        // Enter in the find bar: the cursor on the match, back in the text. (Cursor offsets
+        // are one less than the searcher's buffer offsets.)
+        bar.update(&mut app, |bar, ctx| bar.focus(ctx));
+        // Typed text reaches the text's element too; with the bar focused it isn't taken.
+        let weak = view.downgrade();
+        app.read(|ctx| {
+            assert!(FileViewAction::vim_user_typed("x".into(), &weak, ctx).is_none());
+            assert!(FileViewAction::user_typed("x".into(), &weak, ctx).is_none());
+        });
+        bar.update(&mut app, |_, ctx| ctx.emit(SearchBarEvent::Submit));
+        assert!(view.read(&app, |_, ctx| view.is_focused(ctx)));
+        assert_eq!(cursor(&app, &view) + 1, first.start.as_usize());
+
+        // `n`: the next match.
+        typed(&mut app, &view, "n");
+        let second = selected(&app).unwrap();
+        assert!(second.start > first.start);
+        assert_eq!(cursor(&app, &view) + 1, second.start.as_usize());
+        // Nothing was typed into the text.
+        view.read(&app, |view, ctx| assert!(!view.is_edited(ctx)));
     });
 }

@@ -2,7 +2,6 @@
 // Derived from warp-terminal `crates/vim/src/vim.rs` @ 5bb7bcc6a — adapted for MatterLite.
 // Original: Copyright (C) 2020-2026 Denver Technologies, Inc.
 
-use warp_core::safe_info;
 use warpui_core::keymap::Keystroke;
 use warpui_core::{Entity, ModelContext, ModelHandle, ViewContext};
 
@@ -2001,10 +2000,8 @@ where
         event: &VimEvent,
         ctx: &mut ViewContext<Self>,
     ) {
-        safe_info!(
-            safe: ("Handling vim event, count {:?}", event.count),
-            full: ("Handling vim event type {:?}, count {:?}", event.event_type, event.count)
-        );
+        // MatterLite: never the event itself, which carries typed text (chat messages).
+        log::trace!("Handling vim event, count {:?}", event.count);
         match &event.event_type {
             VimEventType::InsertChar(c) => self.insert_char(*c, ctx),
             VimEventType::Navigate(motion) => match motion {

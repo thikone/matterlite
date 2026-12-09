@@ -4951,6 +4951,7 @@ dependencies = [
  "string-offset",
  "sum_tree",
  "vec1",
+ "vim",
  "warp_core",
  "warp_editor",
  "warp_errors",
@@ -4985,11 +4986,13 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "env_logger",
+ "itertools 0.14.0",
  "languages",
  "log",
  "ml_editor",
  "ml_themes",
  "ml_workspace",
+ "num-traits",
  "pathfinder_color",
  "rangemap",
  "rust-embed",
@@ -4997,6 +5000,8 @@ dependencies = [
  "string-offset",
  "syntax_tree",
  "tempfile",
+ "vec1",
+ "vim",
  "warp_core",
  "warp_editor",
  "warp_util",
@@ -9045,7 +9050,6 @@ dependencies = [
  "log",
  "string-offset",
  "unindent",
- "warp_core",
  "warpui_core",
 ]
 

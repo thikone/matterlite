@@ -1635,9 +1635,10 @@ everywhere).
 - Vim mode was removed from `ml_editor` during the extraction. Bringing it back means porting
   Warp's `VimHandler` implementation for `EditorView` and the vim parts of the editor model
   (`app/src/editor/view/mod.rs`, `view/model/mod.rs`, in import commit `79a4f9f`) on top of
-  the `vim` crate, which is already in the workspace. Then expose it as a setting. Planned as
-  an opt-in for the multi-line composers around M6, shared with the code editor's Vim mode;
-  features, Warp locations, the Esc/Enter rules for the composer and the plan are in
+  the `vim` crate, which is already in the workspace. The file editor has it since M6 step 12a
+  (setting `text_editing.vim_mode_enabled`, shared settings and registers in
+  `ml_editor::vim_registers`); the multi-line composers are step 12b. Features, Warp
+  locations, the Esc/Enter rules for the composer and the plan are in
   [`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md).
 - **Collaborative drafts** (optional, M10): the user invites channel members to see and edit an
   unsent message together; the owner sends the result as a normal post. Needs a small server

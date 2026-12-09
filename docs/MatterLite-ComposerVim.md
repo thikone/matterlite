@@ -12,6 +12,10 @@ code back from Warp.
   composer and the code editor.
 - **Scope:** only multi-line editors that opt in, never single-line fields.
 
+**Status (M6 step 12a, [`M6.md`](M6.md)):** the file editor has Vim mode, with the shared
+settings and registers in `ml_editor::vim_registers` (§6, one setting). The composers are
+step 12b and still follow the plan below.
+
 Related: [`MatterLite.md`](MatterLite.md) §13 (composer), §14 (file viewers),
 [`MatterLite-Collaborate.md`](MatterLite-Collaborate.md) (collaborative drafts).
 
@@ -80,7 +84,7 @@ The code is in three layers. Only the first is in MatterLite today.
 |---|---|---:|---|
 | **Vim state machine** (crate `vim`): turns keystrokes into commands ("delete inside word ×2"), tracks mode, pending operator, counts, last find, dot-repeat; word and paragraph iterators; `VimHandler` and `VimSubscriber` traits | `crates/vim/src/vim.rs` and iterators | 2,243 + 325 (+1,326 tests) | **Yes**, `crates/vim` (verbatim) |
 | **Executing the commands on the editor**: `impl VimHandler for EditorView` plus the model operations it calls | `app/src/editor/view/mod.rs`, `view/model/mod.rs`, `view/element.rs`, `view/snapshot.rs` | ~2,200 | **No**, removed |
-| **Registers** (`VimRegisters` singleton: named and unnamed registers, optional system clipboard) | `app/src/vim_registers.rs` | 103 | **No**, never imported |
+| **Registers** (`VimRegisters` singleton: named and unnamed registers, optional system clipboard) | `app/src/vim_registers.rs` | 103 | **Yes** (12a), `ml_editor::vim_registers` |
 
 Warp's code editor has a separate `impl VimHandler for CodeEditorView` in
 `app/src/code/editor/view/vim_handler.rs` (1,037 lines). It arrives with `ml_file_views`
@@ -205,14 +209,14 @@ As with every toggle, add a Command Palette entry to turn Vim mode on and off.
    mode badge.
 4. **Tests:** port the parts of `vim_handler_tests.rs` that don't depend on Warp's terminal or
    app test setup into `EditorView_vim_tests.rs`.
-5. **Code editor:** when `ml_file_views` arrives, wire its `vim_handler.rs` to the same
-   settings and registers.
+5. **Code editor:** done in M6 step 12a (`ml_file_views/src/vim_handler.rs` and
+   `vim_model.rs`, on the same settings and registers).
 6. **Docs:** update the `ml_editor` PROVENANCE row and [`EditorView.md`](EditorView.md).
 
 ## 8. Open questions
 
-- **Separate settings?** Should Vim mode be one setting for the composer and the code editor,
-  or two? One is simpler and matches Warp; two lets people use Vim for files but not for chat.
+- **Separate settings?** Decided in 12a: one setting for the composer and the file editor,
+  as in Warp. A second one can still be added if people want Vim for files only.
 - **Thread composer:** should it follow the same setting, or stay plain because replies are
   short?
 - **Mode badge position:** inside the composer (decorator) or in the composer's footer next

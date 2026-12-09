@@ -7,5 +7,7 @@
 mod editor;
 
 pub use editor::*;
+
+pub mod vim_registers;
 /// Carried by [`Event::Navigate`].
 pub use warp_editor::editor::NavigationKey;

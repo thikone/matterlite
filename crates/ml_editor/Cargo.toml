@@ -30,6 +30,7 @@ smallvec.workspace = true
 string-offset.workspace = true
 sum_tree.workspace = true
 vec1.workspace = true
+vim.workspace = true
 warp_core.workspace = true
 warp_editor.workspace = true
 warp_errors.workspace = true
