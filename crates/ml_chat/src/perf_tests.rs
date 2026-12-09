@@ -64,6 +64,7 @@ fn tab_switch_timings() {
     let images = HashSet::new();
     let account_dir = None;
     let files = crate::file_cards::CardFiles::default();
+    let embeds = super::channel_view::EmbedState::default();
     for (channel, len) in chats.into_iter().take(3) {
         let options = ItemOptions::default();
         let (items_time, items) = time(5, || store.timeline_items(channel, &options).len());
@@ -81,6 +82,7 @@ fn tab_switch_timings() {
                     in_thread: false,
                     sense: None,
                     files: &files,
+                    embeds: &embeds,
                 },
             )
         });
@@ -107,6 +109,7 @@ fn tab_switch_timings() {
                     in_thread: false,
                     sense: None,
                     files: &files,
+                    embeds: &embeds,
                 },
             );
             built.len()

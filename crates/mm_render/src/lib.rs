@@ -14,6 +14,7 @@
 //! [`Lookup`]. No UI dependency.
 
 pub mod doc;
+pub mod embeds;
 mod highlight;
 mod markdown;
 mod system;

@@ -57,6 +57,7 @@ use crate::chats::{ChannelIcon, channel_icon as icon_kind};
 use crate::chats_view::{channel_icon, fade, icon};
 use crate::composer::{self, EnterKey, EnterPrefs, OnEnter};
 use crate::composer_view::{ComposerEvent, ComposerView, editor_options};
+use crate::embed_cards::{self, ActionState, EmbedAction, EmbedView, Extras};
 use crate::emoji_picker::{EmojiPickerView, PickerEvent};
 use crate::file_cards::{self, CardFiles, CardStyle, FileCard, Transfer};
 use crate::history_pane::ChatFilter;
@@ -164,6 +165,8 @@ pub enum ChannelAction {
         file: mm_model::FileId,
     },
     CancelFile(mm_model::FileId),
+    /// A link preview, quoted post or message attachment.
+    Embed(EmbedAction),
     /// Files dropped on the chat: attach them.
     DropFiles(Vec<String>),
 }
@@ -172,6 +175,8 @@ pub enum ChannelAction {
 pub enum ChannelEvent {
     /// A `~channel` link was clicked.
     OpenChannel(ChannelId),
+    /// "Jump" on a quoted post: show it in its chat (loading it if needed).
+    GoToPost { channel: ChannelId, post: PostId },
     /// "Show all" in the filter banner: turn "Filter the chat" off.
     ClearFilter,
     /// Delete in the post menu: ask before deleting (a root post takes its replies).
@@ -306,6 +311,17 @@ struct PostData {
     is_reply: bool,
     /// What the post toolbar and menu offer.
     actions: PostActions,
+    /// The web images of its previews on disk, by address.
+    web_images: Rc<HashMap<String, PathBuf>>,
+    /// Link previews are on (the server's `EnableLinkPreviews` and my display setting).
+    link_previews: bool,
+    /// Its image preview is shown (`collapse_previews`, or toggled by hand).
+    image_open: bool,
+    /// The quoted post's author and time.
+    quoted_by: Option<(String, String)>,
+    /// Its message attachments' buttons and menus after a click, and the open menu.
+    post_actions: Option<HashMap<String, ActionState>>,
+    menu: Option<String>,
 }
 
 /// Messages rendered so far, by post (and `update_at`).
@@ -313,6 +329,17 @@ struct PostData {
 struct Docs {
     posts: HashMap<PostId, (i64, Rc<MessageDoc>)>,
     activity: HashMap<String, Rc<MessageDoc>>,
+    /// Posts' previews, parsed.
+    extras: HashMap<PostId, (i64, Rc<Extras>)>,
+}
+
+/// The previews' state in a view: images shown or hidden by hand, the buttons clicked, the
+/// open menu.
+#[derive(Default)]
+pub(crate) struct EmbedState {
+    toggled: HashSet<PostId>,
+    actions: HashMap<PostId, HashMap<String, ActionState>>,
+    menu: Option<(PostId, String)>,
 }
 
 struct Shared {
@@ -327,6 +354,8 @@ struct Shared {
     chips: Rc<RefCell<HashMap<(PostId, String), MouseStateHandle>>>,
     /// Hover states of the file cards and their cancel buttons, by file.
     cards: Rc<RefCell<HashMap<(mm_model::FileId, bool), MouseStateHandle>>>,
+    /// Hover states of the previews' links and buttons, by post and element.
+    embed_states: Rc<RefCell<HashMap<(PostId, String), MouseStateHandle>>>,
     /// The saved positions and action wrapper of this view's post toolbar and menu.
     posts: PostMenuHost<ChannelAction>,
     /// The topic dividers' drag and button states.
@@ -432,6 +461,8 @@ pub struct ChannelView {
     editing: Option<Editing>,
     chips: Rc<RefCell<HashMap<(PostId, String), MouseStateHandle>>>,
     cards: Rc<RefCell<HashMap<(mm_model::FileId, bool), MouseStateHandle>>>,
+    embed_states: Rc<RefCell<HashMap<(PostId, String), MouseStateHandle>>>,
+    embeds: EmbedState,
     /// Images, previews and downloads of the file cards.
     files: CardFiles,
     /// The emoji picker, and the post it is open for (with where it is).
@@ -508,6 +539,11 @@ impl ChannelView {
                 }
             }
             SessionEvent::ImageReady(key) => me.on_image_ready(key.clone(), ctx),
+            SessionEvent::PostActionDone {
+                post,
+                action,
+                result,
+            } => me.on_post_action_done(post, action, result, ctx),
             SessionEvent::File(event) => me.on_file_event(event, ctx),
             SessionEvent::TypingChanged => ctx.notify(),
             SessionEvent::SenseUpdated(channel) => me.on_sense_updated(channel, ctx),
@@ -557,6 +593,7 @@ impl ChannelView {
         let dividers = Rc::new(topics::DividerStates::default());
         let chips = Rc::new(RefCell::new(HashMap::new()));
         let cards = Rc::new(RefCell::new(HashMap::new()));
+        let embed_states = Rc::new(RefCell::new(HashMap::new()));
         let lookup = Rc::new(ChatLookup::default());
         let docs = Rc::new(RefCell::new(Docs::default()));
         let custom_emoji = Rc::new(CustomEmoji::new());
@@ -582,6 +619,7 @@ impl ChannelView {
                 toolbar: toolbar.clone(),
                 chips: chips.clone(),
                 cards: cards.clone(),
+                embed_states: embed_states.clone(),
                 posts,
                 dividers: dividers.clone(),
             }),
@@ -595,6 +633,8 @@ impl ChannelView {
             images: HashSet::new(),
             requested: HashSet::new(),
             cards,
+            embed_states,
+            embeds: EmbedState::default(),
             files: CardFiles::default(),
             account_dir,
             custom_emoji,
@@ -1217,6 +1257,75 @@ impl ChannelView {
         })
     }
 
+    fn on_embed_action(&mut self, action: EmbedAction, ctx: &mut ViewContext<Self>) {
+        match action {
+            EmbedAction::ToggleImage(post) => {
+                if !self.embeds.toggled.remove(&post) {
+                    self.embeds.toggled.insert(post);
+                }
+            }
+            EmbedAction::RemovePreview(post) => {
+                Session::as_ref(ctx).send(Command::RemoveLinkPreview(post))
+            }
+            EmbedAction::GoToPost { channel, post } => {
+                ctx.emit(ChannelEvent::GoToPost { channel, post });
+                return;
+            }
+            EmbedAction::ToggleMenu { post, action } => {
+                let key = (post, action);
+                self.embeds.menu = if self.embeds.menu.as_ref() == Some(&key) {
+                    None
+                } else {
+                    Some(key)
+                };
+            }
+            EmbedAction::Run {
+                post,
+                action,
+                cookie,
+                selected,
+            } => {
+                self.embeds.menu = None;
+                self.embeds
+                    .actions
+                    .entry(post.clone())
+                    .or_default()
+                    .insert(action.clone(), ActionState::Running);
+                Session::as_ref(ctx).send(Command::PostAction {
+                    post,
+                    action,
+                    cookie,
+                    selected,
+                });
+            }
+        }
+        self.refresh_soon(ctx);
+    }
+
+    fn on_post_action_done(
+        &mut self,
+        post: &PostId,
+        action: &str,
+        result: &Result<(), String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(states) = self.embeds.actions.get_mut(post) else {
+            return;
+        };
+        match result {
+            Ok(()) => {
+                states.remove(action);
+                if states.is_empty() {
+                    self.embeds.actions.remove(post);
+                }
+            }
+            Err(error) => {
+                states.insert(action.to_owned(), ActionState::Failed(error.clone()));
+            }
+        }
+        self.refresh_soon(ctx);
+    }
+
     fn on_image_ready(&mut self, key: ImageKey, ctx: &mut ViewContext<Self>) {
         if !self.requested.contains(&key) {
             return;
@@ -1528,6 +1637,7 @@ impl ChannelView {
                 in_thread,
                 sense: sense.as_deref(),
                 files: &self.files,
+                embeds: &self.embeds,
             },
         );
         self.update_map(&store, ctx);
@@ -1589,6 +1699,7 @@ impl ChannelView {
             toolbar: self.toolbar.clone(),
             chips: self.chips.clone(),
             cards: self.cards.clone(),
+            embed_states: self.embed_states.clone(),
             posts: self.posts,
             dividers: self.dividers.clone(),
         });
@@ -2123,6 +2234,7 @@ pub(crate) struct RowParams<'a> {
     pub sense: Option<&'a mm_sense::ChatSense>,
     /// The file cards' images and downloads.
     pub files: &'a CardFiles,
+    pub embeds: &'a EmbedState,
 }
 
 /// The rows' data with their keys and content versions, the images they want and the custom
@@ -2153,6 +2265,9 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
     let crt = store.crt_enabled();
     let mut wanted: Vec<ImageKey> = Vec::new();
     let mut wanted_files = Vec::new();
+    let link_previews = store.config.get("EnableLinkPreviews") == Some("true")
+        && store.preference("display_settings", "link_previews") != Some("false");
+    let collapsed = store.preference("display_settings", "collapse_previews") == Some("true");
     let mut custom_emoji = CustomEmoji::new();
     let mut data = Vec::with_capacity(rows.len());
     let mut keys = Vec::with_capacity(rows.len());
@@ -2249,7 +2364,50 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                         wanted.push(key);
                     }
                 }
+                // The previews' images, and the quoted post's author.
+                let mut web_images = HashMap::new();
+                let mut quoted_by = None;
+                if embed_cards::may_have_extras(post) {
+                    for url in embed_cards::image_urls(post, link_previews) {
+                        let key = ImageKey::Web(url.clone());
+                        if let Some(dir) = params.account_dir
+                            && params.images.contains(&key)
+                        {
+                            web_images.insert(url, key.path(dir));
+                        }
+                        wanted.push(key);
+                    }
+                    if let Some(mm_render::embeds::Embed::Permalink(preview)) =
+                        mm_render::embeds::embed(post)
+                    {
+                        let at = preview.post.create_at;
+                        let date = clock.zone.date(at);
+                        let when = if date == today {
+                            clock.time(at)
+                        } else {
+                            format!("{} {}", date.format("%-d %b %Y"), clock.time(at))
+                        };
+                        quoted_by = Some((
+                            store
+                                .user_name(&preview.post.user_id)
+                                .unwrap_or_else(|| "Someone".to_owned()),
+                            when,
+                        ));
+                    }
+                }
+                let menu = params
+                    .embeds
+                    .menu
+                    .as_ref()
+                    .filter(|(menu_post, _)| *menu_post == post.id)
+                    .map(|(_, action)| action.clone());
                 let post_data = PostData {
+                    web_images: Rc::new(web_images),
+                    link_previews,
+                    image_open: collapsed == params.embeds.toggled.contains(&post.id),
+                    quoted_by,
+                    post_actions: params.embeds.actions.get(&post.id).cloned(),
+                    menu,
                     avatar: author
                         .picture
                         .as_ref()
@@ -2307,6 +2465,20 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                     post_data.is_reply,
                     post_data.post.is_pinned,
                     post_data.actions.saved,
+                )
+                    .hash(&mut hasher);
+                (
+                    post_data.web_images.len(),
+                    post_data.link_previews,
+                    post_data.image_open,
+                    &post_data.quoted_by,
+                    &post_data.menu,
+                    post_data.post_actions.as_ref().map(|states| {
+                        let mut states: Vec<String> =
+                            states.iter().map(|state| format!("{state:?}")).collect();
+                        states.sort();
+                        states
+                    }),
                 )
                     .hash(&mut hasher);
                 RowData::Post(Box::new(post_data))
@@ -2393,6 +2565,23 @@ fn post_doc(shared: &Shared, post: &Post) -> Rc<MessageDoc> {
     docs.posts
         .insert(post.id.clone(), (post.update_at, doc.clone()));
     doc
+}
+
+/// A post's previews, parsed once per version (`None` for most posts).
+fn post_extras(shared: &Shared, post: &Post) -> Option<Rc<Extras>> {
+    if post.is_deleted() || !embed_cards::may_have_extras(post) {
+        return None;
+    }
+    let mut docs = shared.docs.borrow_mut();
+    if let Some((update_at, extras)) = docs.extras.get(&post.id)
+        && *update_at == post.update_at
+    {
+        return Some(extras.clone());
+    }
+    let extras = Rc::new(embed_cards::parse(post, &shared.lookup.context()));
+    docs.extras
+        .insert(post.id.clone(), (post.update_at, extras.clone()));
+    Some(extras)
 }
 
 fn activity_doc(shared: &Shared, text: &str) -> Rc<MessageDoc> {
@@ -2779,6 +2968,39 @@ fn render_post(
         content.add_child(edited_indicator(
             shared, style, &post.id, tooltip, *history, appearance,
         ));
+    }
+    if editing.is_none()
+        && let Some(extras) = post_extras(shared, post)
+    {
+        let states = shared.embed_states.clone();
+        let id = post.id.clone();
+        let state = move |key: &str| {
+            states
+                .borrow_mut()
+                .entry((id.clone(), key.to_owned()))
+                .or_default()
+                .clone()
+        };
+        let view = EmbedView {
+            post,
+            palette: &style.palette,
+            custom_emoji: &shared.custom_emoji,
+            on_click: click_handler(),
+            on_action: Rc::new(|action, ctx| {
+                ctx.dispatch_typed_action(ChannelAction::Embed(action))
+            }),
+            state: &state,
+            images: &data.web_images,
+            link_previews: data.link_previews,
+            image_open: data.image_open,
+            mine: data.actions.edit,
+            quoted_by: data.quoted_by.clone(),
+            actions: data.post_actions.as_ref(),
+            menu: data.menu.as_deref(),
+        };
+        if let Some(element) = view.render(&extras) {
+            content.add_child(element);
+        }
     }
     if !data.files.is_empty() {
         let card_style = CardStyle {
@@ -3448,6 +3670,7 @@ impl TypedActionView for ChannelView {
                     .update(ctx, |composer, ctx| composer.add_paths(paths, ctx));
                 ctx.focus(&self.composer);
             }
+            ChannelAction::Embed(action) => self.on_embed_action(action.clone(), ctx),
             ChannelAction::CancelFile(file) => {
                 Session::as_ref(ctx).send(Command::CancelFile(file.clone()));
                 self.files.opening.remove(file);

@@ -136,6 +136,8 @@ struct Engine {
     users_synced_at: Option<i64>,
     /// Images asked for this session (downloading, saved or failed): each is fetched once.
     images: HashSet<ImageKey>,
+    /// Fetches web images when the server has no image proxy: no token, no cookies.
+    web: reqwest::Client,
     /// Attachments to download (§8.6).
     files: files::Queue,
     /// Reads the files table, once the cache is open.
@@ -211,6 +213,12 @@ pub(crate) async fn run(
         last_sweep: now_ms(),
         users_synced_at: None,
         images: HashSet::new(),
+        web: reqwest::Client::builder()
+            .user_agent("MatterLite")
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .build()
+            .unwrap_or_default(),
         files: files::Queue::default(),
         files_reader: None,
         files_pending: 0,
@@ -1463,6 +1471,62 @@ impl Engine {
                     Err(error) => self.request_failed("Editing the message", &error).await,
                 }
             }
+            Command::RemoveLinkPreview(post) => {
+                let props = self
+                    .store
+                    .read()
+                    .expect("store lock")
+                    .posts
+                    .get(&post)
+                    .map(|known| {
+                        let mut props = known.props.clone();
+                        props.insert("remove_link_preview".into(), json!("true"));
+                        props
+                    });
+                let Some(props) = props else {
+                    return;
+                };
+                self.limiter.acquire().await;
+                match self.client.patch_post_props(&post, &props).await {
+                    Ok(edited) => {
+                        let deltas = self
+                            .store
+                            .write()
+                            .expect("store lock")
+                            .put_edited_post(&edited);
+                        self.emit_changes(deltas).await;
+                    }
+                    Err(error) => {
+                        self.request_failed("Removing the link preview", &error)
+                            .await
+                    }
+                }
+            }
+            Command::PostAction {
+                post,
+                action,
+                cookie,
+                selected,
+            } => {
+                self.limiter.acquire().await;
+                let result = self
+                    .client
+                    .post_action(&post, &action, &cookie, &selected)
+                    .await
+                    .map(|answer| {
+                        // Dialogs (`trigger_id`) aren't offered yet.
+                        if answer.get("trigger_id").is_some_and(|id| id != "") {
+                            log::info!("post action {action} asked for a dialog");
+                        }
+                    })
+                    .map_err(|error| crate::auth::describe(&error));
+                self.emit(Event::PostActionDone {
+                    post,
+                    action,
+                    result,
+                })
+                .await;
+            }
             Command::LeaveChannel(channel) => {
                 let me = self.store.read().expect("store lock").me.clone();
                 self.limiter.acquire().await;
@@ -2615,19 +2679,50 @@ impl Engine {
             self.emit(Event::ImageReady(key)).await;
             return;
         }
+        if matches!(key, ImageKey::Web(_)) && self.config.offline {
+            return;
+        }
         if !self.images.insert(key.clone()) {
             return;
         }
         let client = self.client.clone();
         let limiter = self.limiter.clone();
         let internal = self.internal_tx.clone();
+        let proxy = self
+            .store
+            .read()
+            .expect("store lock")
+            .config
+            .get("HasImageProxy")
+            == Some("true");
+        let web = self.web.clone();
         tokio::spawn(async move {
-            limiter.acquire().await;
             let bytes = match &key {
-                ImageKey::Avatar { user, updated } => client.user_image(user, *updated).await,
-                ImageKey::Emoji(id) => client.emoji_image(id).await,
+                ImageKey::Avatar { user, updated } => {
+                    limiter.acquire().await;
+                    client
+                        .user_image(user, *updated)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+                ImageKey::Emoji(id) => {
+                    limiter.acquire().await;
+                    client
+                        .emoji_image(id)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+                ImageKey::Web(url) if proxy => {
+                    limiter.acquire().await;
+                    client
+                        .proxied_image(url)
+                        .await
+                        .map_err(|error| error.to_string())
+                }
+                // Other sites: not the server's rate limit.
+                ImageKey::Web(url) => images::fetch_web(&web, url).await,
             };
-            let result = bytes.map_err(|error| error.to_string()).and_then(|bytes| {
+            let result = bytes.and_then(|bytes| {
                 images::save(&dir, &key, &bytes).map_err(|error| error.to_string())
             });
             let _ = internal.send(Internal::ImageSaved { key, result }).await;

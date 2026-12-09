@@ -1580,6 +1580,12 @@ everywhere).
 - Avatars: `/users/{id}/image?_=<last_picture_update>`, cached on disk in
   `<account>/images/avatars/<user id>-<last_picture_update>` (older pictures deleted).
   Both are downloaded by the engine on request (`Command::FetchImage`).
+- **Previews under the message** (M6 step 10, `M6.md`): the first of `metadata.embeds` as
+  a link preview (OpenGraph), an image preview or a quoted post (permalink), and
+  `props.attachments` as message attachments with buttons and static menus
+  (`mm_render::embeds` parses, `ml_chat::embed_cards` draws). Web images are cached in
+  `<account>/images/web/<hash of the address>`, through the server's image proxy when it
+  has one, else straight from their site without the session's token (as the webapp).
 
 ---
 

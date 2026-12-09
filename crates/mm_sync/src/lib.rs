@@ -278,6 +278,16 @@ pub enum Command {
         post: PostId,
         message: String,
     },
+    /// "Remove link preview" on my post: sets its `remove_link_preview` prop.
+    RemoveLinkPreview(PostId),
+    /// A button or menu option of a message attachment (`selected` for a menu); answered
+    /// with [`Event::PostActionDone`]. The integration updates the post itself.
+    PostAction {
+        post: PostId,
+        action: String,
+        cookie: String,
+        selected: String,
+    },
     SendPost {
         channel: ChannelId,
         /// Empty for a root post.
@@ -449,6 +459,12 @@ pub enum Event {
     FileIndexed(mm_model::FileId),
     /// A chat's whole file list is in the cache.
     ChatFilesListed(ChannelId),
+    /// A [`Command::PostAction`] ran, or why it failed.
+    PostActionDone {
+        post: PostId,
+        action: String,
+        result: Result<(), String>,
+    },
     /// What a [`Command::SearchFiles`] found.
     FilesFound {
         query: String,

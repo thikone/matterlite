@@ -471,17 +471,7 @@ impl RootView {
                     me.open_from_files(info.as_ref().clone(), Vec::new(), Then::SaveAs, ctx)
                 }
                 FilesEvent::ShowPost { channel, post } => {
-                    let known = Session::as_ref(ctx)
-                        .store()
-                        .and_then(|store| store.read().ok())
-                        .is_some_and(|store| store.posts.contains_key(post));
-                    if known {
-                        me.open_post(post.clone(), ctx);
-                    } else {
-                        // Not cached: the chat loads the posts around it.
-                        me.open_chat(channel.clone(), ctx);
-                        me.show_post(post.clone(), ctx);
-                    }
+                    me.go_to_post(channel.clone(), post.clone(), ctx)
                 }
                 FilesEvent::OpenChat(channel) => me.open_chat(channel.clone(), ctx),
             });
@@ -548,10 +538,28 @@ impl RootView {
         }
     }
 
+    /// Shows a post in its chat (or thread): from the cache, else the chat loads the posts
+    /// around it.
+    fn go_to_post(&mut self, channel: ChannelId, post: PostId, ctx: &mut ViewContext<Self>) {
+        let known = Session::as_ref(ctx)
+            .store()
+            .and_then(|store| store.read().ok())
+            .is_some_and(|store| store.posts.contains_key(&post));
+        if known {
+            self.open_post(post, ctx);
+        } else {
+            self.open_chat(channel, ctx);
+            self.show_post(post, ctx);
+        }
+    }
+
     /// Events of the chat tab's view and of the right panel's thread view.
     fn on_channel_event(&mut self, event: &ChannelEvent, ctx: &mut ViewContext<Self>) {
         match event {
             ChannelEvent::OpenChannel(channel) => self.open_chat(channel.clone(), ctx),
+            ChannelEvent::GoToPost { channel, post } => {
+                self.go_to_post(channel.clone(), post.clone(), ctx)
+            }
             ChannelEvent::ConfirmDelete { post, replies } => {
                 self.dialog = Some(Dialog::DeletePost {
                     post: post.clone(),

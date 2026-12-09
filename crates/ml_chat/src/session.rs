@@ -162,6 +162,12 @@ pub enum FileEvent {
 pub enum SessionEvent {
     /// Signed in or out.
     StateChanged,
+    /// A message attachment's button or menu ran (`mm_sync::Command::PostAction`).
+    PostActionDone {
+        post: mm_model::PostId,
+        action: String,
+        result: Result<(), String>,
+    },
     /// Connection, sync progress, readiness, notices or a pending question changed.
     StatusChanged,
     /// The store changed.
@@ -856,6 +862,15 @@ impl Session {
             Event::ChatFilesListed(channel) => {
                 ctx.emit(SessionEvent::File(FileEvent::ChatListed(channel)))
             }
+            Event::PostActionDone {
+                post,
+                action,
+                result,
+            } => ctx.emit(SessionEvent::PostActionDone {
+                post,
+                action,
+                result,
+            }),
             Event::FilesFound { query, result } => {
                 ctx.emit(SessionEvent::File(FileEvent::Found { query, result }))
             }

@@ -15,7 +15,7 @@ use mm_model::{
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
 use serde::de::DeserializeOwned;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use crate::error::ApiError;
 use crate::server_url::ServerUrl;
@@ -697,6 +697,19 @@ impl Client {
         .await
     }
 
+    /// `PUT /posts/{id}/patch` with new props (they replace the post's).
+    pub async fn patch_post_props(
+        &self,
+        post_id: &PostId,
+        props: &serde_json::Map<String, Value>,
+    ) -> Result<Post, ApiError> {
+        self.json(
+            self.put(&["posts", post_id.as_str(), "patch"])
+                .json(&json!({ "props": props })),
+        )
+        .await
+    }
+
     /// `POST /reactions`: my reaction to a post; the server answers with it (and sends
     /// `reaction_added`).
     pub async fn add_reaction(
@@ -734,6 +747,33 @@ impl Client {
     /// `POST /posts/ids`: the posts with these ids that I may see (at most 1,000).
     pub async fn posts_by_ids(&self, ids: &[PostId]) -> Result<Vec<Post>, ApiError> {
         self.json(self.post(&["posts", "ids"]).json(&ids)).await
+    }
+
+    /// `GET /image?url=…`: an image on the web through the server's image proxy.
+    pub async fn proxied_image(&self, url: &str) -> Result<Vec<u8>, ApiError> {
+        self.bytes(self.get(&["image"]).query(&[("url", url)]))
+            .await
+    }
+
+    /// `POST /posts/{id}/actions/{action}`: a button or menu of an interactive message
+    /// (`selected_option` for a menu); the integration answers by updating the post or
+    /// with a dialog.
+    pub async fn post_action(
+        &self,
+        post_id: &PostId,
+        action_id: &str,
+        cookie: &str,
+        selected_option: &str,
+    ) -> Result<Value, ApiError> {
+        let mut body = json!({"selected_option": selected_option});
+        if !cookie.is_empty() {
+            body["cookie"] = json!(cookie);
+        }
+        self.json(
+            self.post(&["posts", post_id.as_str(), "actions", action_id])
+                .json(&body),
+        )
+        .await
     }
 
     /// `GET /posts/{id}`.
