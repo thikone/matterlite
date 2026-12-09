@@ -158,3 +158,82 @@ fn permissions_come_from_all_my_roles() {
     assert!(store.has_channel_permission(&"gm".into(), "create_direct_channel"));
     assert!(!store.has_channel_permission(&"gm".into(), "create_post"));
 }
+
+fn bookmark(id: &str, channel: &str, order: i64) -> ChannelBookmark {
+    ChannelBookmark {
+        id: id.into(),
+        channel_id: channel.into(),
+        display_name: id.to_uppercase(),
+        sort_order: order,
+        kind: "link".into(),
+        link_url: format!("https://example.com/{id}"),
+        ..ChannelBookmark::default()
+    }
+}
+
+#[test]
+fn bookmarks_keep_their_order_and_follow_changes() {
+    let mut store = store();
+    let dm = ChannelId::from("dm");
+    // Not loaded: events about the chat are left for when its list is read.
+    assert!(store.put_bookmark(&bookmark("a", "dm", 1)).is_empty());
+    let mut gone = bookmark("x", "dm", 0);
+    gone.delete_at = 5;
+    store.set_bookmarks(
+        dm.clone(),
+        vec![bookmark("b", "dm", 2), gone, bookmark("a", "dm", 1)],
+    );
+    let ids = |store: &Store| -> Vec<String> {
+        store.bookmarks[&ChannelId::from("dm")]
+            .iter()
+            .map(|bookmark| bookmark.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(&store), ["a", "b"]);
+    assert_eq!(
+        store.put_bookmark(&bookmark("c", "dm", 0)),
+        [StoreDelta::BookmarksChanged(dm.clone())]
+    );
+    assert_eq!(ids(&store), ["c", "a", "b"]);
+    let mut deleted = bookmark("a", "dm", 1);
+    deleted.delete_at = 9;
+    store.put_bookmark(&deleted);
+    assert_eq!(ids(&store), ["c", "b"]);
+    store.remove_bookmark(&dm, "c");
+    assert_eq!(ids(&store), ["b"]);
+}
+
+#[test]
+fn bookmark_permissions_follow_the_channel_type() {
+    let mut store = store();
+    // A DM or GM I'm in: yes.
+    assert!(store.bookmark_permission(&"dm".into(), BookmarkAction::Add));
+    // A channel: its role permission.
+    store.channels.insert(
+        "town".into(),
+        Arc::new(Channel {
+            id: "town".into(),
+            channel_type: ChannelType::Open,
+            ..Channel::default()
+        }),
+    );
+    store.channel_members.insert(
+        "town".into(),
+        ChannelMember {
+            channel_id: "town".into(),
+            user_id: "aaa".into(),
+            roles: "channel_user".into(),
+            ..ChannelMember::default()
+        },
+    );
+    store.set_roles(vec![Role {
+        name: "channel_user".into(),
+        permissions: vec!["add_bookmark_public_channel".into()],
+        ..Role::default()
+    }]);
+    assert!(store.bookmark_permission(&"town".into(), BookmarkAction::Add));
+    assert!(!store.bookmark_permission(&"town".into(), BookmarkAction::Delete));
+    // Archived: never.
+    Arc::make_mut(store.channels.get_mut(&ChannelId::from("town")).unwrap()).delete_at = 1;
+    assert!(!store.bookmark_permission(&"town".into(), BookmarkAction::Add));
+}

@@ -13,6 +13,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
+use crate::bookmark::{ChannelBookmark, UpdatedBookmark};
 use crate::channel::{Channel, ChannelMember, SidebarCategory};
 use crate::config::ClientConfig;
 use crate::de::{nested, null_default};
@@ -226,6 +227,11 @@ pub enum WsEvent {
     RoleUpdated(Box<Role>),
     ConfigChanged(ClientConfig),
     LicenseChanged(ClientConfig),
+    BookmarkCreated(Box<ChannelBookmark>),
+    BookmarkUpdated(Box<UpdatedBookmark>),
+    BookmarkDeleted(Box<ChannelBookmark>),
+    /// A channel's bookmarks after one moved, in their new order.
+    BookmarksSorted(Vec<ChannelBookmark>),
     Unknown(String),
 }
 
@@ -303,6 +309,18 @@ impl WsEvent {
             "role_updated" => Self::RoleUpdated(Box::new(field::<RoleField>(data)?.role)),
             "config_changed" => Self::ConfigChanged(field::<ConfigField>(data)?.config),
             "license_changed" => Self::LicenseChanged(field::<LicenseField>(data)?.license),
+            "channel_bookmark_created" => {
+                Self::BookmarkCreated(Box::new(field::<BookmarkField>(data)?.bookmark))
+            }
+            "channel_bookmark_updated" => {
+                Self::BookmarkUpdated(Box::new(field::<UpdatedBookmarkField>(data)?.bookmarks))
+            }
+            "channel_bookmark_deleted" => {
+                Self::BookmarkDeleted(Box::new(field::<BookmarkField>(data)?.bookmark))
+            }
+            "channel_bookmark_sorted" => {
+                Self::BookmarksSorted(field::<BookmarksField>(data)?.bookmarks)
+            }
             other => Self::Unknown(other.to_owned()),
         })
     }
@@ -374,6 +392,16 @@ required_field!(EmojiField, emoji: Emoji, "emoji", |emoji| emoji.id.is_empty());
 required_field!(RoleField, role: Role, "role", |role| role.name.is_empty());
 required_field!(ConfigField, config: ClientConfig, "config", |_config| false);
 required_field!(LicenseField, license: ClientConfig, "license", |_license| false);
+required_field!(BookmarkField, bookmark: ChannelBookmark, "bookmark", |bookmark| bookmark
+    .id
+    .is_empty());
+required_field!(
+    UpdatedBookmarkField,
+    bookmarks: UpdatedBookmark,
+    "bookmarks",
+    |update| update.updated.is_none() && update.deleted.is_none()
+);
+required_field!(BookmarksField, bookmarks: Vec<ChannelBookmark>, "bookmarks", |_list| false);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

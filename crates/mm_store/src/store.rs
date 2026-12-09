@@ -5,9 +5,9 @@ use std::sync::Arc;
 
 use mm_model::preference::keys;
 use mm_model::{
-    Channel, ChannelId, ChannelMember, ChannelStats, ChannelType, ClientConfig, CollapsedThreads,
-    Emoji, OrderedSidebarCategories, Post, PostId, PostList, Preference, Role, SidebarCategory,
-    Status, Team, TeamId, TeamMember, ThreadList, ThreadResponse, User, UserId,
+    Channel, ChannelBookmark, ChannelId, ChannelMember, ChannelStats, ChannelType, ClientConfig,
+    CollapsedThreads, Emoji, OrderedSidebarCategories, Post, PostId, PostList, Preference, Role,
+    SidebarCategory, Status, Team, TeamId, TeamMember, ThreadList, ThreadResponse, User, UserId,
 };
 
 use crate::delta::StoreDelta;
@@ -44,6 +44,15 @@ pub enum PageRequest {
 }
 
 /// A post being sent (WebApp.md §9.3).
+/// What may be done to a chat's bookmarks ([`Store::bookmark_permission`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BookmarkAction {
+    Add,
+    Edit,
+    Delete,
+    Order,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingPost {
     pub channel: ChannelId,
@@ -72,6 +81,9 @@ pub struct Store {
     /// Pinned posts as last loaded, newest first (the posts are in `posts`; a post pinned or
     /// unpinned since shows by its `is_pinned`).
     pub pinned: HashMap<ChannelId, Vec<PostId>>,
+    /// Channel bookmarks of chats whose list was loaded this session, in their order (not
+    /// cached; events keep them current).
+    pub bookmarks: HashMap<ChannelId, Vec<ChannelBookmark>>,
     /// The server's matches for a chat's History search, by chat and query (newest first);
     /// `Err` with why the search failed.
     pub server_search: HashMap<(ChannelId, String), Result<Vec<PostId>, String>>,
@@ -348,6 +360,78 @@ impl Store {
     pub fn scheduled_posts_enabled(&self) -> bool {
         self.config.get("ScheduledPosts") == Some("true")
             && self.license.get("IsLicensed") == Some("true")
+    }
+
+    /// Channel bookmarks are offered: the server is licensed (`getIsChannelBookmarksEnabled`;
+    /// the API answers 501 otherwise).
+    pub fn bookmarks_enabled(&self) -> bool {
+        self.license.get("IsLicensed") == Some("true")
+    }
+
+    /// A chat's bookmarks as loaded: in their order, deleted ones left out.
+    pub fn set_bookmarks(
+        &mut self,
+        channel: ChannelId,
+        mut list: Vec<ChannelBookmark>,
+    ) -> Vec<StoreDelta> {
+        list.retain(|bookmark| bookmark.delete_at == 0);
+        list.sort_by_key(|bookmark| (bookmark.sort_order, bookmark.create_at));
+        self.bookmarks.insert(channel.clone(), list);
+        vec![StoreDelta::BookmarksChanged(channel)]
+    }
+
+    /// A bookmark made or changed (a deleted one is removed), in a chat whose list is
+    /// loaded; others are read when their list is.
+    pub fn put_bookmark(&mut self, bookmark: &ChannelBookmark) -> Vec<StoreDelta> {
+        let channel = bookmark.channel_id.clone();
+        let Some(list) = self.bookmarks.get_mut(&channel) else {
+            return Vec::new();
+        };
+        list.retain(|known| known.id != bookmark.id);
+        if bookmark.delete_at == 0 {
+            list.push(bookmark.clone());
+            list.sort_by_key(|bookmark| (bookmark.sort_order, bookmark.create_at));
+        }
+        vec![StoreDelta::BookmarksChanged(channel)]
+    }
+
+    pub fn remove_bookmark(&mut self, channel: &ChannelId, id: &str) -> Vec<StoreDelta> {
+        let Some(list) = self.bookmarks.get_mut(channel) else {
+            return Vec::new();
+        };
+        let before = list.len();
+        list.retain(|known| known.id != id);
+        if list.len() == before {
+            return Vec::new();
+        }
+        vec![StoreDelta::BookmarksChanged(channel.clone())]
+    }
+
+    /// Whether I may add, edit, delete or reorder a chat's bookmarks
+    /// (`getHaveIChannelBookmarkPermission`): any member of a DM or GM; in a channel, the
+    /// role permission (`add_bookmark_public_channel`, …); never in an archived channel.
+    pub fn bookmark_permission(&self, channel: &ChannelId, action: BookmarkAction) -> bool {
+        let Some(info) = self.channels.get(channel) else {
+            return false;
+        };
+        if info.delete_at != 0 {
+            return false;
+        }
+        let kind = match info.channel_type {
+            ChannelType::Direct | ChannelType::Group => {
+                return self.channel_members.contains_key(channel);
+            }
+            ChannelType::Open => "public",
+            ChannelType::Private => "private",
+            ChannelType::Other(_) => return false,
+        };
+        let verb = match action {
+            BookmarkAction::Add => "add",
+            BookmarkAction::Edit => "edit",
+            BookmarkAction::Delete => "delete",
+            BookmarkAction::Order => "order",
+        };
+        self.has_channel_permission(channel, &format!("{verb}_bookmark_{kind}_channel"))
     }
 
     /// The keys the recent mentions search looks for (`mentionKeysForTypes` over

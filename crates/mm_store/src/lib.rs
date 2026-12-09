@@ -32,7 +32,7 @@ pub use reactions::{MAX_RECENT_EMOJIS, RECENT_EMOJIS};
 pub use sidebar::{
     DEFAULT_DM_GM_LIMIT, Sidebar, SidebarCategoryView, SidebarChannel, compare_names,
 };
-pub use store::{PageRequest, PendingPost, Store, ThreadCounts};
+pub use store::{BookmarkAction, PageRequest, PendingPost, Store, ThreadCounts};
 pub use timeline::{Entry, Key, Page, Range, Span, Timeline};
 pub use unread::{
     ChannelUnread, JOIN_LEAVE_POST_TYPES, TeamUnread, counts_as_message,

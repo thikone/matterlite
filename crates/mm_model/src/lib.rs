@@ -9,6 +9,7 @@
 
 mod de;
 
+pub mod bookmark;
 pub mod channel;
 pub mod config;
 pub mod error;
@@ -23,6 +24,7 @@ pub mod user;
 pub mod version;
 pub mod ws;
 
+pub use bookmark::{ChannelBookmark, UpdatedBookmark};
 pub use channel::{
     Channel, ChannelMember, ChannelStats, ChannelType, OrderedSidebarCategories, SidebarCategory,
 };

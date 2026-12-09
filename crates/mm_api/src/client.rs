@@ -6,11 +6,11 @@ use std::time::Duration;
 
 use mm_model::error::ids;
 use mm_model::{
-    AppError, Channel, ChannelId, ChannelMember, ChannelStats, ClientConfig, Emoji, EmojiId,
-    FileId, FileInfo, FileInfoList, FileUploadResponse, OrderedSidebarCategories, Post, PostId,
-    PostList, Preference, Reaction, Role, ScheduledPost, ServerVersion, SessionToken,
+    AppError, Channel, ChannelBookmark, ChannelId, ChannelMember, ChannelStats, ClientConfig,
+    Emoji, EmojiId, FileId, FileInfo, FileInfoList, FileUploadResponse, OrderedSidebarCategories,
+    Post, PostId, PostList, Preference, Reaction, Role, ScheduledPost, ServerVersion, SessionToken,
     SidebarCategory, Status, Team, TeamId, TeamMember, TeamUnread, ThreadList, ThreadResponse,
-    User, UserId,
+    UpdatedBookmark, User, UserId,
 };
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -1098,6 +1098,26 @@ impl Client {
         files: Vec<UploadFile>,
         progress: impl Fn(u64, u64) + Send + Sync + 'static,
     ) -> Result<FileUploadResponse, ApiError> {
+        self.upload(channel_id, files, false, progress).await
+    }
+
+    /// `POST /files?bookmark=true`: a file for a channel bookmark (owned by the bookmark, not
+    /// by a post).
+    pub async fn upload_bookmark_file(
+        &self,
+        channel_id: &ChannelId,
+        file: UploadFile,
+    ) -> Result<FileUploadResponse, ApiError> {
+        self.upload(channel_id, vec![file], true, |_, _| {}).await
+    }
+
+    async fn upload(
+        &self,
+        channel_id: &ChannelId,
+        files: Vec<UploadFile>,
+        bookmark: bool,
+        progress: impl Fn(u64, u64) + Send + Sync + 'static,
+    ) -> Result<FileUploadResponse, ApiError> {
         use futures_util::StreamExt as _;
         use std::sync::atomic::{AtomicU64, Ordering};
         const CHUNK: usize = 64 << 10;
@@ -1129,10 +1149,83 @@ impl Client {
             .file_name(file.name);
             form = form.part("files", part);
         }
+        let mut request = self.post(&["files"]);
+        if bookmark {
+            request = request.query(&[("bookmark", "true")]);
+        }
+        self.json(request.timeout(TRANSFER_TIMEOUT).multipart(form))
+            .await
+    }
+
+    // Channel bookmarks (licensed servers).
+
+    /// `GET /channels/{id}/bookmarks`: the channel's bookmarks (with their files).
+    pub async fn channel_bookmarks(
+        &self,
+        channel_id: &ChannelId,
+    ) -> Result<Vec<ChannelBookmark>, ApiError> {
+        self.json(self.get(&["channels", channel_id.as_str(), "bookmarks"]))
+            .await
+    }
+
+    /// `POST /channels/{id}/bookmarks`: a new link (`link_url`) or file (`file_id`)
+    /// bookmark.
+    pub async fn create_bookmark(
+        &self,
+        channel_id: &ChannelId,
+        bookmark: &Value,
+    ) -> Result<ChannelBookmark, ApiError> {
         self.json(
-            self.post(&["files"])
-                .timeout(TRANSFER_TIMEOUT)
-                .multipart(form),
+            self.post(&["channels", channel_id.as_str(), "bookmarks"])
+                .json(bookmark),
+        )
+        .await
+    }
+
+    /// `PATCH /channels/{id}/bookmarks/{bookmark}`: its name, address or emoji.
+    pub async fn patch_bookmark(
+        &self,
+        channel_id: &ChannelId,
+        bookmark_id: &str,
+        patch: &Value,
+    ) -> Result<UpdatedBookmark, ApiError> {
+        self.json(
+            self.request(
+                Method::PATCH,
+                &["channels", channel_id.as_str(), "bookmarks", bookmark_id],
+            )
+            .json(patch),
+        )
+        .await
+    }
+
+    /// `DELETE /channels/{id}/bookmarks/{bookmark}`: answers with the deleted bookmark.
+    pub async fn delete_bookmark(
+        &self,
+        channel_id: &ChannelId,
+        bookmark_id: &str,
+    ) -> Result<ChannelBookmark, ApiError> {
+        self.json(self.delete(&["channels", channel_id.as_str(), "bookmarks", bookmark_id]))
+            .await
+    }
+
+    /// `POST /channels/{id}/bookmarks/{bookmark}/sort_order`: moves it to `order` (its
+    /// index); answers with the channel's bookmarks.
+    pub async fn sort_bookmark(
+        &self,
+        channel_id: &ChannelId,
+        bookmark_id: &str,
+        order: i64,
+    ) -> Result<Vec<ChannelBookmark>, ApiError> {
+        self.json(
+            self.post(&[
+                "channels",
+                channel_id.as_str(),
+                "bookmarks",
+                bookmark_id,
+                "sort_order",
+            ])
+            .json(&order),
         )
         .await
     }

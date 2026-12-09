@@ -256,3 +256,36 @@ fn client_action_frames() {
         json!({"thread_channel_id": "c1", "is_thread_view": true})
     );
 }
+
+#[test]
+fn bookmark_events_decode_their_json_strings() {
+    let bookmark = json!({"id": "b1", "channel_id": "c1", "display_name": "Docs", "type": "link",
+                          "link_url": "https://example.com", "sort_order": 2});
+    let created = EventFrame {
+        event: "channel_bookmark_created".into(),
+        data: json!({"bookmark": bookmark.to_string()}),
+        ..EventFrame::default()
+    };
+    let WsEvent::BookmarkCreated(created) = WsEvent::decode(&created).unwrap() else {
+        panic!()
+    };
+    assert_eq!(created.url(), Some("https://example.com"));
+    let updated = EventFrame {
+        event: "channel_bookmark_updated".into(),
+        data: json!({"bookmarks": json!({"updated": bookmark}).to_string()}),
+        ..EventFrame::default()
+    };
+    let WsEvent::BookmarkUpdated(updated) = WsEvent::decode(&updated).unwrap() else {
+        panic!()
+    };
+    assert_eq!(updated.updated.unwrap().display_name, "Docs");
+    let sorted = EventFrame {
+        event: "channel_bookmark_sorted".into(),
+        data: json!({"bookmarks": json!([bookmark]).to_string()}),
+        ..EventFrame::default()
+    };
+    let WsEvent::BookmarksSorted(list) = WsEvent::decode(&sorted).unwrap() else {
+        panic!()
+    };
+    assert_eq!(list[0].sort_order, 2);
+}

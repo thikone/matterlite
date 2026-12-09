@@ -409,6 +409,15 @@ impl RootView {
             let channel_pane = ctx.add_typed_action_view(ChannelPane::new);
             ctx.subscribe_to_view(&channel_pane, |me, _, event, ctx| match event {
                 ChannelPaneEvent::ShowPost(post) => me.show_post(post.clone(), ctx),
+                ChannelPaneEvent::OpenFile(info) => {
+                    let images =
+                        if crate::file_cards::kind_of(info) == crate::file_cards::FileKind::Image {
+                            vec![info.as_ref().clone()]
+                        } else {
+                            Vec::new()
+                        };
+                    me.open_from_files(info.as_ref().clone(), images, Then::Open, ctx)
+                }
             });
             let pane = ViewPane(channel_pane.clone());
             workspace.update(ctx, |workspace, ctx| {

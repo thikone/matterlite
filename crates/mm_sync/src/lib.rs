@@ -278,6 +278,38 @@ pub enum Command {
         post: PostId,
         message: String,
     },
+    /// Loads a chat's bookmarks (`Store::bookmarks`; licensed servers).
+    LoadBookmarks(ChannelId),
+    /// A new link bookmark (`emoji`: a name without colons, or empty).
+    AddLinkBookmark {
+        channel: ChannelId,
+        name: String,
+        url: String,
+        emoji: String,
+    },
+    /// A new file bookmark: the file is uploaded for it, then bookmarked under its name.
+    AddFileBookmark {
+        channel: ChannelId,
+        path: PathBuf,
+    },
+    /// A bookmark's new name, emoji and (for a link) address.
+    EditBookmark {
+        channel: ChannelId,
+        id: String,
+        name: String,
+        url: Option<String>,
+        emoji: String,
+    },
+    DeleteBookmark {
+        channel: ChannelId,
+        id: String,
+    },
+    /// Moves a bookmark to `order`, its new place in the list.
+    MoveBookmark {
+        channel: ChannelId,
+        id: String,
+        order: i64,
+    },
     /// "Remove link preview" on my post: sets its `remove_link_preview` prop.
     RemoveLinkPreview(PostId),
     /// A button or menu option of a message attachment (`selected` for a menu); answered

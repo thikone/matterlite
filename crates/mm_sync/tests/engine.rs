@@ -958,3 +958,114 @@ async fn a_chat_search_with_files_adds_the_messages_of_the_files_found() {
     drop(store);
     engine.shutdown();
 }
+
+/// Channel bookmarks: loaded, added (a link and a file), moved and deleted through the API,
+/// each answer applied to the store.
+#[tokio::test]
+async fn channel_bookmarks_are_loaded_and_changed() {
+    let server = server().await;
+    let dev = dev_channel();
+    let bookmark = |id: &str, order: i64| {
+        json!({"id": id, "channel_id": dev, "display_name": id.to_uppercase(), "type": "link",
+               "link_url": format!("https://example.com/{id}"), "sort_order": order})
+    };
+    let base = format!("/api/v4/channels/{dev}/bookmarks");
+    Mock::given(method("GET"))
+        .and(path(base.clone()))
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!([bookmark("b", 1), bookmark("a", 0)])),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(base.clone()))
+        .and(body_partial_json(
+            json!({"type": "link", "display_name": "Docs"}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(bookmark("c", 2)))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(base.clone()))
+        .and(body_partial_json(
+            json!({"type": "file", "file_id": "f1", "display_name": "notes.txt"}),
+        ))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": "d", "channel_id": dev, "display_name": "notes.txt", "type": "file",
+            "file_id": "f1", "sort_order": 3,
+            "file": {"id": "f1", "name": "notes.txt", "size": 5, "channel_id": dev}
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/files"))
+        .and(wiremock::matchers::query_param("bookmark", "true"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "file_infos": [{"id": "f1", "name": "notes.txt", "size": 5}], "client_ids": []
+        })))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path(format!("{base}/c/sort_order")))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            bookmark("c", 0),
+            bookmark("a", 1),
+            bookmark("b", 2)
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path(format!("{base}/a")))
+        .respond_with(ResponseTemplate::new(200).set_body_json({
+            let mut gone = bookmark("a", 1);
+            gone["delete_at"] = json!(9);
+            gone
+        }))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let dev = ChannelId::new(dev);
+    let ids = |store: &mm_store::Store| -> Vec<String> {
+        store
+            .bookmarks
+            .get(&ChannelId::new(dev_channel()))
+            .map(|list| list.iter().map(|bookmark| bookmark.id.clone()).collect())
+            .unwrap_or_default()
+    };
+
+    engine.send(Command::LoadBookmarks(dev.clone()));
+    until_store(&engine, |store| ids(store) == ["a", "b"]).await;
+    engine.send(Command::AddLinkBookmark {
+        channel: dev.clone(),
+        name: "Docs".into(),
+        url: "https://example.com/c".into(),
+        emoji: String::new(),
+    });
+    until_store(&engine, |store| ids(store) == ["a", "b", "c"]).await;
+    engine.send(Command::MoveBookmark {
+        channel: dev.clone(),
+        id: "c".into(),
+        order: 0,
+    });
+    until_store(&engine, |store| ids(store) == ["c", "a", "b"]).await;
+    engine.send(Command::DeleteBookmark {
+        channel: dev.clone(),
+        id: "a".into(),
+    });
+    until_store(&engine, |store| ids(store) == ["c", "b"]).await;
+    let file = dir.path().join("notes.txt");
+    std::fs::write(&file, b"hello").unwrap();
+    engine.send(Command::AddFileBookmark {
+        channel: dev.clone(),
+        path: file,
+    });
+    until_store(&engine, |store| ids(store) == ["c", "b", "d"]).await;
+    let store = engine.store().read().unwrap();
+    let made = store.bookmarks[&dev].last().unwrap();
+    assert!(made.is_file());
+    assert_eq!(made.file.as_ref().unwrap().name, "notes.txt");
+    drop(store);
+    engine.shutdown();
+}

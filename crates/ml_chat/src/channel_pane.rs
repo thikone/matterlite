@@ -1,20 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
-//! The tool panel's Channel tab (MatterLite.md §10.6): Info, Members and Pinned for the active
-//! chat, following tab switches. Info shows the name, purpose and header and the actions:
+//! The tool panel's Channel tab (MatterLite.md §10.6): Info, Members, Pinned and, on a
+//! licensed server, Bookmarks for the active chat, following tab switches. Info shows the name, purpose and header and the actions:
 //! favourite (moved between sidebar categories as the webapp does), mute, copy link and
 //! leave (confirmed inline). Members are loaded when shown, online first. Pinned posts are
-//! loaded when shown; a click shows the post in the chat.
+//! loaded when shown; a click shows the post in the chat. Bookmarks (M6 step 11) are loaded
+//! when shown and kept current by events: a click opens the link or the file; with the
+//! channel's bookmark permissions, links are added and edited in a form here, files attached
+//! from the system's picker, and a bookmark copied, moved up or down, or deleted (confirmed).
 
-use std::collections::HashSet;
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::Duration;
 
-use mm_model::{ChannelId, PostId, TeamId};
-use mm_store::StoreDelta;
+use ml_editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
+use mm_model::{ChannelId, FileInfo, PostId, TeamId};
+use mm_store::{BookmarkAction, StoreDelta};
 use mm_sync::Command;
 use ui_components::{Component as _, Options as _, button};
 use warp_core::ui::appearance::Appearance;
+use warp_core::ui::icons::Icon;
 use warpui::r#async::Timer;
 use warpui::clipboard::ClipboardContent;
 use warpui::elements::{
@@ -25,11 +31,13 @@ use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::{
     AppContext, Element, Entity, SingletonEntity as _, TypedActionView, View, ViewContext,
+    ViewHandle,
 };
 
+use crate::bookmarks::{self, Open, RowIcon};
 use crate::channel_info::{self, MemberRow};
 use crate::chats::{ChannelIcon, Presence};
-use crate::chats_view::{channel_icon, fade};
+use crate::chats_view::{channel_icon, fade, icon};
 use crate::message::{MessageRenderer, Palette, Target};
 use crate::session::{Session, SessionEvent};
 use crate::steady_text::steady_text;
@@ -44,6 +52,14 @@ pub enum Section {
     Info,
     Members,
     Pinned,
+    Bookmarks,
+}
+
+/// The bookmark form: a new link, or a bookmark's new name (and address, for a link).
+#[derive(Clone, Debug, PartialEq)]
+enum BookmarkForm {
+    Add,
+    Edit { id: String, link: bool },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -57,12 +73,25 @@ pub enum ChannelPaneAction {
     CancelLeave,
     ShowPost(PostId),
     Click(Target),
+    AddLink,
+    AttachFile,
+    EditBookmark(String),
+    SaveBookmark,
+    CancelBookmarkForm,
+    OpenBookmark(String),
+    CopyBookmark(String),
+    MoveBookmark { id: String, up: bool },
+    DeleteBookmark(String),
+    ConfirmDeleteBookmark,
+    CancelDeleteBookmark,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ChannelPaneEvent {
     /// Show this post in the chat.
     ShowPost(PostId),
+    /// A file bookmark was clicked: open its file.
+    OpenFile(Box<FileInfo>),
 }
 
 #[derive(Default)]
@@ -73,6 +102,12 @@ struct Buttons {
     leave: button::Button,
     confirm: button::Button,
     cancel: button::Button,
+    add_link: button::Button,
+    attach: button::Button,
+    save_bookmark: button::Button,
+    cancel_bookmark: button::Button,
+    delete_bookmark: button::Button,
+    keep_bookmark: button::Button,
 }
 
 pub struct ChannelPane {
@@ -85,6 +120,18 @@ pub struct ChannelPane {
     /// Members and pinned posts asked for this session, by chat.
     members_loaded: HashSet<ChannelId>,
     pinned_loaded: HashSet<ChannelId>,
+    bookmarks_loaded: HashSet<ChannelId>,
+    bookmark_form: Option<BookmarkForm>,
+    form_error: Option<&'static str>,
+    name_field: ViewHandle<EditorView>,
+    url_field: ViewHandle<EditorView>,
+    /// The bookmark whose deletion is being confirmed, and the one just copied.
+    confirm_delete: Option<String>,
+    copied_bookmark: Option<String>,
+    /// A file is being uploaded for a bookmark.
+    attaching: bool,
+    /// Hover states of the bookmark rows and their links, by key.
+    bookmark_states: RefCell<HashMap<String, MouseStateHandle>>,
     buttons: Buttons,
     section_mouse_states: Vec<MouseStateHandle>,
     pinned_mouse_states: Vec<MouseStateHandle>,
@@ -96,13 +143,40 @@ impl ChannelPane {
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
             SessionEvent::Changed(deltas) => {
+                if deltas
+                    .iter()
+                    .any(|delta| matches!(delta, StoreDelta::BookmarksChanged(_)))
+                {
+                    me.attaching = false;
+                }
                 if deltas.iter().any(|delta| me.affected_by(delta)) {
                     ctx.notify();
                 }
             }
             SessionEvent::Reloaded => ctx.notify(),
+            SessionEvent::Error(_) if me.attaching => {
+                me.attaching = false;
+                ctx.notify();
+            }
             _ => {}
         });
+        let field = |ctx: &mut ViewContext<Self>| {
+            let options = SingleLineEditorOptions {
+                text: TextOptions::ui_text(None, Appearance::as_ref(ctx)),
+                ..Default::default()
+            };
+            let editor = ctx.add_typed_action_view(|ctx| EditorView::single_line(options, ctx));
+            ctx.subscribe_to_view(&editor, |me, _, event, ctx| match event {
+                EditorEvent::Enter => me.handle_action(&ChannelPaneAction::SaveBookmark, ctx),
+                EditorEvent::Escape => {
+                    me.handle_action(&ChannelPaneAction::CancelBookmarkForm, ctx)
+                }
+                _ => {}
+            });
+            editor
+        };
+        let name_field = field(ctx);
+        let url_field = field(ctx);
         Self {
             channel: None,
             team: None,
@@ -111,8 +185,17 @@ impl ChannelPane {
             copied: false,
             members_loaded: HashSet::new(),
             pinned_loaded: HashSet::new(),
+            bookmarks_loaded: HashSet::new(),
+            bookmark_form: None,
+            form_error: None,
+            name_field,
+            url_field,
+            confirm_delete: None,
+            copied_bookmark: None,
+            attaching: false,
+            bookmark_states: RefCell::default(),
             buttons: Buttons::default(),
-            section_mouse_states: (0..3).map(|_| MouseStateHandle::default()).collect(),
+            section_mouse_states: (0..4).map(|_| MouseStateHandle::default()).collect(),
             pinned_mouse_states: (0..MAX_PINNED)
                 .map(|_| MouseStateHandle::default())
                 .collect(),
@@ -125,6 +208,8 @@ impl ChannelPane {
             self.channel = channel;
             self.confirm_leave = false;
             self.copied = false;
+            self.bookmark_form = None;
+            self.confirm_delete = None;
             self.scroll_state.scroll_to(warpui::units::Pixels::zero());
             self.load_section(ctx);
             ctx.notify();
@@ -152,6 +237,8 @@ impl ChannelPane {
             StoreDelta::PostsChanged(_) | StoreDelta::PostsRemoved(_) => {
                 self.section == Section::Pinned
             }
+            StoreDelta::BookmarksChanged(changed) => changed == channel,
+            StoreDelta::LicenseChanged | StoreDelta::RolesChanged => true,
             _ => false,
         }
     }
@@ -168,12 +255,35 @@ impl ChannelPane {
             Section::Pinned if self.pinned_loaded.insert(channel.clone()) => {
                 Command::LoadPinned(channel)
             }
+            Section::Bookmarks if self.bookmarks_loaded.insert(channel.clone()) => {
+                Command::LoadBookmarks(channel)
+            }
             _ => return,
         };
         Session::as_ref(ctx).send(command);
     }
 
-    fn render_sections(&self, appearance: &Appearance) -> Box<dyn Element> {
+    /// Bookmarks are offered on a licensed server only (as the webapp).
+    fn bookmarks_enabled(&self, app: &AppContext) -> bool {
+        Session::as_ref(app)
+            .store()
+            .and_then(|store| store.read().ok().map(|store| store.bookmarks_enabled()))
+            .unwrap_or(false)
+    }
+
+    /// The section shown: Bookmarks falls back to Info when the server isn't licensed.
+    fn shown_section(&self, app: &AppContext) -> Section {
+        if self.section == Section::Bookmarks && !self.bookmarks_enabled(app) {
+            Section::Info
+        } else {
+            self.section
+        }
+    }
+
+    fn render_sections(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let shown = self.shown_section(app);
+        let bookmarks = self.bookmarks_enabled(app);
         let theme = appearance.theme();
         let text = theme.main_text_color(theme.background()).into_solid();
         let font = appearance.ui_font_family();
@@ -184,11 +294,15 @@ impl ChannelPane {
             (Section::Info, "Info"),
             (Section::Members, "Members"),
             (Section::Pinned, "Pinned"),
+            (Section::Bookmarks, "Bookmarks"),
         ]
         .into_iter()
         .enumerate()
         {
-            let active = section == self.section;
+            if section == Section::Bookmarks && !bookmarks {
+                continue;
+            }
+            let active = section == shown;
             let button = Hoverable::new(self.section_mouse_states[index].clone(), move |state| {
                 // As wide bold as not, so the tabs don't move when one becomes active.
                 let mut container = Container::new(steady_text(
@@ -539,6 +653,564 @@ impl ChannelPane {
     }
 }
 
+impl ChannelPane {
+    fn state(&self, key: &str) -> MouseStateHandle {
+        self.bookmark_states
+            .borrow_mut()
+            .entry(key.to_owned())
+            .or_default()
+            .clone()
+    }
+
+    fn render_bookmarks(&self, channel: &ChannelId, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let palette = Palette::of(appearance);
+        let Some(store) = Session::as_ref(app)
+            .store()
+            .and_then(|store| store.read().ok())
+        else {
+            return Empty::new().finish();
+        };
+        let list = store.bookmarks.get(channel);
+        let can_add = store.bookmark_permission(channel, BookmarkAction::Add)
+            && list.is_none_or(|list| bookmarks::has_room(list));
+        let can_edit = store.bookmark_permission(channel, BookmarkAction::Edit);
+        let can_delete = store.bookmark_permission(channel, BookmarkAction::Delete);
+        let can_order = store.bookmark_permission(channel, BookmarkAction::Order);
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(10.);
+        if can_add && self.bookmark_form.is_none() {
+            let attach = if self.attaching {
+                "Uploading…"
+            } else {
+                "Attach a file"
+            };
+            column.add_child(
+                Flex::row()
+                    .with_spacing(8.)
+                    .with_child(self.button(
+                        &self.buttons.add_link,
+                        "Add a link".into(),
+                        false,
+                        ChannelPaneAction::AddLink,
+                        appearance,
+                    ))
+                    .with_child(self.button(
+                        &self.buttons.attach,
+                        attach.into(),
+                        false,
+                        ChannelPaneAction::AttachFile,
+                        appearance,
+                    ))
+                    .finish(),
+            );
+        }
+        if let Some(form) = &self.bookmark_form {
+            column.add_child(self.render_bookmark_form(form, &palette, appearance));
+        }
+        let Some(list) = list else {
+            column.add_child(muted_line("Loading bookmarks…", &palette));
+            return column.finish();
+        };
+        if list.is_empty() {
+            column.add_child(muted_line(
+                if can_add {
+                    "No bookmarks yet. Add the links and files this chat uses often."
+                } else {
+                    "No bookmarks yet."
+                },
+                &palette,
+            ));
+            return column.finish();
+        }
+        let rows = bookmarks::rows(list);
+        let last = rows.len() - 1;
+        for (index, row) in rows.into_iter().enumerate() {
+            if self.confirm_delete.as_deref() == Some(row.id.as_str()) {
+                column.add_child(self.render_delete_confirm(&row.name, &palette, appearance));
+                continue;
+            }
+            let mut links: Vec<(&'static str, String, ChannelPaneAction)> = vec![(
+                "copy",
+                if self.copied_bookmark.as_deref() == Some(row.id.as_str()) {
+                    "Copied".to_owned()
+                } else {
+                    "Copy".to_owned()
+                },
+                ChannelPaneAction::CopyBookmark(row.id.clone()),
+            )];
+            if can_edit {
+                links.push((
+                    "edit",
+                    "Edit".into(),
+                    ChannelPaneAction::EditBookmark(row.id.clone()),
+                ));
+            }
+            if can_order && index > 0 {
+                let id = row.id.clone();
+                links.push((
+                    "up",
+                    "↑".into(),
+                    ChannelPaneAction::MoveBookmark { id, up: true },
+                ));
+            }
+            if can_order && index < last {
+                let id = row.id.clone();
+                links.push((
+                    "down",
+                    "↓".into(),
+                    ChannelPaneAction::MoveBookmark { id, up: false },
+                ));
+            }
+            if can_delete {
+                links.push((
+                    "delete",
+                    "Delete".into(),
+                    ChannelPaneAction::DeleteBookmark(row.id.clone()),
+                ));
+            }
+            let links: Vec<Box<dyn Element>> = links
+                .into_iter()
+                .map(|(key, label, action)| {
+                    let (font, size, link, text) =
+                        (palette.font, palette.size - 2., palette.link, palette.text);
+                    Hoverable::new(self.state(&format!("{}:{key}", row.id)), move |state| {
+                        Text::new_inline(label.clone(), font, size)
+                            .with_color(if state.is_hovered() { text } else { link })
+                            .finish()
+                    })
+                    .with_cursor(Cursor::PointingHand)
+                    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                    .finish()
+                })
+                .collect();
+            let glyph = bookmark_glyph(&row.icon, &palette);
+            let openable = row.open != Open::Nothing;
+            let id = row.id.clone();
+            let palette = palette.clone();
+            let card = Hoverable::new(self.state(&row.id), move |state| {
+                let name_color = if openable {
+                    palette.text
+                } else {
+                    palette.muted
+                };
+                let mut line = Flex::row()
+                    .with_main_axis_size(MainAxisSize::Max)
+                    .with_spacing(8.)
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(glyph)
+                    .with_child(
+                        Shrinkable::new(
+                            1.,
+                            Flex::column()
+                                .with_child(
+                                    Text::new_inline(
+                                        row.name.clone(),
+                                        palette.font,
+                                        palette.size - 1.,
+                                    )
+                                    .with_color(name_color)
+                                    .with_clip(warpui::text_layout::ClipConfig::ellipsis())
+                                    .finish(),
+                                )
+                                .with_child(
+                                    Text::new_inline(
+                                        row.detail.clone(),
+                                        palette.font,
+                                        palette.size - 3.,
+                                    )
+                                    .with_color(palette.muted)
+                                    .with_clip(warpui::text_layout::ClipConfig::ellipsis())
+                                    .finish(),
+                                )
+                                .finish(),
+                        )
+                        .finish(),
+                    );
+                if state.is_hovered() {
+                    let mut actions = Flex::row().with_spacing(8.);
+                    for link in links {
+                        actions.add_child(link);
+                    }
+                    line.add_child(actions.finish());
+                }
+                let mut container = Container::new(line.finish())
+                    .with_horizontal_padding(8.)
+                    .with_vertical_padding(6.)
+                    .with_corner_radius(warpui::elements::CornerRadius::with_all(
+                        warpui::elements::Radius::Pixels(6.),
+                    ));
+                if state.is_hovered() {
+                    container = container.with_background_color(fade(palette.text, 0.05));
+                }
+                container.finish()
+            });
+            let card = if openable {
+                card.with_cursor(Cursor::PointingHand)
+                    .on_click(move |ctx, _, _| {
+                        ctx.dispatch_typed_action(ChannelPaneAction::OpenBookmark(id.clone()))
+                    })
+            } else {
+                card
+            };
+            column.add_child(card.finish());
+        }
+        column.finish()
+    }
+
+    fn render_delete_confirm(
+        &self,
+        name: &str,
+        palette: &Palette,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        Flex::column()
+            .with_spacing(6.)
+            .with_child(
+                Text::new(
+                    format!("Delete the bookmark “{name}”?"),
+                    palette.font,
+                    palette.size - 1.,
+                )
+                .with_color(palette.text)
+                .finish(),
+            )
+            .with_child(
+                Flex::row()
+                    .with_spacing(8.)
+                    .with_child(self.button(
+                        &self.buttons.delete_bookmark,
+                        "Delete".into(),
+                        true,
+                        ChannelPaneAction::ConfirmDeleteBookmark,
+                        appearance,
+                    ))
+                    .with_child(self.button(
+                        &self.buttons.keep_bookmark,
+                        "Cancel".into(),
+                        false,
+                        ChannelPaneAction::CancelDeleteBookmark,
+                        appearance,
+                    ))
+                    .finish(),
+            )
+            .finish()
+    }
+
+    fn render_bookmark_form(
+        &self,
+        form: &BookmarkForm,
+        palette: &Palette,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let link = matches!(
+            form,
+            BookmarkForm::Add | BookmarkForm::Edit { link: true, .. }
+        );
+        let label = |text: &str| {
+            Text::new_inline(text.to_owned(), palette.font, palette.size - 2.)
+                .with_color(palette.muted)
+                .with_style(Properties::default().weight(Weight::Semibold))
+                .finish()
+        };
+        let input = |editor: &ViewHandle<EditorView>| {
+            Container::new(warpui::elements::ChildView::new(editor).finish())
+                .with_horizontal_padding(8.)
+                .with_vertical_padding(5.)
+                .with_border(Border::all(1.).with_border_color(palette.border))
+                .with_corner_radius(warpui::elements::CornerRadius::with_all(
+                    warpui::elements::Radius::Pixels(4.),
+                ))
+                .finish()
+        };
+        let title = match form {
+            BookmarkForm::Add => "Add a link",
+            BookmarkForm::Edit { .. } => "Edit the bookmark",
+        };
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(4.)
+            .with_child(
+                Text::new_inline(title, palette.font, palette.size)
+                    .with_color(palette.text)
+                    .with_style(Properties::default().weight(Weight::Bold))
+                    .finish(),
+            );
+        if link {
+            column.add_child(label("Link"));
+            column.add_child(input(&self.url_field));
+        }
+        column.add_child(label("Name"));
+        column.add_child(input(&self.name_field));
+        if let Some(error) = self.form_error {
+            column.add_child(
+                Text::new(error.to_owned(), palette.font, palette.size - 2.)
+                    .with_color(warpui::color::ColorU::new(0xd2, 0x4b, 0x4e, 255))
+                    .finish(),
+            );
+        }
+        column.add_child(
+            Container::new(
+                Flex::row()
+                    .with_spacing(8.)
+                    .with_child(self.button(
+                        &self.buttons.save_bookmark,
+                        "Save".into(),
+                        true,
+                        ChannelPaneAction::SaveBookmark,
+                        appearance,
+                    ))
+                    .with_child(self.button(
+                        &self.buttons.cancel_bookmark,
+                        "Cancel".into(),
+                        false,
+                        ChannelPaneAction::CancelBookmarkForm,
+                        appearance,
+                    ))
+                    .finish(),
+            )
+            .with_margin_top(6.)
+            .finish(),
+        );
+        Container::new(column.finish())
+            .with_uniform_padding(10.)
+            .with_border(Border::all(1.).with_border_color(palette.border))
+            .with_corner_radius(warpui::elements::CornerRadius::with_all(
+                warpui::elements::Radius::Pixels(6.),
+            ))
+            .finish()
+    }
+
+    fn bookmark(&self, id: &str, app: &AppContext) -> Option<mm_model::ChannelBookmark> {
+        let channel = self.channel.as_ref()?;
+        let store = Session::as_ref(app).store()?.read().ok()?;
+        store
+            .bookmarks
+            .get(channel)?
+            .iter()
+            .find(|bookmark| bookmark.id == id)
+            .cloned()
+    }
+
+    fn set_field(editor: &ViewHandle<EditorView>, text: &str, ctx: &mut ViewContext<Self>) {
+        let text = text.to_owned();
+        editor.update(ctx, |editor, ctx| {
+            editor.system_reset_buffer_text(&text, ctx)
+        });
+    }
+
+    fn handle_bookmark_action(
+        &mut self,
+        channel: ChannelId,
+        action: &ChannelPaneAction,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        match action {
+            ChannelPaneAction::AddLink => {
+                self.bookmark_form = Some(BookmarkForm::Add);
+                self.form_error = None;
+                Self::set_field(&self.url_field, "", ctx);
+                Self::set_field(&self.name_field, "", ctx);
+                ctx.focus(&self.url_field);
+            }
+            ChannelPaneAction::AttachFile => {
+                if self.attaching {
+                    return;
+                }
+                let config = warpui::platform::file_picker::FilePickerConfiguration::new();
+                ctx.open_file_picker(
+                    move |result, ctx| {
+                        let Some(path) = result.ok().and_then(|paths| paths.into_iter().next())
+                        else {
+                            return;
+                        };
+                        if let Some(me) = ctx.handle().upgrade(ctx) {
+                            me.update(ctx, |me, ctx| {
+                                me.attaching = true;
+                                Session::as_ref(ctx).send(Command::AddFileBookmark {
+                                    channel,
+                                    path: std::path::PathBuf::from(path),
+                                });
+                                ctx.notify();
+                            });
+                        }
+                    },
+                    config,
+                );
+            }
+            ChannelPaneAction::EditBookmark(id) => {
+                let Some(bookmark) = self.bookmark(id, ctx) else {
+                    return;
+                };
+                let link = bookmark.url().is_some();
+                self.bookmark_form = Some(BookmarkForm::Edit {
+                    id: id.clone(),
+                    link,
+                });
+                self.form_error = None;
+                Self::set_field(&self.url_field, bookmark.url().unwrap_or_default(), ctx);
+                Self::set_field(&self.name_field, &bookmark.display_name, ctx);
+                ctx.focus(&self.name_field);
+            }
+            ChannelPaneAction::SaveBookmark => self.save_bookmark(channel, ctx),
+            ChannelPaneAction::CancelBookmarkForm => {
+                self.bookmark_form = None;
+                self.form_error = None;
+            }
+            ChannelPaneAction::OpenBookmark(id) => {
+                let Some(bookmark) = self.bookmark(id, ctx) else {
+                    return;
+                };
+                match bookmarks::rows(std::slice::from_ref(&bookmark))
+                    .pop()
+                    .map(|row| row.open)
+                {
+                    Some(Open::Url(url)) => ctx.open_url(&url),
+                    Some(Open::File(info)) => ctx.emit(ChannelPaneEvent::OpenFile(info)),
+                    _ => {}
+                }
+            }
+            ChannelPaneAction::CopyBookmark(id) => {
+                let server = Session::as_ref(ctx)
+                    .active()
+                    .map(|active| active.server.as_str().to_owned())
+                    .unwrap_or_default();
+                let Some(text) = self
+                    .bookmark(id, ctx)
+                    .and_then(|bookmark| bookmarks::copy_text(&bookmark, &server))
+                else {
+                    return;
+                };
+                ctx.clipboard().write(ClipboardContent::plain_text(text));
+                self.copied_bookmark = Some(id.clone());
+                let _ = ctx.spawn(
+                    async { Timer::after(Duration::from_secs(2)).await },
+                    |me, _, ctx| {
+                        me.copied_bookmark = None;
+                        ctx.notify();
+                    },
+                );
+            }
+            ChannelPaneAction::MoveBookmark { id, up } => {
+                let index = Session::as_ref(ctx).store().and_then(|store| {
+                    let store = store.read().ok()?;
+                    store
+                        .bookmarks
+                        .get(&channel)?
+                        .iter()
+                        .position(|bookmark| bookmark.id == *id)
+                });
+                let order = match (index, up) {
+                    (Some(index), true) => index.checked_sub(1),
+                    (Some(index), false) => Some(index + 1),
+                    (None, _) => None,
+                };
+                if let Some(order) = order {
+                    Session::as_ref(ctx).send(Command::MoveBookmark {
+                        channel,
+                        id: id.clone(),
+                        order: order as i64,
+                    });
+                }
+            }
+            ChannelPaneAction::DeleteBookmark(id) => self.confirm_delete = Some(id.clone()),
+            ChannelPaneAction::CancelDeleteBookmark => self.confirm_delete = None,
+            ChannelPaneAction::ConfirmDeleteBookmark => {
+                if let Some(id) = self.confirm_delete.take() {
+                    Session::as_ref(ctx).send(Command::DeleteBookmark { channel, id });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// "Save" in the form: checks the address and name, then adds or changes the bookmark.
+    fn save_bookmark(&mut self, channel: ChannelId, ctx: &mut ViewContext<Self>) {
+        let Some(form) = self.bookmark_form.clone() else {
+            return;
+        };
+        let link = matches!(
+            form,
+            BookmarkForm::Add | BookmarkForm::Edit { link: true, .. }
+        );
+        let url = if link {
+            match bookmarks::check_url(&self.url_field.as_ref(ctx).buffer_text(ctx)) {
+                Ok(url) => Some(url),
+                Err(error) => {
+                    self.form_error = Some(error);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
+        let typed = self.name_field.as_ref(ctx).buffer_text(ctx);
+        // A new link without a name is named after its site.
+        let typed = match (&form, &url) {
+            (BookmarkForm::Add, Some(url)) if typed.trim().is_empty() => bookmarks::host(url),
+            _ => typed,
+        };
+        let name = match bookmarks::check_name(&typed) {
+            Ok(name) => name,
+            Err(error) => {
+                self.form_error = Some(error);
+                return;
+            }
+        };
+        let command = match form {
+            BookmarkForm::Add => Command::AddLinkBookmark {
+                channel,
+                name,
+                url: url.unwrap_or_default(),
+                emoji: String::new(),
+            },
+            BookmarkForm::Edit { id, .. } => {
+                let emoji = self
+                    .bookmark(&id, ctx)
+                    .map(|bookmark| bookmark.emoji)
+                    .unwrap_or_default();
+                Command::EditBookmark {
+                    channel,
+                    id,
+                    name,
+                    url,
+                    emoji,
+                }
+            }
+        };
+        Session::as_ref(ctx).send(command);
+        self.bookmark_form = None;
+        self.form_error = None;
+    }
+}
+
+/// A bookmark's icon: its emoji, its file's kind, or a link.
+fn bookmark_glyph(row_icon: &RowIcon, palette: &Palette) -> Box<dyn Element> {
+    let link = || icon(Icon::LinkExternal, palette.muted, 14.);
+    match row_icon {
+        RowIcon::Emoji(name) => mm_emoji::by_name(name)
+            .and_then(|emoji| {
+                crate::message::emoji_image(
+                    &mm_render::EmojiRef::System {
+                        name: name.clone(),
+                        image: emoji.image(),
+                    },
+                    &Default::default(),
+                )
+            })
+            .map(|image| {
+                warpui::elements::ConstrainedBox::new(image)
+                    .with_width(16.)
+                    .with_height(16.)
+                    .finish()
+            })
+            .unwrap_or_else(link),
+        RowIcon::File(kind) => icon(crate::file_cards::kind_icon(*kind), palette.muted, 16.),
+        RowIcon::Link => link(),
+    }
+}
+
 fn click_handler() -> crate::message::OnClick {
     Rc::new(|target, ctx| ctx.dispatch_typed_action(ChannelPaneAction::Click(target)))
 }
@@ -608,10 +1280,11 @@ impl View for ChannelPane {
         let theme = appearance.theme();
         let body = match &self.channel {
             None => muted_line("Open a chat to see its details.", &Palette::of(appearance)),
-            Some(channel) => match self.section {
+            Some(channel) => match self.shown_section(app) {
                 Section::Info => self.render_info(channel, app),
                 Section::Members => self.render_members(channel, app),
                 Section::Pinned => self.render_pinned(channel, app),
+                Section::Bookmarks => self.render_bookmarks(channel, app),
             },
         };
         let text = theme.main_text_color(theme.background()).into_solid();
@@ -627,7 +1300,7 @@ impl View for ChannelPane {
         Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(self.render_sections(appearance))
+            .with_child(self.render_sections(app))
             .with_child(Shrinkable::new(1., scrollable).finish())
             .finish()
     }
@@ -703,6 +1376,7 @@ impl TypedActionView for ChannelPane {
             ChannelPaneAction::ShowPost(post) => ctx.emit(ChannelPaneEvent::ShowPost(post.clone())),
             ChannelPaneAction::Click(Target::Url(url)) => ctx.open_url(url),
             ChannelPaneAction::Click(_) => {}
+            _ => self.handle_bookmark_action(channel, action, ctx),
         }
         ctx.notify();
     }

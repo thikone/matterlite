@@ -361,6 +361,7 @@ pub fn ops_for(store: &Store, deltas: &[StoreDelta]) -> Vec<Op> {
             | StoreDelta::EditHistoryChanged(_)
             | StoreDelta::ActivityChanged
             | StoreDelta::ServerSearchChanged(_)
+            | StoreDelta::BookmarksChanged(_)
             | StoreDelta::Fetch(_) => {}
         }
     }

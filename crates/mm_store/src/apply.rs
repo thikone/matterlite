@@ -259,6 +259,24 @@ impl Store {
                     deltas.push(StoreDelta::CategoriesChanged(broadcast.team_id.clone()));
                 }
             }
+            WsEvent::BookmarkCreated(bookmark) | WsEvent::BookmarkDeleted(bookmark) => {
+                deltas.extend(self.put_bookmark(bookmark));
+            }
+            WsEvent::BookmarkUpdated(update) => {
+                if let Some(deleted) = &update.deleted {
+                    deltas.extend(self.remove_bookmark(&deleted.channel_id, &deleted.id));
+                }
+                if let Some(updated) = &update.updated {
+                    deltas.extend(self.put_bookmark(updated));
+                }
+            }
+            WsEvent::BookmarksSorted(list) => {
+                if let Some(channel) = list.first().map(|bookmark| bookmark.channel_id.clone())
+                    && self.bookmarks.contains_key(&channel)
+                {
+                    deltas.extend(self.set_bookmarks(channel, list.clone()));
+                }
+            }
             WsEvent::EmojiAdded(emoji) => {
                 self.emoji.insert(emoji.name.clone(), emoji.clone());
                 deltas.push(StoreDelta::EmojiChanged);

@@ -57,6 +57,8 @@ const PENDING_DEDUPE_MS: i64 = 30_000;
 
 /// Results of work done off the loop.
 enum Internal {
+    /// A file bookmark was made (its file uploaded first), or why not.
+    BookmarkMade(Result<Box<mm_model::ChannelBookmark>, String>),
     PostSent {
         pending: String,
         result: Result<Box<Post>, ApiError>,
@@ -1471,6 +1473,113 @@ impl Engine {
                     Err(error) => self.request_failed("Editing the message", &error).await,
                 }
             }
+            Command::LoadBookmarks(channel) => {
+                self.limiter.acquire().await;
+                match self.client.channel_bookmarks(&channel).await {
+                    Ok(list) => {
+                        let deltas = self
+                            .store
+                            .write()
+                            .expect("store lock")
+                            .set_bookmarks(channel, list);
+                        self.emit_changes(deltas).await;
+                    }
+                    Err(error) => {
+                        // Shown as an empty list, with the reason in a notice.
+                        let deltas = self
+                            .store
+                            .write()
+                            .expect("store lock")
+                            .set_bookmarks(channel, Vec::new());
+                        self.emit_changes(deltas).await;
+                        self.request_failed("Loading the bookmarks", &error).await;
+                    }
+                }
+            }
+            Command::AddLinkBookmark {
+                channel,
+                name,
+                url,
+                emoji,
+            } => {
+                let mut body = json!({"display_name": name, "link_url": url, "type": "link"});
+                if !emoji.is_empty() {
+                    body["emoji"] = json!(emoji);
+                }
+                self.limiter.acquire().await;
+                match self.client.create_bookmark(&channel, &body).await {
+                    Ok(bookmark) => {
+                        let deltas = self
+                            .store
+                            .write()
+                            .expect("store lock")
+                            .put_bookmark(&bookmark);
+                        self.emit_changes(deltas).await;
+                    }
+                    Err(error) => self.request_failed("Adding the bookmark", &error).await,
+                }
+            }
+            Command::AddFileBookmark { channel, path } => self.add_file_bookmark(channel, path),
+            Command::EditBookmark {
+                channel,
+                id,
+                name,
+                url,
+                emoji,
+            } => {
+                let mut patch = json!({"display_name": name, "emoji": emoji});
+                if let Some(url) = url {
+                    patch["link_url"] = json!(url);
+                }
+                self.limiter.acquire().await;
+                match self.client.patch_bookmark(&channel, &id, &patch).await {
+                    Ok(update) => {
+                        let deltas = {
+                            let mut store = self.store.write().expect("store lock");
+                            let mut deltas = Vec::new();
+                            if let Some(deleted) = &update.deleted {
+                                deltas.extend(
+                                    store.remove_bookmark(&deleted.channel_id, &deleted.id),
+                                );
+                            }
+                            if let Some(updated) = &update.updated {
+                                deltas.extend(store.put_bookmark(updated));
+                            }
+                            deltas
+                        };
+                        self.emit_changes(deltas).await;
+                    }
+                    Err(error) => self.request_failed("Changing the bookmark", &error).await,
+                }
+            }
+            Command::DeleteBookmark { channel, id } => {
+                self.limiter.acquire().await;
+                match self.client.delete_bookmark(&channel, &id).await {
+                    Ok(_) => {
+                        let deltas = self
+                            .store
+                            .write()
+                            .expect("store lock")
+                            .remove_bookmark(&channel, &id);
+                        self.emit_changes(deltas).await;
+                    }
+                    Err(error) => self.request_failed("Deleting the bookmark", &error).await,
+                }
+            }
+            Command::MoveBookmark { channel, id, order } => {
+                self.limiter.acquire().await;
+                match self.client.sort_bookmark(&channel, &id, order).await {
+                    Ok(list) => {
+                        let deltas = self
+                            .store
+                            .write()
+                            .expect("store lock")
+                            .set_bookmarks(channel, list);
+                        self.emit_changes(deltas).await;
+                    }
+                    Err(error) => self.request_failed("Moving the bookmark", &error).await,
+                }
+            }
             Command::RemoveLinkPreview(post) => {
                 let props = self
                     .store
@@ -2670,6 +2779,74 @@ impl Engine {
         self.uploads.insert(client_id, handle.abort_handle());
     }
 
+    /// Uploads a file for a bookmark, then makes the bookmark (in the background: a large
+    /// file doesn't hold up the sync); [`Internal::BookmarkMade`] when done.
+    fn add_file_bookmark(&mut self, channel: ChannelId, path: PathBuf) {
+        let max = self
+            .store
+            .read()
+            .expect("store lock")
+            .config
+            .int("MaxFileSize")
+            .filter(|max| *max > 0);
+        let client = self.client.clone();
+        let limiter = self.limiter.clone();
+        let internal = self.internal_tx.clone();
+        tokio::spawn(async move {
+            let result = async {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "file".to_owned());
+                let reading = path.clone();
+                let bytes = tokio::task::spawn_blocking(move || std::fs::read(reading))
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map_err(|error| format!("Couldn't read the file: {error}"))?;
+                if bytes.is_empty() {
+                    return Err("The file is empty".to_owned());
+                }
+                if let Some(max) = max
+                    && bytes.len() as i64 > max
+                {
+                    return Err(format!(
+                        "The file is larger than the server allows ({} MB)",
+                        max >> 20
+                    ));
+                }
+                limiter.acquire().await;
+                let upload = mm_api::UploadFile {
+                    client_id: format!("bookmark-{}", now_ms()),
+                    name: name.clone(),
+                    bytes,
+                };
+                let info = client
+                    .upload_bookmark_file(&channel, upload)
+                    .await
+                    .map_err(|error| crate::auth::describe(&error))?
+                    .file_infos
+                    .into_iter()
+                    .next()
+                    .ok_or("The server didn't return the file")?;
+                let display: String = name
+                    .chars()
+                    .take(mm_model::bookmark::MAX_BOOKMARK_NAME)
+                    .collect();
+                limiter.acquire().await;
+                client
+                    .create_bookmark(
+                        &channel,
+                        &json!({"display_name": display, "file_id": info.id, "type": "file"}),
+                    )
+                    .await
+                    .map(Box::new)
+                    .map_err(|error| crate::auth::describe(&error))
+            }
+            .await;
+            let _ = internal.send(Internal::BookmarkMade(result)).await;
+        });
+    }
+
     /// Downloads an image once per session; [`Event::ImageReady`] when it is on disk.
     async fn fetch_image(&mut self, key: ImageKey) {
         let Some(dir) = self.account_dir.clone() else {
@@ -3224,6 +3401,23 @@ impl Engine {
                     .await;
                 }
             }
+            Internal::BookmarkMade(result) => match result {
+                Ok(bookmark) => {
+                    let deltas = self
+                        .store
+                        .write()
+                        .expect("store lock")
+                        .put_bookmark(&bookmark);
+                    self.emit_changes(deltas).await;
+                }
+                Err(error) => {
+                    log::warn!("file bookmark: {error}");
+                    self.emit(Event::Error(format!(
+                        "Adding the file bookmark failed: {error}"
+                    )))
+                    .await;
+                }
+            },
             Internal::UploadDone { client_id, result } => {
                 // A cancelled upload says nothing more.
                 if self.uploads.remove(&client_id).is_none() {
