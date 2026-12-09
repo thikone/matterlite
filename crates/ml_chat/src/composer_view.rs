@@ -59,6 +59,9 @@ pub enum ComposerEvent {
     NewSnippet,
     /// A chip of an uploaded file was clicked: open it (to change it before sending).
     OpenAttachment(Box<mm_model::FileInfo>),
+    /// Vim's `/`, `?`, `*` or `#`: search the chat (with the word under the cursor for `*`
+    /// and `#`).
+    Search(Option<String>),
 }
 
 /// Why the chat takes no posts.
@@ -473,6 +476,8 @@ impl ComposerView {
             }
             EditorEvent::Escape => ctx.emit(ComposerEvent::Escape),
             EditorEvent::Paste => self.on_paste(ctx),
+            EditorEvent::Search { term, .. } => ctx.emit(ComposerEvent::Search(term.clone())),
+            EditorEvent::VimStatusUpdate => ctx.notify(),
             EditorEvent::Navigate(NavigationKey::Up)
                 if self.blocked.is_none() && self.editor.as_ref(ctx).is_empty(ctx) =>
             {
@@ -635,6 +640,8 @@ pub(crate) fn editor_options(appearance: &Appearance) -> EditorOptions {
         soft_wrap: true,
         placeholder_soft_wrap: true,
         enter_settings: enter_settings(),
+        // Vim keybindings when the user turned them on (MatterLite-ComposerVim.md).
+        supports_vim_mode: true,
         ..EditorOptions::default()
     }
 }
@@ -647,6 +654,16 @@ fn enter_settings() -> EnterSettings {
         ctrl_enter: EnterAction::Emit,
         shift_enter: EnterAction::InsertNewLineIfMultiLine,
         alt_enter: EnterAction::InsertNewLineIfMultiLine,
+    }
+}
+
+impl ComposerView {
+    /// Vim's mode next to the field (`text_editing.vim_status_bar`); hidden in Insert mode.
+    fn vim_badge(&self, app: &AppContext) -> Option<String> {
+        if !ml_editor::vim_registers::VimSettings::as_ref(app).shows_status() {
+            return None;
+        }
+        self.editor.as_ref(app).vim_status_label(app)
     }
 }
 
@@ -706,6 +723,13 @@ impl View for ComposerView {
                         )
                         .finish(),
                     );
+                if let Some(label) = self.vim_badge(app) {
+                    row.add_child(
+                        Text::new_inline(label, appearance.monospace_font_family(), size - 2.)
+                            .with_color(muted)
+                            .finish(),
+                    );
+                }
                 if self.can_attach(app) {
                     row.add_child(
                         Hoverable::new(self.snippet_state.clone(), move |state| {

@@ -618,6 +618,17 @@ impl RootView {
                     history.update(ctx, |history, ctx| history.set_current(post, false, ctx));
                 }
             }
+            ChannelEvent::SearchHistory(term) => {
+                if let Some(workspace) = &self.workspace {
+                    workspace.update(ctx, |workspace, ctx| {
+                        workspace.open_tool_panel_tab(ToolPanelTab::History, ctx)
+                    });
+                }
+                if let Some(history) = &self.history {
+                    let term = term.clone();
+                    history.update(ctx, |history, ctx| history.search_for(term, ctx));
+                }
+            }
             ChannelEvent::OpenHistory(post) => {
                 if let Some(workspace) = &self.workspace {
                     workspace.update(ctx, |workspace, ctx| {

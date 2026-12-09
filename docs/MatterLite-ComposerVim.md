@@ -12,9 +12,11 @@ code back from Warp.
   composer and the code editor.
 - **Scope:** only multi-line editors that opt in, never single-line fields.
 
-**Status (M6 step 12a, [`M6.md`](M6.md)):** the file editor has Vim mode, with the shared
-settings and registers in `ml_editor::vim_registers` (§6, one setting). The composers are
-step 12b and still follow the plan below.
+**Status ([`M6.md`](M6.md) steps 12a and 12b):** done. The file editor (12a) and the message
+editors (12b: both composers and editing in place) have Vim mode, with one setting and shared
+registers in `ml_editor::vim_registers`. Differences from the design below: `:` and `K` do
+nothing (no command palette yet), and Enter in Normal mode is a boolean setting
+(`text_editing.vim_enter_sends_in_normal_mode`, off).
 
 Related: [`MatterLite.md`](MatterLite.md) §13 (composer), §14 (file viewers),
 [`MatterLite-Collaborate.md`](MatterLite-Collaborate.md) (collaborative drafts).
@@ -217,7 +219,6 @@ As with every toggle, add a Command Palette entry to turn Vim mode on and off.
 
 - **Separate settings?** Decided in 12a: one setting for the composer and the file editor,
   as in Warp. A second one can still be added if people want Vim for files only.
-- **Thread composer:** should it follow the same setting, or stay plain because replies are
-  short?
+- **Thread composer:** decided in 12b: it follows the same setting.
 - **Mode badge position:** inside the composer (decorator) or in the composer's footer next
   to the Send button?

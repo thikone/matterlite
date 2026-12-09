@@ -45,6 +45,14 @@ mod vim_settings {
             toml_path: "text_editing.vim_status_bar",
             description: "Whether the Vim mode (NORMAL, VISUAL, REPLACE) is shown.",
         },
+        vim_enter_sends_in_normal_mode: VimEnterSendsInNormalMode {
+            type: bool,
+            default: false,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "text_editing.vim_enter_sends_in_normal_mode",
+            description: "Whether Enter sends the message in Vim's Normal mode (otherwise it moves down a line, as in Vim).",
+        },
     ]);
 }
 
@@ -55,6 +63,10 @@ impl VimSettings {
 
     pub fn shows_status(&self) -> bool {
         *self.vim_status_bar.value()
+    }
+
+    pub fn enter_sends_in_normal_mode(&self) -> bool {
+        *self.vim_enter_sends_in_normal_mode.value()
     }
 }
 

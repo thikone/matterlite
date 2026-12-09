@@ -195,6 +195,8 @@ pub enum ChannelEvent {
     TopPost(PostId),
     /// "Open in History" in MapWrap's menu: the segment starting at the post in the Outline.
     OpenHistory(PostId),
+    /// Vim's search keys in the composer: History's search, with this text when given.
+    SearchHistory(Option<String>),
     /// An image card was clicked: the chat's images, oldest first, and the one clicked.
     OpenImages {
         images: Vec<mm_model::FileInfo>,
@@ -573,6 +575,7 @@ impl ChannelView {
             ComposerEvent::OpenAttachment(info) => {
                 ctx.emit(ChannelEvent::OpenAttachment(info.clone()))
             }
+            ComposerEvent::Search(term) => ctx.emit(ChannelEvent::SearchHistory(term.clone())),
         });
         let options = editor_options(Appearance::as_ref(ctx));
         let edit_editor = ctx.add_typed_action_view(|ctx| EditorView::new(options, ctx));

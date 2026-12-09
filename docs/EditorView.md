@@ -448,7 +448,7 @@ Section numbers refer to `docs/MatterLite.md`.
 - **Highlighting in the text:** `update_buffer_styles` with `TextStyleOperation` colours `@mentions`, `~channels`, `:emoji:` and Markdown syntax, or underlines errors, without changing the text.
 - **Above the text:** `render_decorator_elements` → `top_section` shows a strip such as "Editing message — Esc to cancel" or "Replying to …".
 - **Disabled state:** `set_interaction_state(Disabled)` when the channel is read-only or archived.
-- **Vim mode:** removed in this extraction. MatterLite.md §13 lists it as optional; adding it back would mean porting Warp's `VimHandler` implementation and the vim state model.
+- **Vim mode:** restored in M6 step 12b for editors with `EditorOptions::supports_vim_mode` (the message editors), when `text_editing.vim_mode_enabled` is on. Events for the parent: `Search { direction, term }`, `ExCommand`, `VimStatusUpdate`; `vim_status_label` gives a badge's text. Details: [`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md), [`M6.md`](M6.md) §12b.
 
 ### Editing a sent message
 
@@ -483,7 +483,7 @@ code-like inputs, such as a code-block editor or slash-command arguments.
 Removed during the extraction (see the commit `adapt(ml_editor): extract Warp's EditorView into
 EditorView.rs`):
 
-- vim mode (what it did and how to bring it back: [`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md))
+- vim mode (since restored, M6 step 12b: [`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md))
 - voice input
 - the AI "@" context menu
 - image and file attachments for AI

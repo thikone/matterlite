@@ -623,6 +623,17 @@ impl HistoryPane {
         ctx.notify();
     }
 
+    /// The search field focused, with `term` in it when given (Vim's `*` and `#` in the
+    /// composer; `/` and `?` just focus it).
+    pub fn search_for(&mut self, term: Option<String>, ctx: &mut ViewContext<Self>) {
+        self.search.update(ctx, |search, ctx| {
+            if let Some(term) = &term {
+                search.set_query(term, ctx);
+            }
+            search.focus(ctx);
+        });
+    }
+
     /// "Show all" in the chat's filter banner.
     pub fn clear_filter(&mut self, ctx: &mut ViewContext<Self>) {
         self.search.update(ctx, |search, ctx| {

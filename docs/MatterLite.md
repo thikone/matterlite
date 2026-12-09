@@ -1637,7 +1637,7 @@ everywhere).
   (`app/src/editor/view/mod.rs`, `view/model/mod.rs`, in import commit `79a4f9f`) on top of
   the `vim` crate, which is already in the workspace. The file editor has it since M6 step 12a
   (setting `text_editing.vim_mode_enabled`, shared settings and registers in
-  `ml_editor::vim_registers`); the multi-line composers are step 12b. Features, Warp
+  `ml_editor::vim_registers`), the message editors since step 12b. Features, Warp
   locations, the Esc/Enter rules for the composer and the plan are in
   [`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md).
 - **Collaborative drafts** (optional, M10): the user invites channel members to see and edit an

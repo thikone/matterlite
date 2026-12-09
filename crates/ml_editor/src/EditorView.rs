@@ -35,6 +35,7 @@ use snapshot::ViewSnapshot;
 use soft_wrap::{ClampDirection, DisplayPointAndClampDirection};
 use string_offset::{ByteOffset, CharOffset};
 use vec1::{Vec1, vec1};
+use vim::vim::{Direction, VimModel, VimSubscriber as _};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::color::ContrastingColor as _;
 use warp_core::ui::color::contrast::MinimumAllowedContrast;
@@ -71,6 +72,7 @@ pub use {
 };
 
 use self::model::{LocalSelections, Selection, UpdateBufferOption};
+use crate::vim_registers::VimSettings;
 
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
 const DEFAULT_TAB_SIZE: usize = 4;
@@ -97,7 +99,22 @@ pub fn init(ctx: &mut AppContext) {
         FixedBinding::new(
             "backspace",
             EditorAction::Backspace,
-            id!("EditorView") & !id!("IMEOpen"),
+            id!("EditorView") & !id!("IMEOpen") & !id!("Vim"),
+        ),
+        FixedBinding::new(
+            "backspace",
+            EditorAction::VimBackspace,
+            id!("EditorView") & !id!("IMEOpen") & id!("Vim"),
+        ),
+        FixedBinding::new(
+            "ctrl-[",
+            EditorAction::VimEscape,
+            id!("EditorView") & !id!("IMEOpen") & id!("Vim"),
+        ),
+        FixedBinding::new(
+            "ctrl-r",
+            EditorAction::Redo,
+            id!("EditorView") & !id!("IMEOpen") & id!("VimNormalMode"),
         ),
         FixedBinding::new(
             "enter",
@@ -599,7 +616,7 @@ pub fn init(ctx: &mut AppContext) {
             "Clear selected lines",
             EditorAction::ClearAndCopyLines,
         )
-        .with_context_predicate(id!("EditorView") & !id!("IMEOpen"))
+        .with_context_predicate(id!("EditorView") & !id!("IMEOpen") & !id!("Vim"))
         .with_mac_key_binding("cmd-shift-K"),
         EditableBinding::new(
             "editor_view:cut_all_right",
@@ -699,6 +716,12 @@ pub enum EditorAction {
     Scroll(Vector2F),
     Select(SelectAction),
     UserInsert(UserInput<String>),
+    /// Typed text in Vim mode, for the Vim state machine.
+    VimUserInsert(UserInput<String>),
+    /// Backspace in Vim mode.
+    VimBackspace,
+    /// Ctrl+[ in Vim mode: as Esc.
+    VimEscape,
     SetMarkedText {
         marked_text: UserInput<String>,
         selected_range: Range<usize>,
@@ -1085,6 +1108,9 @@ pub struct EditorOptions {
     /// Optional closure that allows parent views to add flags to the EditorView's keymap context.
     /// This is called during `keymap_context()` and can insert additional flags into the context.
     pub keymap_context_modifier: Option<KeymapContextModifierFn>,
+    /// Vim keybindings when the user turned them on (`VimSettings`). Multi-line editors opt in;
+    /// single-line ones never do.
+    pub supports_vim_mode: bool,
 }
 
 impl Default for EditorOptions {
@@ -1113,6 +1139,7 @@ impl Default for EditorOptions {
             delegate_paste_handling: false,
             is_password: false,
             keymap_context_modifier: None,
+            supports_vim_mode: false,
         }
     }
 }
@@ -1144,6 +1171,7 @@ impl From<SingleLineEditorOptions> for EditorOptions {
             delegate_paste_handling: false,
             is_password: options.is_password,
             keymap_context_modifier: None,
+            supports_vim_mode: false,
         }
     }
 }
@@ -1300,6 +1328,12 @@ pub struct EditorView {
 
     /// Optional closure that allows parent views to add flags to this editor's keymap context.
     keymap_context_modifier: Option<KeymapContextModifierFn>,
+
+    /// Both this and the user's Vim setting must be on for Vim keybindings
+    /// ([`EditorOptions::supports_vim_mode`]).
+    supports_vim_mode: bool,
+    /// The Vim state machine.
+    vim_model: ModelHandle<VimModel>,
 }
 
 pub(super) struct ScrollState {
@@ -1408,6 +1442,17 @@ impl EditorView {
         });
         ctx.subscribe_to_model(&editor_model, Self::handle_model_event);
 
+        let vim_model = ctx.add_model(|_| VimModel::new());
+        ctx.subscribe_to_model(&vim_model, Self::handle_vim_event);
+        if options.supports_vim_mode {
+            // Turning Vim on or off redraws the cursor and changes the keys.
+            ctx.subscribe_to_model(&VimSettings::handle(ctx), |me, _, _, ctx| {
+                me.vim_force_insert_mode(ctx);
+                ctx.emit(Event::VimStatusUpdate);
+                ctx.notify();
+            });
+        }
+
         let editor_settings_handle = &EditorSettings::handle(ctx);
         ctx.subscribe_to_model(editor_settings_handle, Self::handle_editor_settings_update);
 
@@ -1455,6 +1500,8 @@ impl EditorView {
             delegate_paste_handling: options.delegate_paste_handling,
             is_password: options.is_password,
             keymap_context_modifier: options.keymap_context_modifier,
+            supports_vim_mode: options.supports_vim_mode,
+            vim_model,
         }
     }
 
@@ -1722,6 +1769,9 @@ impl EditorView {
     fn select(&mut self, arg: &SelectAction, ctx: &mut ViewContext<Self>) {
         self.maybe_commit_incomplete_ime_text(ctx);
         if self.can_select(ctx) {
+            if let SelectAction::Update { .. } | SelectAction::Extend { .. } = arg {
+                self.vim_force_insert_mode(ctx);
+            }
             match arg {
                 SelectAction::Begin { position, add } => {
                     self.begin_selection(position.point, position.clamp_direction, *add, ctx)
@@ -1967,6 +2017,7 @@ impl EditorView {
     pub fn select_line(&mut self, position: &DisplayPoint, ctx: &mut ViewContext<Self>) {
         let row = position.row();
 
+        self.vim_force_insert_mode(ctx);
         self.change_selections(ctx, |editor_model, ctx| {
             let buffer = editor_model.buffer(ctx);
             match buffer.line_len(row) {
@@ -2012,6 +2063,7 @@ impl EditorView {
     pub fn select_word(&mut self, position: &DisplayPoint, ctx: &mut ViewContext<Self>) {
         let position = *position;
 
+        self.vim_force_insert_mode(ctx);
         self.change_selections(ctx, |editor_model, ctx| {
             let start = editor_model.get_word_start(position, WordBoundariesPolicy::Default, ctx);
             let end = editor_model.get_word_end(position, WordBoundariesPolicy::Default, ctx);
@@ -2720,6 +2772,14 @@ impl EditorView {
     }
 
     fn ime_commit(&mut self, text: &str, ctx: &mut ViewContext<Self>) {
+        // If Vim is in Normal or Visual mode, we don't want to insert any text.
+        if matches!(
+            self.vim_mode(ctx),
+            Some(vim::vim::VimMode::Normal) | Some(vim::vim::VimMode::Visual(_))
+        ) {
+            return;
+        }
+
         self.edit(
             ctx,
             Edits::new().with_update_buffer(
@@ -2732,11 +2792,26 @@ impl EditorView {
 
     fn enter(&mut self, ctx: &mut ViewContext<Self>) {
         if self.can_edit(ctx) {
+            if matches!(
+                self.vim_mode(ctx),
+                Some(vim::vim::VimMode::Normal | vim::vim::VimMode::Visual(_))
+            ) && !VimSettings::as_ref(ctx).enter_sends_in_normal_mode()
+            {
+                self.vim_keystroke(
+                    &warpui::keymap::Keystroke::parse("enter").expect("enter parses"),
+                    ctx,
+                );
+                return;
+            }
             match self.enter_settings.enter {
                 EnterAction::InsertNewLineIfMultiLine if !self.single_line => {
                     self.newline_internal(ctx)
                 }
-                _ => ctx.emit(Event::Enter),
+                _ => {
+                    // Ready for the next message (Warp does the same after a command).
+                    self.vim_force_insert_mode(ctx);
+                    ctx.emit(Event::Enter)
+                }
             }
         }
     }
@@ -2908,6 +2983,7 @@ impl EditorView {
     }
 
     pub fn select_to_line_start(&mut self, ctx: &mut ViewContext<Self>) {
+        self.vim_force_insert_mode(ctx);
         self.change_selections(ctx, |editor_model, ctx| {
             editor_model.cursor_line_start(true, ctx);
         });
@@ -3048,6 +3124,7 @@ impl EditorView {
     }
 
     pub fn select_to_line_end(&mut self, ctx: &mut ViewContext<Self>) {
+        self.vim_force_insert_mode(ctx);
         self.change_selections(ctx, |editor_model, ctx| {
             editor_model.cursor_line_end(true, ctx);
         });
@@ -3107,6 +3184,7 @@ impl EditorView {
     }
 
     pub fn select_left(&mut self, ctx: &mut ViewContext<Self>) {
+        self.vim_force_insert_mode(ctx);
         self.change_selections(ctx, |editor_model, ctx| {
             let buffer = editor_model.buffer(ctx);
             let map = editor_model.display_map(ctx);
@@ -3162,7 +3240,9 @@ impl EditorView {
     }
 
     pub fn escape(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.can_select(ctx) {
+        if self.vim_mode_enabled(ctx) && self.vim_has_pending(ctx) {
+            self.vim_escape(ctx);
+        } else if self.can_select(ctx) {
             if self.editor_model.as_ref(ctx).is_single_cursor_only(ctx) {
                 ctx.emit(Event::Escape);
             } else {
@@ -3344,6 +3424,9 @@ impl EditorView {
     }
 
     fn cursor_forward_one_word(&mut self, select: bool, ctx: &mut ViewContext<Self>) {
+        if select {
+            self.vim_force_insert_mode(ctx);
+        }
         self.change_selections(ctx, |editor_model, ctx| {
             let buffer = editor_model.buffer(ctx);
             let map = editor_model.display_map(ctx);
@@ -3378,6 +3461,9 @@ impl EditorView {
     }
 
     fn cursor_backward_one_word(&mut self, select: bool, ctx: &mut ViewContext<Self>) {
+        if select {
+            self.vim_force_insert_mode(ctx);
+        }
         self.change_selections(ctx, |editor_model, ctx| {
             let buffer = editor_model.buffer(ctx);
             let map = editor_model.display_map(ctx);
@@ -3413,6 +3499,9 @@ impl EditorView {
     }
 
     fn cursor_forward_one_subword(&mut self, select: bool, ctx: &mut ViewContext<Self>) {
+        if select {
+            self.vim_force_insert_mode(ctx);
+        }
         self.change_selections(ctx, |editor_model, ctx| {
             let buffer = editor_model.buffer(ctx);
             let map = editor_model.display_map(ctx);
@@ -3456,6 +3545,9 @@ impl EditorView {
     }
 
     fn cursor_backward_one_subword(&mut self, select: bool, ctx: &mut ViewContext<Self>) {
+        if select {
+            self.vim_force_insert_mode(ctx);
+        }
         self.change_selections(ctx, |editor_model, ctx| {
             let buffer = editor_model.buffer(ctx);
             let map = editor_model.display_map(ctx);
@@ -3500,6 +3592,7 @@ impl EditorView {
     }
 
     pub fn select_right(&mut self, ctx: &mut ViewContext<Self>) {
+        self.vim_force_insert_mode(ctx);
         self.change_selections(ctx, |editor_model, ctx| {
             let buffer = editor_model.buffer(ctx);
             let map = editor_model.display_map(ctx);
@@ -3756,6 +3849,7 @@ impl EditorView {
 
     pub fn select_up(&mut self, ctx: &mut ViewContext<Self>) {
         if !self.single_line {
+            self.vim_force_insert_mode(ctx);
             self.change_selections(ctx, |editor_model, ctx| {
                 let buffer = editor_model.buffer(ctx);
                 let map = editor_model.display_map(ctx);
@@ -3854,6 +3948,7 @@ impl EditorView {
 
     pub fn select_down(&mut self, ctx: &mut ViewContext<Self>) {
         if !self.single_line {
+            self.vim_force_insert_mode(ctx);
             self.change_selections(ctx, |editor_model, ctx| {
                 let buffer = editor_model.buffer(ctx);
                 let map = editor_model.display_map(ctx);
@@ -3902,6 +3997,7 @@ impl EditorView {
     }
 
     pub fn select_all(&mut self, ctx: &mut ViewContext<Self>) {
+        self.vim_force_insert_mode(ctx);
         self.change_selections(ctx, |editor_model, ctx| {
             editor_model
                 .select_ranges_by_offset([CharOffset::zero()..editor_model.buffer_len(ctx)], ctx)
@@ -4427,9 +4523,15 @@ impl EditorView {
         ctx: &mut ViewContext<Self>,
     ) {
         match event {
-            EditorModelEvent::Edited { edit_origin } => ctx.emit(Event::Edited(*edit_origin)),
+            EditorModelEvent::Edited { edit_origin } => {
+                self.vim_maybe_enforce_cursor_line_cap(ctx);
+                ctx.emit(Event::Edited(*edit_origin))
+            }
             EditorModelEvent::BufferReplaced => ctx.emit(Event::BufferReplaced),
-            EditorModelEvent::SelectionsChanged => ctx.emit(Event::SelectionChanged),
+            EditorModelEvent::SelectionsChanged => {
+                self.vim_maybe_enforce_cursor_line_cap(ctx);
+                ctx.emit(Event::SelectionChanged)
+            }
             EditorModelEvent::ShellCut(text) => {
                 self.internal_clipboard.clone_from(text);
                 self.internal_clipboard.shrink_to_fit();
@@ -4509,6 +4611,14 @@ impl EditorView {
         selected_range: &Range<usize>,
         ctx: &mut ViewContext<Self>,
     ) {
+        // If in Normal or Visual mode, we don't want to insert any text.
+        if matches!(
+            self.vim_mode(ctx),
+            Some(vim::vim::VimMode::Normal) | Some(vim::vim::VimMode::Visual(_))
+        ) {
+            return;
+        }
+
         let cursor_colors = (self.get_cursor_colors_fn)(ctx);
         self.edit(
             ctx,
@@ -4583,6 +4693,16 @@ pub enum Event {
     MiddleClickPaste,
     /// Emitted when the 'delete all left' keybinding is triggered (cmd-backspace on mac).
     DeleteAllLeft,
+    /// Vim's `/`, `?`, `*` and `#`: the parent searches (`term` for `*` and `#`, the word under
+    /// the cursor).
+    Search {
+        direction: Direction,
+        term: Option<String>,
+    },
+    /// Vim's `:` (command-line mode).
+    ExCommand,
+    /// The Vim mode or pending keys may have changed (for a mode badge).
+    VimStatusUpdate,
 }
 
 impl Entity for EditorView {
@@ -4737,6 +4857,12 @@ impl TypedActionView for EditorView {
                 }
             }
             ImeCommit(text) => self.ime_commit(text, ctx),
+            VimUserInsert(text) => self.vim_user_insert(text.as_ref(), ctx),
+            VimBackspace => self.vim_keystroke(
+                &warpui::keymap::Keystroke::parse("backspace").expect("backspace parses"),
+                ctx,
+            ),
+            VimEscape => self.vim_escape(ctx),
             SetMarkedText {
                 marked_text,
                 selected_range,
@@ -4795,6 +4921,7 @@ impl View for EditorView {
             editor_decorator_elements,
             local_selection_data,
             self.cursor_display_override,
+            self.vim_mode(ctx),
         );
 
         Hoverable::new(self.hover_handle.clone(), |_state| editor_element.finish())
@@ -4807,6 +4934,13 @@ impl View for EditorView {
 
         if self.single_cursor_at_buffer_end(ctx) {
             context.set.insert("EditorView_SingleCursorBufferEnd");
+        }
+
+        if let Some(vim_mode) = self.vim_mode(ctx) {
+            context.set.insert("Vim");
+            if vim_mode == vim::vim::VimMode::Normal {
+                context.set.insert("VimNormalMode");
+            }
         }
 
         if let Some(modifier) = &self.keymap_context_modifier {
@@ -4828,6 +4962,10 @@ impl View for EditorView {
     fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
         if focus_ctx.is_self_focused() {
             self.focused = true;
+            // Vim: typing starts in Insert mode whenever the editor gets focus.
+            if self.supports_vim_mode {
+                self.vim_force_insert_mode(ctx);
+            }
             self.blink_cursors(self.blink_epoch, ctx);
             if self.select_all_on_focus {
                 self.select_all(ctx);
@@ -5237,6 +5375,7 @@ mod element {
     use pathfinder_geometry::rect::RectF;
     use pathfinder_geometry::vector::{Vector2F, vec2f};
     use smallvec::SmallVec;
+    use vim::vim::{MotionType, VimMode};
     use warp_core::ui::appearance::{Appearance, DEFAULT_UI_FONT_SIZE};
     use warp_core::ui::theme::Fill;
     use warp_errors::report_error;
@@ -5362,6 +5501,9 @@ mod element {
         text_colors: TextColors,
         editor_decorator_elements: EditorDecoratorElements,
         local_selection_data: LocalDrawableSelectionData,
+        /// The Vim mode, when Vim keybindings are on: typed text goes to Vim, the cursor's shape
+        /// follows the mode and Visual mode draws its own selection.
+        vim_mode: Option<VimMode>,
     }
 
     impl EditorElement {
@@ -5377,7 +5519,16 @@ mod element {
             editor_decorator_elements: EditorDecoratorElements,
             local_selection_data: LocalDrawableSelectionData,
             cursor_display_type: Option<CursorDisplayType>,
+            vim_mode: Option<VimMode>,
         ) -> Self {
+            // Block in Normal and Visual mode, underline in Replace, bar in Insert.
+            let cursor_type = vim_mode
+                .map(|vim_mode| match vim_mode {
+                    VimMode::Normal | VimMode::Visual(_) => CursorDisplayType::Block,
+                    VimMode::Replace => CursorDisplayType::Underline,
+                    VimMode::Insert => CursorDisplayType::Bar,
+                })
+                .unwrap_or(cursor_display_type.unwrap_or_default());
             Self {
                 view_snapshot,
                 scroll_state,
@@ -5389,7 +5540,8 @@ mod element {
                 text_colors,
                 editor_decorator_elements,
                 local_selection_data,
-                cursor_type: cursor_display_type.unwrap_or_default(),
+                cursor_type,
+                vim_mode,
             }
         }
 
@@ -5558,7 +5710,11 @@ mod element {
 
         fn typed_characters(&self, chars: &str, ctx: &mut EventContext) -> bool {
             if self.view_snapshot.is_focused {
-                ctx.dispatch_typed_action(EditorAction::UserInsert(UserInput::new(chars)));
+                if self.vim_mode.is_some() {
+                    ctx.dispatch_typed_action(EditorAction::VimUserInsert(UserInput::new(chars)));
+                } else {
+                    ctx.dispatch_typed_action(EditorAction::UserInsert(UserInput::new(chars)));
+                }
                 return true;
             }
             false
@@ -5794,6 +5950,8 @@ mod element {
             let visible_end_row =
                 ((scroll_top + bounds.height()) / line_parameters.line_height).ceil() as u32;
 
+            let vim_visual_tails = view_snapshot.vim_visual_tails(app).collect::<Vec<_>>();
+
             let mut cursors = SmallVec::<[CursorData; 32]>::new();
 
             // Looping over all selections.
@@ -5958,6 +6116,84 @@ mod element {
                                     first_visible_row,
                                     colors.selection,
                                     &selection_to_draw,
+                                    line_parameters.line_height,
+                                    line_layout,
+                                    layout,
+                                    ctx,
+                                );
+                            }
+                        }
+                    } else if let Some(VimMode::Visual(motion_type)) = self.vim_mode {
+                        // If we're in Vim visual mode, render the visual mode selection which isn't
+                        // the same as the editor's selection.
+                        let Some(visual_tail) = vim_visual_tails.get(i) else {
+                            continue;
+                        };
+                        let Some(visual_tail) = layout
+                            .frame_layouts
+                            .to_soft_wrap_point(*visual_tail, clamp_direction)
+                        else {
+                            continue;
+                        };
+                        let mut visual_range = visual_tail..selection.end;
+                        if visual_range.start > visual_range.end {
+                            mem::swap(&mut visual_range.start, &mut visual_range.end)
+                        }
+                        match motion_type {
+                            // In charwise visual mode, add 1 to account for the fact that the
+                            // char under the block cursor gets included in the selection range.
+                            MotionType::Charwise => *visual_range.end.column_mut() += 1,
+                            // In linewise visual mode, extend the start and end points to the
+                            // start and end of the line respectively.
+                            MotionType::Linewise => {
+                                // This calculation must be done in "DisplayPoint-space" since
+                                // visual line mode doesn't respect soft wrap in Vim.
+                                let mut start =
+                                    layout.frame_layouts.to_display_point(visual_range.start);
+                                let mut end =
+                                    layout.frame_layouts.to_display_point(visual_range.end);
+
+                                // Move the start to the beginning of the line, always column 0.
+                                *start.point.column_mut() = 0;
+
+                                // Moving to the line end is the same as setting the column to
+                                // the "line length" value.
+                                let buffer =
+                                    self.view_snapshot.editor_model.as_ref(app).buffer(app);
+                                if let Ok(len) = buffer.line_len(end.point.row()) {
+                                    *end.point.column_mut() = len;
+                                }
+
+                                // Back to "soft-wrap-space" for the visual range painting.
+                                if let Some(start) = layout
+                                    .frame_layouts
+                                    .to_soft_wrap_point(start.point, start.clamp_direction)
+                                    && let Some(end) = layout
+                                        .frame_layouts
+                                        .to_soft_wrap_point(end.point, end.clamp_direction)
+                                {
+                                    visual_range = start..end;
+                                }
+                            }
+                        }
+
+                        let visible_selection_range = Self::visible_selection_range(
+                            &mut visual_range,
+                            visible_start,
+                            visible_end,
+                        );
+                        for row in visible_selection_range {
+                            let Some(line_layout) = layout.frame_layouts.get_line(row as usize)
+                            else {
+                                continue;
+                            };
+                            if marked_text_state == MarkedTextState::Inactive {
+                                self.draw_selection(
+                                    content_origin,
+                                    row,
+                                    first_visible_row,
+                                    colors.selection,
+                                    &visual_range,
                                     line_parameters.line_height,
                                     line_layout,
                                     layout,
@@ -6911,6 +7147,19 @@ mod snapshot {
     }
 
     impl ViewSnapshot {
+        /// Where Vim's Visual mode started, per cursor.
+        pub fn vim_visual_tails<'a>(
+            &self,
+            app: &'a AppContext,
+        ) -> impl Iterator<Item = DisplayPoint> + 'a + use<'a> {
+            let editor_model = self.editor_model.as_ref(app);
+            let map = editor_model.display_map(app);
+            editor_model
+                .vim_visual_tails()
+                .iter()
+                .filter_map(|anchor| anchor.to_display_point(map, app).ok())
+        }
+
         pub fn baseline_position_fn(&self) -> ComputeBaselinePositionFn {
             // Copy the font family ID so that it can be moved into the closure.
             let font_family = self.font_family;
@@ -7360,12 +7609,16 @@ mod movement {
 }
 
 mod model {
+    // Vim's operations on the model (M6 step 12b).
+    #[path = "../EditorView_vim_model.rs"]
+    mod vim_ops;
+
     use std::collections::{HashMap, HashSet};
     use std::ops::Range;
 
     pub use buffer::{
-        Anchor, Chars, EditOrigin, TextRun, TextStyleOperation, ToBufferOffset, ToCharOffset,
-        ToPoint,
+        Anchor, AnchorBias, Chars, EditOrigin, TextRun, TextStyleOperation, ToBufferOffset,
+        ToCharOffset, ToPoint,
     };
     use buffer::{Buffer, Text};
     pub use display_map::{Bias, DisplayMap, DisplayPoint, MovementResult, ToDisplayPoint};
@@ -7720,6 +7973,10 @@ mod model {
 
         /// The buffer text before the last edit / undo / redo.
         last_buffer_text: String,
+
+        /// Where the cursors were when Vim's Visual mode was entered (the selection runs from
+        /// there to the cursor).
+        vim_visual_tails: Vec<Anchor>,
     }
 
     #[derive(Clone, Debug, Eq, PartialEq)]
@@ -7840,6 +8097,7 @@ mod model {
                     ephemeral: None,
                 },
                 consecutive_autocomplete_insertion_edits_counter: 0,
+                vim_visual_tails: vec![],
                 max_buffer_len,
                 valid_input_type,
                 last_buffer_text: base_text,
@@ -15493,6 +15751,14 @@ mod soft_wrap {
     }
 }
 
+// Vim mode (M6 step 12b).
+#[path = "EditorView_vim.rs"]
+mod vim_handler;
+
 #[cfg(test)]
 #[path = "EditorView_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "EditorView_vim_tests.rs"]
+mod vim_tests;
