@@ -537,7 +537,7 @@ Neither is set up permanently.
 
 - **Team Edition, unlicensed.** No guest accounts, LDAP, SAML, announcement banners,
   compliance export, read-only channels, data retention, shared channels or other licensed
-  features. The Entry server (§16) has most of them; the open tests are in §15.
+  features. The Entry server (§16) has most of them; the licensed tests that were open are recorded in §15.
 - **No SSO.** GitLab, Google, Office 365 and OpenID aren't configured; only e-mail/username
   login works (`WebApp §3.4` can't be tested here).
 - **No e-mail.** Password reset and e-mail invites don't arrive (no SMTP). `RequireEmailVerification`
@@ -567,21 +567,10 @@ Neither is set up permanently.
 
 ## 15. Open tests that need a licensed server
 
-These MatterLite features follow the license as the webapp does, so on the unlicensed Team
-server only their fallback has been seen. They have unit and mock-server tests; run the live
-pass on the Entry server (§16), which is licensed and needs no trial. Checked there over the
-API (2026-12-09): a bookmark and a scheduled post can be created and deleted as alice, and
-`LockTeammateNameDisplay` is among the license features.
-
-| Feature | Built in | Seen on the Team server | Live test to run on the Entry server |
-|---|---|---|---|
-| Channel › **Bookmarks** | M6 step 11 (`M6.md` §11) | The sub-tab is hidden | In Dev as alice: the tab shows; add a link (with and without `https://`, and without a name), edit it, attach a file, move both up and down, copy each, open each (the file in a tab), delete them (confirmed). As bob in the webapp, add and delete one: the list follows live. As a channel member without the bookmark permissions, the actions are gone. Remove every bookmark afterwards. |
-| Activity › **Scheduled** | M4 (`M4.md`, Activity tab) | The "needs a licence" note | With `ScheduledPosts` on: schedule a throwaway post in the webapp, see it listed with its time, delete it from MatterLite. |
-| **Edit time limit** (`PostEditTimeLimit`) | M4 (`M4.md`, post actions) | No limit (enforced only with a license) | Set a short limit (e.g. 60 s) in the System Console: Edit disappears from my posts older than that. Restore `-1` afterwards. |
-| **Locked name format** (`LockTeammateNameDisplay`) | M2 (name format) | The personal setting always wins | Lock the teammate name display in the System Console: names follow `TeammateNameDisplay` whatever my display setting is. Unlock afterwards. |
-
-After the pass, record the results in the milestone documents named above and remove the
-rows from this table.
+None open. The four features that follow the license (channel bookmarks, scheduled posts,
+the edit time limit and the locked name format) were checked live on the Entry server (§16)
+on 2026-12-10; the results are in `M6.md` §11, `M4.md` and `M2.md`. Add a row here when a
+new feature needs a licensed server and hasn't been seen on one.
 
 ## 16. Entry server (Enterprise Edition in Docker)
 

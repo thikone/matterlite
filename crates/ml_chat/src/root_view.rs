@@ -2282,7 +2282,10 @@ fn key_channel(store: &Store, key: &ChatKey) -> Option<ChannelId> {
     match key {
         ChatKey::Channel(channel) => Some(channel.clone()),
         ChatKey::Thread(root) => store.posts.get(root).map(|post| post.channel_id.clone()),
-        ChatKey::File(file) => Some(file.channel.clone()),
+        // A file from no chat (none known) leaves the panes without one.
+        ChatKey::File(file) => {
+            Some(file.channel.clone()).filter(|channel| !channel.as_str().is_empty())
+        }
     }
 }
 

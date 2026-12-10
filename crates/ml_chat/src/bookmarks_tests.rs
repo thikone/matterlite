@@ -18,6 +18,7 @@ fn rows_show_the_site_or_the_file() {
     let file = ChannelBookmark {
         id: "f".into(),
         display_name: "Plan".into(),
+        channel_id: "dev".into(),
         kind: "file".into(),
         file_id: "file1".into(),
         file: Some(FileInfo {
@@ -44,7 +45,11 @@ fn rows_show_the_site_or_the_file() {
     assert!(rows[0].is_link);
     assert_eq!(rows[1].icon, RowIcon::Link);
     assert_eq!(rows[2].detail, "plan.pdf · 2.0 KB");
-    assert!(matches!(rows[2].open, Open::File(_)));
+    // The server sends the file without its chat; the bookmark's chat is filled in.
+    let Open::File(opened) = &rows[2].open else {
+        panic!("{:?}", rows[2].open);
+    };
+    assert_eq!(opened.channel_id.as_str(), "dev");
     assert_eq!(rows[3].open, Open::Nothing);
 }
 

@@ -53,7 +53,7 @@ fn row(bookmark: &ChannelBookmark) -> Row {
         (Some(file), None) => (
             format!("{} · {}", file.name, file_cards::human_size(file.size)),
             RowIcon::File(file_cards::kind_of(file)),
-            Open::File(Box::new(file.clone())),
+            Open::File(Box::new(bookmark_file(bookmark, file))),
         ),
         (None, None) => (
             "File not available".to_owned(),
@@ -69,6 +69,16 @@ fn row(bookmark: &ChannelBookmark) -> Row {
         open,
         is_link: bookmark.url().is_some(),
     }
+}
+
+/// A file bookmark's file, with its chat: the server leaves the file's `channel_id` empty, and
+/// a file tab follows its file's chat.
+fn bookmark_file(bookmark: &ChannelBookmark, file: &FileInfo) -> FileInfo {
+    let mut file = file.clone();
+    if file.channel_id.as_str().is_empty() {
+        file.channel_id = bookmark.channel_id.clone();
+    }
+    file
 }
 
 /// "github.com" of "https://github.com/a/b".

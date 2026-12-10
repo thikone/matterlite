@@ -846,8 +846,11 @@ impl ChannelPane {
                 }
                 container.finish()
             });
+            // A click on Copy, Edit, ↑, ↓ or Delete is theirs alone: without deferring, it
+            // also opened the bookmark (the link in the browser, the file in a tab).
             let card = if openable {
                 card.with_cursor(Cursor::PointingHand)
+                    .with_defer_events_to_children()
                     .on_click(move |ctx, _, _| {
                         ctx.dispatch_typed_action(ChannelPaneAction::OpenBookmark(id.clone()))
                     })
