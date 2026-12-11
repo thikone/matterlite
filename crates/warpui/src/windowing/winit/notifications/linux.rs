@@ -12,7 +12,7 @@ use crate::windowing::winit::notifications::NotificationInfo;
 
 pub(super) async fn send_notification(
     notification_info: NotificationInfo,
-    _window_id: WindowId,
+    window_id: WindowId,
     proxy: EventLoopProxy<CustomEvent>,
 ) {
     let NotificationInfo {
@@ -23,7 +23,14 @@ pub(super) async fn send_notification(
     let mut notification = notify_rust::Notification::new();
     notification
         .summary(notification_content.title())
-        .body(notification_content.body());
+        .body(notification_content.body())
+        // A click on the notification is its default action.
+        .action("default", "Open");
+    if !notification_content.play_sound() {
+        notification.hint(notify_rust::Hint::SuppressSound(true));
+    }
+    let data = notification_content.data().map(str::to_owned);
+    let click_proxy = proxy.clone();
 
     notification
         .show_async()
@@ -34,8 +41,15 @@ pub(super) async fn send_notification(
                     // call on its own thread in the `blocking` crate threadpool to avoid starving the shared
                     // background executor.
                     blocking::unblock(move || {
-                        // Without the on_close handler, the notification will fail to appear.
-                        handle.on_close(|reason| log::info!("Notification closed via {reason:?}"))
+                        // Without waiting on the handle, the notification will fail to appear.
+                        handle.wait_for_action(|action| {
+                            if action == "default" {
+                                let _ = click_proxy.send_event(CustomEvent::NotificationClicked {
+                                    window_id,
+                                    data,
+                                });
+                            }
+                        })
                     })
                     .await;
                 }

@@ -162,9 +162,11 @@ pub enum FileEvent {
 pub enum SessionEvent {
     /// Signed in or out.
     StateChanged,
-    /// A message attachment's button or menu ran (`mm_sync::Command::PostAction`).
-    /// A new post gives me a desktop notification (M7 step 2 shows it).
+    /// A new post gives me a desktop notification (`RootView` shows it).
     Notify(Box<mm_store::Notification>),
+    /// A notification was clicked: open its chat or thread.
+    NotificationClicked(crate::notifications::Target),
+    /// A message attachment's button or menu ran (`mm_sync::Command::PostAction`).
     PostActionDone {
         post: mm_model::PostId,
         action: String,

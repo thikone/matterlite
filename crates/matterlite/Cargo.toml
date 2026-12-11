@@ -26,5 +26,8 @@ warpui.workspace = true
 warpui_extras = { workspace = true, features = ["secure_storage"] }
 watcher.workspace = true
 
+[target.'cfg(windows)'.dependencies]
+winreg.workspace = true
+
 [dev-dependencies]
 tempfile.workspace = true

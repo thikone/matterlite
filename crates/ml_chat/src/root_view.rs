@@ -270,6 +270,8 @@ impl RootView {
                 }
             }
             SessionEvent::Upload(event) => me.on_version_upload(event, ctx),
+            SessionEvent::Notify(notification) => me.show_notification(notification, ctx),
+            SessionEvent::NotificationClicked(target) => me.open_target(target.clone(), ctx),
             SessionEvent::Error(message) => me.show_error(message.clone(), ctx),
             SessionEvent::Changed(deltas) => {
                 if deltas.iter().any(|delta| {
@@ -1328,6 +1330,73 @@ impl RootView {
         self.tabs.open(key);
         self.after_tabs_change(ctx);
         self.focus_chat(ctx);
+    }
+
+    /// A desktop notification for a new post, unless this window is focused on its chat (or
+    /// its thread, for a reply under CRT) or notifications are off.
+    fn show_notification(
+        &mut self,
+        notification: &mm_store::Notification,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if !*ChatSettings::as_ref(ctx).desktop_notifications {
+            return;
+        }
+        if !notification.forced && self.looking_at(notification, ctx) {
+            return;
+        }
+        let session = Session::as_ref(ctx);
+        let Some(account) = session.active().map(|active| active.account_id.clone()) else {
+            return;
+        };
+        let Some(content) = session.store().and_then(|store| {
+            let store = store.read().ok()?;
+            Some(crate::notifications::user_notification(
+                &store,
+                &account,
+                notification,
+            ))
+        }) else {
+            return;
+        };
+        ctx.send_desktop_notification(content, |_, error, _| {
+            log::warn!("Couldn't show a notification: {error:?}");
+        });
+    }
+
+    /// The window is focused and shows the notification's chat as the active tab, or its
+    /// thread in a tab or in the right panel (`isThreadOpen`).
+    fn looking_at(&self, notification: &mm_store::Notification, ctx: &ViewContext<Self>) -> bool {
+        use warpui::SingletonEntity as _;
+        if warpui::windowing::WindowManager::as_ref(ctx).active_window() != Some(self.window) {
+            return false;
+        }
+        if notification.thread.as_str().is_empty() {
+            return self.tabs.active_key() == Some(&ChatKey::Channel(notification.channel.clone()));
+        }
+        if self.tabs.active_key() == Some(&ChatKey::Thread(notification.thread.clone())) {
+            return true;
+        }
+        let panel_open = self
+            .workspace
+            .as_ref()
+            .is_some_and(|workspace| workspace.as_ref(ctx).is_right_panel_open());
+        panel_open
+            && self
+                .thread
+                .as_ref()
+                .is_some_and(|thread| thread.as_ref(ctx).thread() == Some(&notification.thread))
+    }
+
+    /// A clicked notification: a thread reply opens its thread, anything else its chat with
+    /// the post shown.
+    fn open_target(&mut self, target: crate::notifications::Target, ctx: &mut ViewContext<Self>) {
+        if !target.thread.as_str().is_empty() {
+            self.open_thread(target.thread, true, ctx);
+        } else {
+            self.open_chat(target.channel, ctx);
+            self.show_post(target.post, ctx);
+        }
     }
 
     /// Opens a post from the Activity tab: a reply under CRT in its thread, else its chat with

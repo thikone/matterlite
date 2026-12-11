@@ -49,6 +49,8 @@ fn main() -> anyhow::Result<()> {
         })),
         on_become_active: Some(Box::new(|ctx| ml_chat::set_window_active(ctx, true))),
         on_resigned_active: Some(Box::new(|ctx| ml_chat::set_window_active(ctx, false))),
+        // A desktop notification opens its chat or thread.
+        on_notification_clicked: Some(Box::new(ml_chat::notification_clicked)),
         // The maximize/restore button follows the window's state.
         on_window_resized: Some(Box::new(ml_workspace::window_resized)),
         // Saves the WebSocket resume state and flushes the cache.
@@ -61,7 +63,10 @@ fn main() -> anyhow::Result<()> {
         })),
         ..Default::default()
     };
-    let app = platform::AppBuilder::new(callbacks, Box::new(assets::Assets), None);
+    #[allow(unused_mut)]
+    let mut app = platform::AppBuilder::new(callbacks, Box::new(assets::Assets), None);
+    #[cfg(windows)]
+    set_app_user_model_id(&mut app);
     app.run(|ctx| {
         settings_init::init(ctx);
         if let Err(err) = ml_themes::appearance::register(&assets::Assets, ctx) {
@@ -85,6 +90,23 @@ fn main() -> anyhow::Result<()> {
         ml_chat::restore_session(ctx);
     })?;
     Ok(())
+}
+
+/// Windows attributes toasts (and taskbar grouping) to the process's AppUserModelID. An
+/// unpackaged app without a Start menu shortcut, like the portable build, has its toasts
+/// dropped unless the id is registered for the user (`HKCU\Software\Classes\AppUserModelId`,
+/// as portable Firefox does); otherwise they would come from "Windows PowerShell".
+#[cfg(windows)]
+fn set_app_user_model_id(app: &mut platform::AppBuilder) {
+    use warpui::platform::windows::AppBuilderExt as _;
+    const APP_ID: &str = "MatterLite";
+    let registered = winreg::RegKey::predef(winreg::enums::HKEY_CURRENT_USER)
+        .create_subkey(format!(r"Software\Classes\AppUserModelId\{APP_ID}"))
+        .and_then(|(key, _)| key.set_value("DisplayName", &"MatterLite"));
+    if let Err(err) = registered {
+        log::warn!("Couldn't register the app for notifications: {err}");
+    }
+    app.set_app_user_model_id(APP_ID.to_owned());
 }
 
 /// Session tokens (MatterLite.md §9): the Keychain on macOS, the Secret Service on Linux (none

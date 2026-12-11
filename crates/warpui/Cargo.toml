@@ -142,6 +142,7 @@ dispatch2 = { workspace = true }
 rand.workspace = true
 
 [target.'cfg(not(target_os = "macos"))'.dependencies]
+chrono.workspace = true
 global-hotkey = "0.7.0"
 bimap = "0.6.2"
 bytemuck.workspace = true

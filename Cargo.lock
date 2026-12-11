@@ -4730,6 +4730,7 @@ dependencies = [
  "warpui",
  "warpui_extras",
  "watcher",
+ "winreg",
 ]
 
 [[package]]

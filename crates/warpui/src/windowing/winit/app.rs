@@ -81,9 +81,11 @@ pub enum CustomEvent {
         window_id: WindowId,
         notification_info: NotificationInfo,
     },
-    /// Focus the native window that triggered a notification.
-    FocusWindow {
+    /// A notification was clicked: focus the window that sent it and hand its data to the
+    /// app (`AppCallbacks::on_notification_clicked`).
+    NotificationClicked {
         window_id: WindowId,
+        data: Option<String>,
     },
     RequestNotificationPermissions(#[derivative(Debug = "ignore")] RequestPermissionsCallback),
     /// Fire a debounced drag-and-drop files event.

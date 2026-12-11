@@ -31,6 +31,7 @@ mod llm_editor;
 mod login_view;
 mod map_wrap;
 mod message;
+pub mod notifications;
 pub mod outline;
 #[cfg(test)]
 mod perf_tests;
@@ -75,6 +76,26 @@ pub fn restore_session(app: &mut warpui::AppContext) {
 pub fn shutdown(app: &mut warpui::AppContext) {
     use warpui::SingletonEntity as _;
     Session::handle(app).update(app, |session, _| session.shutdown());
+}
+
+/// A desktop notification was clicked (`AppCallbacks::on_notification_clicked`): its chat or
+/// thread opens, if it belongs to the account signed in.
+pub fn notification_clicked(
+    response: warpui::notification::NotificationResponse,
+    app: &mut warpui::AppContext,
+) {
+    use warpui::SingletonEntity as _;
+    let Some(target) = response.data().and_then(notifications::Target::decode) else {
+        return;
+    };
+    Session::handle(app).update(app, |session, ctx| {
+        if session
+            .active()
+            .is_some_and(|active| active.account_id == target.account)
+        {
+            ctx.emit(SessionEvent::NotificationClicked(target));
+        }
+    });
 }
 
 /// The window became active or inactive: chats are marked read only while it is active.

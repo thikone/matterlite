@@ -16,6 +16,14 @@ define_settings_group!(ChatSettings, settings: [
         toml_path: "chats.max_open_tabs",
         description: "How many unpinned chat tabs stay open; opening another closes the least recently used one.",
     },
+    desktop_notifications: DesktopNotifications {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "notifications.desktop",
+        description: "Show desktop notifications for new messages, as the server's notification preferences decide them.",
+    },
 ]);
 
 /// Sense settings (`[sense]`, MatterLite-Sense.md §14).
