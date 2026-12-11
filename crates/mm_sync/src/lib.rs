@@ -521,6 +521,9 @@ pub enum Event {
         client_id: String,
         error: String,
     },
+    /// A new post gives me a desktop notification (`mm_store::Store::notification`); the UI
+    /// still skips it when the window is focused on its chat or thread, unless it's forced.
+    Notify(Box<mm_store::Notification>),
     /// A chat's topic analysis changed: read it with [`EngineHandle::sense`].
     SenseUpdated {
         channel: ChannelId,

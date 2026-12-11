@@ -432,6 +432,11 @@ pub struct Posted {
     pub followers: Vec<UserId>,
     /// The server wants a `posted_notify_ack` for this event.
     pub should_ack: bool,
+    /// `"true"` when the post has files (`otherFile`).
+    #[serde(rename = "otherFile")]
+    pub other_file: String,
+    /// `"true"` when one of its files is an image.
+    pub image: String,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]

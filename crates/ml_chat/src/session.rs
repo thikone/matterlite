@@ -163,6 +163,8 @@ pub enum SessionEvent {
     /// Signed in or out.
     StateChanged,
     /// A message attachment's button or menu ran (`mm_sync::Command::PostAction`).
+    /// A new post gives me a desktop notification (M7 step 2 shows it).
+    Notify(Box<mm_store::Notification>),
     PostActionDone {
         post: mm_model::PostId,
         action: String,
@@ -861,6 +863,9 @@ impl Session {
             Event::FileIndexed(id) => ctx.emit(SessionEvent::File(FileEvent::Indexed(id))),
             Event::ChatFilesListed(channel) => {
                 ctx.emit(SessionEvent::File(FileEvent::ChatListed(channel)))
+            }
+            Event::Notify(notification) => {
+                ctx.emit(SessionEvent::Notify(notification));
             }
             Event::PostActionDone {
                 post,

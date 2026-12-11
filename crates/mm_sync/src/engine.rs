@@ -1041,11 +1041,21 @@ impl Engine {
                 ServerVersion::parse(&hello.server_version).map(|version| version.config_hash);
             self.check_config_hash(hash).await;
         }
-        let deltas = self
-            .store
-            .write()
-            .expect("store lock")
-            .apply(&event, &broadcast);
+        let (deltas, notification) = {
+            let mut store = self.store.write().expect("store lock");
+            let deltas = store.apply(&event, &broadcast);
+            let notification = match &event {
+                WsEvent::Posted(posted) => match store.notification(posted) {
+                    Ok(notification) => Some(notification),
+                    Err(skip) => {
+                        log::trace!("No notification: {skip:?}");
+                        None
+                    }
+                },
+                _ => None,
+            };
+            (deltas, notification)
+        };
         let mut fetches = Vec::new();
         for delta in &deltas {
             match delta {
@@ -1072,6 +1082,9 @@ impl Engine {
         self.emit_changes(deltas).await;
         for fetch in fetches {
             self.fetch(fetch).await;
+        }
+        if let Some(notification) = notification {
+            self.emit(Event::Notify(Box::new(notification))).await;
         }
         if matches!(event, WsEvent::Posted(_)) {
             self.save_show_preferences().await;
