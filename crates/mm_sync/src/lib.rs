@@ -253,6 +253,15 @@ pub enum Command {
         query: String,
         files: bool,
     },
+    /// The Search tab: a page of the server-wide message search (`Store::search`), in a
+    /// team or (`None`) all my teams. Page 0 starts the search; later pages add to it.
+    SearchPosts {
+        terms: String,
+        team: Option<TeamId>,
+        page: u32,
+    },
+    /// Forgets the Search tab's search.
+    ClearSearch,
     /// Searches my recent mentions (`Store::mentions`), as the webapp's Recent mentions.
     LoadMentions,
     /// Loads my saved posts (`Store::saved`).

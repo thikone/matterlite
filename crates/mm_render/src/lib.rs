@@ -90,6 +90,8 @@ pub struct Context<'a> {
     pub channel_mentions: Option<&'a Map<String, Value>>,
     /// The server's `CustomUrlSchemes`.
     pub custom_url_schemes: Vec<String>,
+    /// Words a search matched (lower case), highlighted like mention keys (the Search tab).
+    pub search_terms: Vec<String>,
 }
 
 impl<'a> Context<'a> {
@@ -101,6 +103,7 @@ impl<'a> Context<'a> {
             channel_mentions_notify: true,
             channel_mentions: None,
             custom_url_schemes: Vec::new(),
+            search_terms: Vec::new(),
         }
     }
 }

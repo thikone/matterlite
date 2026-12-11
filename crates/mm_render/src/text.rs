@@ -197,7 +197,8 @@ fn unicode_emoji(text: &str) -> Option<(SpanKind, usize)> {
     ))
 }
 
-/// Plain text, with my mention keys highlighted (whole words, ignoring case).
+/// Plain text, with my mention keys and the search's words highlighted (whole words,
+/// ignoring case).
 fn push_plain(text: &str, style: Style, context: &Context, out: &mut Vec<Span>) {
     if text.is_empty() {
         return;
@@ -206,7 +207,7 @@ fn push_plain(text: &str, style: Style, context: &Context, out: &mut Vec<Span>) 
     let lower = text.to_lowercase();
     // Lower-casing can change byte lengths; only highlight when it doesn't.
     if lower.len() == text.len() {
-        for key in &context.mention_keys {
+        for key in context.mention_keys.iter().chain(&context.search_terms) {
             if key.is_empty() {
                 continue;
             }

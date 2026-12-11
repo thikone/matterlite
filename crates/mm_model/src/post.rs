@@ -96,6 +96,12 @@ pub struct PostList {
     pub has_next: Option<bool>,
     /// Older history is hidden by a license limit when this is set.
     pub first_inaccessible_post_time: i64,
+    /// Search results only: the words the server matched in each post.
+    #[serde(
+        deserialize_with = "null_default",
+        skip_serializing_if = "HashMap::is_empty"
+    )]
+    pub matches: HashMap<PostId, Vec<String>>,
 }
 
 impl PostList {

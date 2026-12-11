@@ -146,6 +146,12 @@ pub fn init(app: &mut AppContext) {
             workspace(),
         ),
         FixedBinding::new("cmdorctrl-t", WorkspaceAction::NewTab, workspace()),
+        // Server-wide search (MatterLite.md §10.5), as Alt+6.
+        FixedBinding::new(
+            "cmdorctrl-shift-F",
+            WorkspaceAction::ShowToolPanelTab(ToolPanelTab::Search),
+            workspace(),
+        ),
         FixedBinding::new(
             TOOL_PANEL_KEY,
             WorkspaceAction::ToggleToolPanel,

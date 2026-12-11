@@ -34,6 +34,8 @@ use crate::{
 const ACTIVITY_PAGE: u32 = 60;
 /// Results of History's server search.
 const SEARCH_PAGE: u32 = 100;
+/// The Search tab's page (the webapp's `WEBAPP_SEARCH_PER_PAGE`).
+const SEARCH_TAB_PAGE: u32 = 20;
 /// Messages fetched for the files a chat's server search found (History's 📎 scope).
 const FILE_POSTS: usize = 200;
 /// How long a resumed connection may take to be confirmed before the engine bootstraps anyway.
@@ -1406,6 +1408,13 @@ impl Engine {
                 query,
                 files,
             } => self.search_channel(channel, query, files).await,
+            Command::SearchPosts { terms, team, page } => {
+                self.search_posts(terms, team, page).await
+            }
+            Command::ClearSearch => {
+                let deltas = self.store.write().expect("store lock").clear_search();
+                self.emit_changes(deltas).await;
+            }
             Command::LoadMentions => self.load_mentions().await,
             Command::LoadSaved => {
                 let me = self.store.read().expect("store lock").me.clone();
@@ -1838,6 +1847,76 @@ impl Engine {
             }
             Err(error) => self.request_failed("Searching mentions", &error).await,
         }
+    }
+
+    /// A page of the Search tab's search (`searchPostsWithParams`): the posts, their authors,
+    /// and the names of chats in them that I'm not a member of.
+    async fn search_posts(&mut self, terms: String, team: Option<TeamId>, page: u32) {
+        let (deltas, offset) = {
+            let mut store = self.store.write().expect("store lock");
+            let zone = store
+                .users
+                .get(&store.me)
+                .map_or(mm_store::Zone::Local, |me| mm_store::Zone::of(me));
+            (
+                store.start_search(&terms, team.as_ref()),
+                zone.offset_seconds(now_ms()),
+            )
+        };
+        self.emit_changes(deltas).await;
+        self.limiter.acquire().await;
+        let result = self
+            .client
+            .search_posts(team.as_ref(), &terms, false, offset, page, SEARCH_TAB_PAGE)
+            .await;
+        let unknown: Vec<ChannelId> = match &result {
+            Ok(list) => {
+                self.fetch_missing_authors(list, Priority::Interactive);
+                let store = self.store.read().expect("store lock");
+                let mut unknown: Vec<ChannelId> = list
+                    .ordered()
+                    .map(|post| post.channel_id.clone())
+                    .filter(|channel| !store.channels.contains_key(channel))
+                    .collect();
+                unknown.sort();
+                unknown.dedup();
+                unknown
+            }
+            Err(_) => Vec::new(),
+        };
+        let result = result.map_err(|error| {
+            log::warn!("search: {error}");
+            crate::auth::describe(&error)
+        });
+        let deltas = self.store.write().expect("store lock").set_search_page(
+            &terms,
+            team.as_ref(),
+            page,
+            SEARCH_TAB_PAGE,
+            result,
+        );
+        self.emit_changes(deltas).await;
+        let mut names = HashMap::new();
+        for channel in unknown {
+            self.limiter.acquire().await;
+            match self.client.channel(&channel).await {
+                Ok(info) => {
+                    let name = if info.display_name.is_empty() {
+                        info.name
+                    } else {
+                        info.display_name
+                    };
+                    names.insert(channel, name);
+                }
+                Err(error) => log::info!("search result chat {channel}: {error}"),
+            }
+        }
+        let deltas = self
+            .store
+            .write()
+            .expect("store lock")
+            .set_search_chat_names(names);
+        self.emit_changes(deltas).await;
     }
 
     /// History's server pass: the webapp's search with `in:` the chat, in its team.

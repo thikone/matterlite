@@ -53,6 +53,8 @@ pub enum StoreDelta {
     BookmarksChanged(ChannelId),
     /// A History search of the chat ran on the server.
     ServerSearchChanged(ChannelId),
+    /// The Search tab's results or state changed (`Store::search`).
+    SearchChanged,
     /// A list of the Activity tab (mentions, saved, scheduled) was loaded.
     ActivityChanged,
     /// A post's edit history was loaded (or failed to load).

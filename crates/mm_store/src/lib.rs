@@ -17,6 +17,7 @@ mod items;
 mod names;
 mod notify;
 mod reactions;
+mod search;
 mod sidebar;
 mod store;
 mod timeline;
@@ -31,6 +32,7 @@ pub use items::{
 pub use names::{NameFormat, dm_partner, full_name};
 pub use notify::{MentionKey, Notification, Skip, Upload};
 pub use reactions::{MAX_RECENT_EMOJIS, RECENT_EMOJIS};
+pub use search::SearchResults;
 pub use sidebar::{
     DEFAULT_DM_GM_LIMIT, Sidebar, SidebarCategoryView, SidebarChannel, compare_names,
 };

@@ -37,6 +37,7 @@ pub mod outline;
 mod perf_tests;
 mod post_menu;
 mod root_view;
+mod search_pane;
 pub mod session;
 pub mod settings;
 mod steady_text;

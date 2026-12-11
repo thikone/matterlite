@@ -41,6 +41,7 @@ use crate::files_pane::{FilesEvent, FilesPane};
 use crate::format::format_size;
 use crate::history_pane::{HistoryEvent, HistoryPane};
 use crate::login_view::LoginView;
+use crate::search_pane::{SearchEvent, SearchPane};
 use crate::session::{Active, Session, SessionEvent, SessionState};
 use crate::settings::ChatSettings;
 use crate::switcher_view::{SwitcherEvent, SwitcherView};
@@ -206,6 +207,7 @@ pub struct RootView {
     activity: Option<ViewHandle<ActivityPane>>,
     history: Option<ViewHandle<HistoryPane>>,
     files: Option<ViewHandle<FilesPane>>,
+    search: Option<ViewHandle<SearchPane>>,
     /// Files opened from the Files tab, waiting for their download, and what then.
     files_opening: HashMap<mm_model::FileId, (mm_model::FileInfo, Then)>,
     switcher: Option<ViewHandle<SwitcherView>>,
@@ -337,6 +339,7 @@ impl RootView {
             channel_pane: None,
             history: None,
             files: None,
+            search: None,
             files_opening: HashMap::new(),
             switcher: None,
             switcher_open: false,
@@ -515,12 +518,25 @@ impl RootView {
                 workspace.set_tool_pane(ToolPanelTab::Files, Some(Box::new(pane)), ctx)
             });
             self.files = Some(files);
+            let search = ctx.add_typed_action_view(SearchPane::new);
+            ctx.subscribe_to_view(&search, |me, _, event, ctx| match event {
+                SearchEvent::Post(post) => me.open_post(post.clone(), ctx),
+            });
+            let pane = ViewPane(search.clone());
+            workspace.update(ctx, |workspace, ctx| {
+                workspace.set_tool_pane(ToolPanelTab::Search, Some(Box::new(pane)), ctx)
+            });
+            self.search = Some(search);
             let team = chats.as_ref(ctx).team().cloned();
             if let Some(pane) = &self.channel_pane {
                 let team = team.clone();
                 pane.update(ctx, |pane, ctx| pane.set_team(team, ctx));
             }
             if let Some(pane) = &self.activity {
+                let team = team.clone();
+                pane.update(ctx, |pane, ctx| pane.set_team(team, ctx));
+            }
+            if let Some(pane) = &self.search {
                 let team = team.clone();
                 pane.update(ctx, |pane, ctx| pane.set_team(team, ctx));
             }
@@ -541,6 +557,7 @@ impl RootView {
             self.channel_pane = None;
             self.history = None;
             self.files = None;
+            self.search = None;
             self.files_opening.clear();
             self.switcher = None;
             ctx.focus(&self.login);
@@ -557,6 +574,10 @@ impl RootView {
                     pane.update(ctx, |pane, ctx| pane.set_team(team, ctx));
                 }
                 if let Some(pane) = &self.activity {
+                    let team = team.clone();
+                    pane.update(ctx, |pane, ctx| pane.set_team(team, ctx));
+                }
+                if let Some(pane) = &self.search {
                     let team = team.clone();
                     pane.update(ctx, |pane, ctx| pane.set_team(team, ctx));
                 }

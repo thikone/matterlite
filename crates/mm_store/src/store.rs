@@ -87,6 +87,8 @@ pub struct Store {
     /// The server's matches for a chat's History search, by chat and query (newest first);
     /// `Err` with why the search failed.
     pub server_search: HashMap<(ChannelId, String), Result<Vec<PostId>, String>>,
+    /// The Search tab's server-wide search, while there is one.
+    pub search: Option<crate::search::SearchResults>,
     /// My recent mentions (the search for my mention keys), newest first, as last loaded.
     pub mentions: Option<Vec<PostId>>,
     /// My saved posts, newest first, as last loaded.

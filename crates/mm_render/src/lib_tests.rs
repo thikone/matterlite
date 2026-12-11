@@ -345,3 +345,19 @@ fn plain_text_for_excerpts() {
     let doc = render("**Deploy** done :tada:\n\n```\nlog\n```", &context());
     assert_eq!(doc.plain_text(), "Deploy done 🎉 log");
 }
+
+#[test]
+fn search_words_are_highlighted_as_whole_words() {
+    let mut context = Context::new(&Known, "Alice");
+    context.search_terms = vec!["deploying".to_owned()];
+    let doc = render("Deploying today, not redeploying", &context);
+    let [Block::Paragraph(spans)] = doc.blocks.as_slice() else {
+        panic!("not one paragraph");
+    };
+    let highlighted: Vec<&str> = spans
+        .iter()
+        .filter(|span| span.style.highlight)
+        .map(|span| span.text.as_str())
+        .collect();
+    assert_eq!(highlighted, vec!["Deploying"]);
+}
