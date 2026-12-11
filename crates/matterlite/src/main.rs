@@ -6,6 +6,7 @@
 mod assets;
 mod config_watcher;
 mod settings_init;
+mod tray;
 
 use ml_themes::AppearanceManager;
 
@@ -53,8 +54,14 @@ fn main() -> anyhow::Result<()> {
         on_notification_clicked: Some(Box::new(ml_chat::notification_clicked)),
         // The maximize/restore button follows the window's state.
         on_window_resized: Some(Box::new(ml_workspace::window_resized)),
-        // Saves the WebSocket resume state and flushes the cache.
-        on_will_terminate: Some(Box::new(ml_chat::shutdown)),
+        // Saves the WebSocket resume state and flushes the cache; removes the tray icon (a
+        // process that exits with it leaves a dead icon behind on Windows).
+        on_will_terminate: Some(Box::new(|ctx| {
+            ml_chat::shutdown(ctx);
+            tray::shutdown(ctx);
+        })),
+        // Closing the window hides it in the tray when `window.close_to_tray` is on.
+        on_should_close_window: Some(Box::new(tray::should_close_window)),
         // One window: closing it quits (on macOS too, until there is a way to reopen it).
         on_window_will_close: Some(Box::new(|_, ctx| {
             if ctx.window_ids().next().is_none() {
@@ -80,6 +87,7 @@ fn main() -> anyhow::Result<()> {
         ml_themes::theme_chooser::init(ctx);
         ml_workspace::init(ctx);
         ml_chat::init(ctx);
+        tray::init(ctx);
         ctx.add_window(
             AddWindowOptions {
                 title: Some(format!("MatterLite {VERSION}")),

@@ -45,6 +45,7 @@ mod table;
 pub mod tabs;
 pub mod timeline;
 mod timeline_list;
+pub mod unread_mark;
 
 pub use chats_view::{ChatsAction, ChatsEvent, ChatsView};
 pub use login_view::{LoginAction, LoginView};
@@ -58,6 +59,7 @@ pub fn init(app: &mut warpui::AppContext) {
     settings::HistorySettings::register(app);
     app.add_singleton_model(|_| Session::new(warp_core::paths::servers_dir()));
     app.add_singleton_model(account_theme::AccountThemeFollower::new);
+    app.add_singleton_model(|_| unread_mark::UnreadMark::default());
     root_view::init(app);
     channel_view::init(app);
     history_pane::init(app);

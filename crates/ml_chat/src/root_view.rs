@@ -1450,16 +1450,22 @@ impl RootView {
     fn update_app_badge(&mut self, ctx: &mut ViewContext<Self>) {
         use warpui::SingletonEntity as _;
         use warpui::platform::UnreadBadge;
-        let enabled = *ChatSettings::as_ref(ctx).unread_badge;
         let app = Session::as_ref(ctx)
             .store()
-            .filter(|_| enabled)
             .and_then(|store| Some(store.read().ok()?.app_unread()))
             .unwrap_or_default();
-        let badge = if app.mentions > 0 {
+        let mark = if app.mentions > 0 {
             UnreadBadge::Count(u32::try_from(app.mentions).unwrap_or(u32::MAX))
         } else if app.unread {
             UnreadBadge::Dot
+        } else {
+            UnreadBadge::None
+        };
+        // The tray icon follows the mark whatever the taskbar setting says.
+        crate::unread_mark::UnreadMark::handle(ctx)
+            .update(ctx, |unread, ctx| unread.set(mark, ctx));
+        let badge = if *ChatSettings::as_ref(ctx).unread_badge {
+            mark
         } else {
             UnreadBadge::None
         };

@@ -177,8 +177,9 @@ few `util/` files are extracted, as listed in §3.2).
 
 ### 3.5 Gaps WarpUI doesn't cover (needs new code)
 
-- **Tray / menu-bar icon** — not present in WarpUI. Use `tray-icon` (+ `muda` for its
-  menu) and integrate with the event loop on each platform; macOS needs main-thread calls.
+- **Tray / menu-bar icon** — not present in WarpUI. Built in M7 step 3b on `tray-icon` (its
+  `muda` menus), with the `ksni` StatusNotifierItem backend on Linux so nothing links GTK
+  (`crates/matterlite/src/tray.rs`, `M7.md`).
 - **Taskbar / dock unread badge** — no API found. Windows: `ITaskbarList3::SetOverlayIcon`;
   macOS: `NSApp.dockTile.badgeLabel`; Linux: Unity LauncherEntry D-Bus (optional).
 - **Custom URL scheme** (later, for SSO) — Warp registers `warposs://` on Windows

@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 dunce.workspace = true
+futures.workspace = true
 env_logger.workspace = true
 log.workspace = true
 ml_chat.workspace = true
@@ -21,13 +22,19 @@ ml_workspace.workspace = true
 notify-debouncer-full.workspace = true
 rust-embed.workspace = true
 settings.workspace = true
+tray-icon.workspace = true
 warp_core.workspace = true
 warpui.workspace = true
 warpui_extras = { workspace = true, features = ["secure_storage"] }
 watcher.workspace = true
 
 [target.'cfg(windows)'.dependencies]
+windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
 winreg.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+# Asking D-Bus whether a tray host runs before showing the tray icon.
+zbus.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

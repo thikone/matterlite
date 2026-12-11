@@ -32,6 +32,22 @@ define_settings_group!(ChatSettings, settings: [
         toml_path: "notifications.unread_badge",
         description: "Mark the taskbar button (Windows) or the dock icon (macOS) with the mention count, or a dot for unread messages.",
     },
+    show_tray_icon: ShowTrayIcon {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "window.show_tray_icon",
+        description: "Show MatterLite's icon in the system tray (the menu bar on macOS), with its unread mark and a menu to open or quit.",
+    },
+    close_to_tray: CloseToTray {
+        type: bool,
+        default: false,
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "window.close_to_tray",
+        description: "Closing the window keeps MatterLite running in the tray instead of quitting. Only while the tray icon is shown.",
+    },
 ]);
 
 /// Sense settings (`[sense]`, MatterLite-Sense.md §14).

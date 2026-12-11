@@ -257,6 +257,8 @@ strum_macros = "0.27"
 tempfile = "3.8.0"
 thiserror = "2.0.17"
 tokio = "1.47.1"
+# The tray icon (M7 step 3b): Linux through its StatusNotifierItem backend (ksni), no GTK.
+tray-icon = { version = "0.28", default-features = false, features = ["ksni"] }
 # The embedding model's tokenizer.json; pure-Rust regexes (no native oniguruma).
 tokenizers = { version = "0.21", default-features = false, features = ["fancy-regex"] }
 toml_edit = "0.25.5"
