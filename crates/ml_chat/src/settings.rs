@@ -24,6 +24,14 @@ define_settings_group!(ChatSettings, settings: [
         toml_path: "notifications.desktop",
         description: "Show desktop notifications for new messages, as the server's notification preferences decide them.",
     },
+    unread_badge: UnreadBadge {
+        type: bool,
+        default: true,
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "notifications.unread_badge",
+        description: "Mark the taskbar button (Windows) or the dock icon (macOS) with the mention count, or a dot for unread messages.",
+    },
 ]);
 
 /// Sense settings (`[sense]`, MatterLite-Sense.md §14).

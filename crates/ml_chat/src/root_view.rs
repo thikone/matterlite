@@ -232,18 +232,27 @@ pub struct RootView {
     error_close: MouseStateHandle,
     window: warpui::WindowId,
     window_buttons: ml_workspace::WindowButtonStates,
+    /// The mark last put on the taskbar button or dock icon.
+    app_badge: warpui::platform::UnreadBadge,
 }
 
 impl RootView {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&ChatSettings::handle(ctx), |me, _, _, ctx| {
+            me.update_app_badge(ctx)
+        });
         ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
-            SessionEvent::StateChanged => me.on_state_changed(ctx),
+            SessionEvent::StateChanged => {
+                me.on_state_changed(ctx);
+                me.update_app_badge(ctx);
+            }
             SessionEvent::StatusChanged => {
                 me.restore_tabs(ctx);
                 me.on_status_changed(ctx);
             }
             SessionEvent::Reloaded => {
+                me.update_app_badge(ctx);
                 me.restore_tabs(ctx);
                 me.drop_gone_tabs(ctx);
                 me.sync_tabs(ctx);
@@ -294,6 +303,20 @@ impl RootView {
                 }) {
                     me.update_activity_badge(ctx);
                 }
+                if deltas.iter().any(|delta| {
+                    matches!(
+                        delta,
+                        StoreDelta::ChannelChanged(_)
+                            | StoreDelta::MemberChanged(_)
+                            | StoreDelta::ChannelRemoved(_)
+                            | StoreDelta::MarkedRead { .. }
+                            | StoreDelta::ThreadCountsChanged(_)
+                            | StoreDelta::CrtChanged
+                            | StoreDelta::UserChanged(_)
+                    )
+                }) {
+                    me.update_app_badge(ctx);
+                }
             }
             _ => {}
         });
@@ -332,6 +355,7 @@ impl RootView {
             error_close: MouseStateHandle::default(),
             window: ctx.window_id(),
             window_buttons: Default::default(),
+            app_badge: Default::default(),
         };
         ctx.subscribe_to_model(&ml_workspace::WindowFrame::handle(ctx), |_, _, _, ctx| {
             ctx.notify()
@@ -1417,6 +1441,31 @@ impl RootView {
                 self.show_post(post, ctx);
             }
             None => {}
+        }
+    }
+
+    /// The taskbar button's or dock icon's mark (`Store::app_unread`): the mention count, a
+    /// dot for other unread messages, nothing when all is read, signed out, or
+    /// `notifications.unread_badge` is off.
+    fn update_app_badge(&mut self, ctx: &mut ViewContext<Self>) {
+        use warpui::SingletonEntity as _;
+        use warpui::platform::UnreadBadge;
+        let enabled = *ChatSettings::as_ref(ctx).unread_badge;
+        let app = Session::as_ref(ctx)
+            .store()
+            .filter(|_| enabled)
+            .and_then(|store| Some(store.read().ok()?.app_unread()))
+            .unwrap_or_default();
+        let badge = if app.mentions > 0 {
+            UnreadBadge::Count(u32::try_from(app.mentions).unwrap_or(u32::MAX))
+        } else if app.unread {
+            UnreadBadge::Dot
+        } else {
+            UnreadBadge::None
+        };
+        if badge != self.app_badge {
+            self.app_badge = badge;
+            warpui::windowing::WindowManager::as_ref(ctx).set_unread_badge(self.window, badge);
         }
     }
 

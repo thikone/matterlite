@@ -6,6 +6,7 @@ use serde_json::{Value, json};
 
 use super::*;
 use crate::store::PageRequest;
+use crate::unread::AppUnread;
 
 const ME: &str = "alice";
 
@@ -633,4 +634,60 @@ fn server_search_keeps_the_chats_matches_of_the_last_query() {
     store.set_server_search("c1".into(), "ship".into(), Err("offline".into()));
     assert!(!store.server_search.contains_key(&key));
     assert_eq!(store.server_search.len(), 1);
+}
+
+#[test]
+fn the_app_badge_counts_unmuted_chats_in_every_team_and_threads() {
+    let mut store = new_store("always_on");
+    assert_eq!(store.app_unread(), AppUnread::default());
+    apply(
+        &mut store,
+        posted(
+            json!({"id": "p1", "channel_id": "c1", "user_id": "bob", "create_at": 200,
+                   "message": "@alice hi"}),
+            &[ME],
+        ),
+    );
+    apply(
+        &mut store,
+        posted(
+            json!({"id": "p2", "channel_id": "c2", "user_id": "bob", "create_at": 210,
+                   "message": "hello"}),
+            &[],
+        ),
+    );
+    assert_eq!(
+        store.app_unread(),
+        AppUnread {
+            mentions: 1,
+            unread: true
+        }
+    );
+
+    // A muted chat counts for nothing, not even its mentions (`getUnreadStatus`).
+    for channel in ["c1", "c2"] {
+        let member = store
+            .channel_members
+            .get_mut(&ChannelId::from(channel))
+            .unwrap();
+        member
+            .notify_props
+            .insert("mark_unread".into(), "mention".into());
+    }
+    assert_eq!(store.app_unread(), AppUnread::default());
+
+    // Followed threads of every team add theirs under CRT.
+    store.set_team_unreads(vec![mm_model::TeamUnread {
+        team_id: "t1".into(),
+        thread_count: 2,
+        thread_mention_count: 3,
+        ..Default::default()
+    }]);
+    assert_eq!(
+        store.app_unread(),
+        AppUnread {
+            mentions: 3,
+            unread: true
+        }
+    );
 }

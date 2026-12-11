@@ -136,6 +136,11 @@ impl WindowManager {
             .set_all_windows_background_blur_texture(use_blur_texture)
     }
 
+    /// The unread mark on the window's taskbar button or the dock icon.
+    pub fn set_unread_badge(&self, window_id: WindowId, badge: platform::UnreadBadge) {
+        self.platform.set_unread_badge(window_id, badge)
+    }
+
     pub fn set_window_title(&self, window_id: WindowId, title: &str) {
         self.platform.set_window_title(window_id, title)
     }

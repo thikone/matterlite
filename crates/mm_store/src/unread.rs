@@ -47,6 +47,16 @@ impl ChannelUnread {
     }
 }
 
+/// The app's unread mark (`getUnreadStatus`, the taskbar or dock badge): every chat that
+/// isn't muted, in all teams, plus followed threads under CRT.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AppUnread {
+    /// Mentions in chats that aren't muted, plus followed threads' mentions under CRT.
+    pub mentions: i64,
+    /// Anything unread: mentions, messages in chats that aren't muted, or (CRT) threads.
+    pub unread: bool,
+}
+
 /// A team's badge (`getTeamsUnreadStatuses`): channel counts summed over the team's
 /// non-archived channels (DMs and GMs belong to no team), plus followed threads under CRT.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

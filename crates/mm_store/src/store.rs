@@ -13,7 +13,7 @@ use mm_model::{
 use crate::delta::StoreDelta;
 use crate::names::{NameFormat, dm_partner};
 use crate::timeline::{Key, Page, Timeline};
-use crate::unread::{ChannelUnread, TeamUnread};
+use crate::unread::{AppUnread, ChannelUnread, TeamUnread};
 
 /// Followed-thread counts of a team (`/users/me/teams/unread`, thread events).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -741,6 +741,37 @@ impl Store {
             unread.thread_urgent_mentions = threads.urgent_mentions;
         }
         unread
+    }
+
+    /// The app's unread mark (`getUnreadStatus`): mentions and unread messages of every chat
+    /// that isn't muted or archived (or a DM with a deactivated user), in all teams; under CRT
+    /// the channels' root counts plus every team's followed threads.
+    pub fn app_unread(&self) -> AppUnread {
+        let crt = self.crt_enabled();
+        let mut app = AppUnread::default();
+        for (id, member) in &self.channel_members {
+            let Some(channel) = self.channels.get(id) else {
+                continue;
+            };
+            let gone_partner = channel.channel_type == ChannelType::Direct
+                && dm_partner(&channel.name, &self.me)
+                    .and_then(|partner| self.users.get(&partner))
+                    .is_some_and(|partner| partner.delete_at != 0);
+            if channel.is_deleted() || gone_partner || member.is_muted() {
+                continue;
+            }
+            let unread = ChannelUnread::compute(channel, member, crt);
+            app.mentions += unread.mentions;
+            app.unread |= unread.messages > 0;
+        }
+        if crt {
+            for threads in self.thread_counts.values() {
+                app.mentions += threads.mentions;
+                app.unread |= threads.unread_threads > 0;
+            }
+        }
+        app.unread |= app.mentions > 0;
+        app
     }
 
     /// DMs and GMs (they belong to no team and count on every team's view).

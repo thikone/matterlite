@@ -37,6 +37,6 @@ pub use sidebar::{
 pub use store::{BookmarkAction, PageRequest, PendingPost, Store, ThreadCounts};
 pub use timeline::{Entry, Key, Page, Range, Span, Timeline};
 pub use unread::{
-    ChannelUnread, JOIN_LEAVE_POST_TYPES, TeamUnread, counts_as_message,
+    AppUnread, ChannelUnread, JOIN_LEAVE_POST_TYPES, TeamUnread, counts_as_message,
     is_notification_suppressed, is_own_message, is_urgent,
 };

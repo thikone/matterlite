@@ -160,6 +160,15 @@ impl platform::WindowManager for WindowManager {
         Window::set_window_title(window_id, title)
     }
 
+    fn set_unread_badge(&self, _window_id: WindowId, badge: platform::UnreadBadge) {
+        // SAFETY: platform calls come on the main thread.
+        let mtm = unsafe { MainThreadMarker::new_unchecked() };
+        let label = badge.label().map(|label| NSString::from_str(&label));
+        NSApplication::sharedApplication(mtm)
+            .dockTile()
+            .setBadgeLabel(label.as_deref());
+    }
+
     fn close_window_async(&self, window_id: WindowId, termination_mode: TerminationMode) {
         Window::close_window_async(window_id, termination_mode);
     }

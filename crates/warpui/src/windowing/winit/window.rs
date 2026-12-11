@@ -311,6 +311,18 @@ impl platform::WindowManager for WindowManager {
         }
     }
 
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    fn set_unread_badge(&self, window_id: WindowId, badge: platform::UnreadBadge) {
+        #[cfg(windows)]
+        if let Some(window) = self.windows.get(&window_id)
+            && let Some(inner) = window.inner.borrow().as_ref()
+            && let Err(err) =
+                crate::windowing::winit::windows::taskbar_badge::set_overlay(&inner.window, badge)
+        {
+            log::warn!("Couldn't set the taskbar badge: {err}");
+        }
+    }
+
     fn close_window_async(&self, window_id: WindowId, termination_mode: TerminationMode) {
         self.event_loop_proxy
             .send_event(CustomEvent::CloseWindow {
@@ -606,6 +618,10 @@ impl platform::WindowManager for IntegrationTestWindowManager {
 
     fn set_window_title(&self, window_id: WindowId, title: &str) {
         self.window_manager.set_window_title(window_id, title)
+    }
+
+    fn set_unread_badge(&self, window_id: WindowId, badge: platform::UnreadBadge) {
+        self.window_manager.set_unread_badge(window_id, badge)
     }
 
     fn close_window_async(&self, window_id: WindowId, termination_mode: TerminationMode) {

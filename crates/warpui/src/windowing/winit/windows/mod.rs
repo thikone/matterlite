@@ -6,6 +6,7 @@ pub mod clipboard;
 mod network;
 mod registry;
 mod system_caption_buttons;
+pub(crate) mod taskbar_badge;
 mod window_attribute;
 mod window_ext;
 

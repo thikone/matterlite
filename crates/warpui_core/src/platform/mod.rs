@@ -553,6 +553,29 @@ pub enum WindowFocusBehavior {
 }
 
 /// Common interface for abstracting platform-specific windowing logic.
+/// The app's unread mark on its taskbar button or dock icon (MatterLite).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum UnreadBadge {
+    #[default]
+    None,
+    /// Unread messages without mentions.
+    Dot,
+    /// Unread mentions.
+    Count(u32),
+}
+
+impl UnreadBadge {
+    /// A text label (the macOS dock): "•", the count, or "99+" above 99.
+    pub fn label(self) -> Option<String> {
+        match self {
+            Self::None => None,
+            Self::Dot => Some("•".to_owned()),
+            Self::Count(count) if count > 99 => Some("99+".to_owned()),
+            Self::Count(count) => Some(count.to_string()),
+        }
+    }
+}
+
 pub trait WindowManager {
     fn open_window(
         &mut self,
@@ -601,6 +624,10 @@ pub trait WindowManager {
     fn set_all_windows_background_blur_texture(&self, use_blur_texture: bool);
 
     fn set_window_title(&self, window_id: WindowId, title: &str);
+
+    /// Shows the unread mark on the window's taskbar button (Windows) or the dock icon
+    /// (macOS); nothing elsewhere.
+    fn set_unread_badge(&self, _window_id: WindowId, _badge: UnreadBadge) {}
 
     /// Closes a window asynchronously. This is done asynchronously solely because the UI framework
     /// incorrectly assumes that a call to platform code cannot synchronously trigger a callback
