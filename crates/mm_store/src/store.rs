@@ -89,6 +89,8 @@ pub struct Store {
     pub server_search: HashMap<(ChannelId, String), Result<Vec<PostId>, String>>,
     /// The Search tab's server-wide search, while there is one.
     pub search: Option<crate::search::SearchResults>,
+    /// The Search tab's file search, while there is one.
+    pub file_search: Option<crate::search::FileSearchResults>,
     /// My recent mentions (the search for my mention keys), newest first, as last loaded.
     pub mentions: Option<Vec<PostId>>,
     /// My saved posts, newest first, as last loaded.

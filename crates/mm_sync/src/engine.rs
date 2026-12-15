@@ -1411,6 +1411,9 @@ impl Engine {
             Command::SearchPosts { terms, team, page } => {
                 self.search_posts(terms, team, page).await
             }
+            Command::SearchTabFiles { terms, team, page } => {
+                self.search_tab_files(terms, team, page).await
+            }
             Command::ClearSearch => {
                 let deltas = self.store.write().expect("store lock").clear_search();
                 self.emit_changes(deltas).await;
@@ -1916,6 +1919,72 @@ impl Engine {
             .write()
             .expect("store lock")
             .set_search_chat_names(names);
+        self.emit_changes(deltas).await;
+    }
+
+    /// A page of the Search tab's file search (`searchFilesWithParams`). Files of my chats
+    /// join the cache and the download queue, as the Files explorer's server search does;
+    /// files of chats I'm not in don't.
+    async fn search_tab_files(&mut self, terms: String, team: Option<TeamId>, page: u32) {
+        let (deltas, offset) = {
+            let mut store = self.store.write().expect("store lock");
+            let zone = store
+                .users
+                .get(&store.me)
+                .map_or(mm_store::Zone::Local, |me| mm_store::Zone::of(me));
+            (
+                store.start_file_search(&terms, team.as_ref()),
+                zone.offset_seconds(now_ms()),
+            )
+        };
+        self.emit_changes(deltas).await;
+        self.limiter.acquire().await;
+        let result = self
+            .client
+            .search_files(team.as_ref(), &terms, offset, page, SEARCH_TAB_PAGE)
+            .await
+            .map(|list| list.ordered().cloned().collect::<Vec<_>>())
+            .map_err(|error| {
+                log::warn!("file search: {error}");
+                crate::auth::describe(&error)
+            });
+        if let Ok(found) = &result {
+            let mine: Vec<mm_model::FileInfo> = {
+                let store = self.store.read().expect("store lock");
+                found
+                    .iter()
+                    .filter(|info| info.delete_at == 0)
+                    .filter(|info| store.channels.contains_key(&info.channel_id))
+                    .cloned()
+                    .collect()
+            };
+            if !mine.is_empty() {
+                if let Some(writer) = &self.writer {
+                    let _ = writer.send(vec![Op::PutFiles(mine.clone())]);
+                }
+                self.files.push_new(mine);
+                self.pump_files();
+            }
+            let authors: Vec<UserId> = {
+                let store = self.store.read().expect("store lock");
+                let mut authors: Vec<UserId> = found
+                    .iter()
+                    .map(|info| info.user_id.clone())
+                    .filter(|user| !user.as_str().is_empty() && !store.users.contains_key(user))
+                    .collect();
+                authors.sort();
+                authors.dedup();
+                authors
+            };
+            if !authors.is_empty() {
+                self.fetch(mm_store::Fetch::Users(authors)).await;
+            }
+        }
+        let deltas = self
+            .store
+            .write()
+            .expect("store lock")
+            .set_file_search_page(&terms, team.as_ref(), page, SEARCH_TAB_PAGE, result);
         self.emit_changes(deltas).await;
     }
 

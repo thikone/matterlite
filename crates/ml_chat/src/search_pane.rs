@@ -5,7 +5,8 @@
 //! teams with the "All teams" toggle. Results come newest first, grouped by day, with the
 //! words the server matched highlighted; a result opens its post (its thread for a reply
 //! under CRT, else its chat with the post shown). More pages load on request. While typing,
-//! suggestions help to write the modifiers (`search_suggest`).
+//! suggestions help to write the modifiers (`search_suggest`). Enter also searches files
+//! (`files/search`), shown under the Files switch with the webapp's type filter.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,8 +16,8 @@ use ml_editor::NavigationKey;
 use ml_workspace::search_bar::{
     SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec,
 };
-use mm_model::{PostId, TeamId};
-use mm_store::{SearchResults, Store, StoreDelta};
+use mm_model::{ChannelId, FileInfo, PostId, TeamId};
+use mm_store::{FileSearchResults, SearchResults, Store, StoreDelta};
 use mm_sync::Command;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
@@ -34,13 +35,92 @@ use warpui::{
 };
 
 use crate::chats_view::fade;
+use crate::format::format_size;
 use crate::message::{MessageRenderer, Palette, Target};
 use crate::search_suggest::{self, Kind, Suggestion};
 use crate::session::{Session, SessionEvent};
+use crate::steady_text::steady_text;
 use crate::timeline::{self, ChatLookup, Clock};
 
 const PADDING: f32 = 16.;
 const ALL_TEAMS_TOGGLE: &str = "all_teams";
+
+/// Which results are shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Messages,
+    Files,
+}
+
+/// The Files results' type filter, as the webapp's (`use_search_results_actions.ts`): each
+/// adds its extensions as `ext:` terms.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileType {
+    All,
+    Documents,
+    Spreadsheets,
+    Presentations,
+    Code,
+    Images,
+    Audio,
+    Video,
+}
+
+impl FileType {
+    pub const ALL: [FileType; 8] = [
+        Self::All,
+        Self::Documents,
+        Self::Spreadsheets,
+        Self::Presentations,
+        Self::Code,
+        Self::Images,
+        Self::Audio,
+        Self::Video,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "All types",
+            Self::Documents => "Documents",
+            Self::Spreadsheets => "Spreadsheets",
+            Self::Presentations => "Presentations",
+            Self::Code => "Code",
+            Self::Images => "Images",
+            Self::Audio => "Audio",
+            Self::Video => "Video",
+        }
+    }
+
+    pub fn extensions(self) -> &'static [&'static str] {
+        match self {
+            Self::All => &[],
+            Self::Documents => &["doc", "pdf", "docx", "odt", "rtf", "txt"],
+            Self::Spreadsheets => &["xls", "xlsx", "ods"],
+            Self::Presentations => &["ppt", "pptx", "odp"],
+            Self::Code => &[
+                "py", "go", "java", "kt", "c", "cpp", "h", "html", "js", "ts", "cs", "vb", "php",
+                "pl", "r", "rb", "sql", "swift", "json",
+            ],
+            Self::Images => &["png", "jpg", "jpeg", "bmp", "tiff", "svg", "xcf"],
+            Self::Audio => &["ogg", "mp3", "wav", "flac"],
+            Self::Video => &["ogm", "mp4", "avi", "webm", "mov", "mkv", "mpeg", "mpg"],
+        }
+    }
+}
+
+/// The file search's terms: the query with the type filter's `ext:` terms (`performSearch`).
+pub(crate) fn file_terms(terms: &str, file_type: FileType) -> String {
+    let extensions: Vec<String> = file_type
+        .extensions()
+        .iter()
+        .map(|extension| format!("ext:{extension}"))
+        .collect();
+    if extensions.is_empty() {
+        terms.to_owned()
+    } else {
+        format!("{terms} {}", extensions.join(" "))
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchAction {
@@ -50,13 +130,30 @@ pub enum SearchAction {
     Click(Target),
     /// A suggestion was clicked.
     Accept(usize),
+    ShowMode(Mode),
+    SetFileType(FileType),
+    /// A file result, by its place in the results.
+    OpenFile(usize),
+    SaveFile(usize),
+    GoToMessage(usize),
 }
 
 /// What to open.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SearchEvent {
     /// A result: its thread (a reply under CRT) or its chat with the post shown.
     Post(PostId),
+    /// A file result; for an image, the image results (oldest first) for the lightbox.
+    OpenFile {
+        info: Box<FileInfo>,
+        images: Vec<FileInfo>,
+    },
+    SaveFile(Box<FileInfo>),
+    /// A file's message.
+    ShowPost {
+        channel: ChannelId,
+        post: PostId,
+    },
 }
 
 pub struct SearchPane {
@@ -69,6 +166,10 @@ pub struct SearchPane {
     suggestions: Vec<Suggestion>,
     /// The suggestion Enter or Tab takes; none for modifier hints until an arrow selects one.
     selected: Option<usize>,
+    mode: Mode,
+    file_type: FileType,
+    mode_states: [MouseStateHandle; 2],
+    type_states: Vec<MouseStateHandle>,
 }
 
 impl SearchPane {
@@ -139,6 +240,13 @@ impl SearchPane {
             scroll_state: ClippedScrollStateHandle::default(),
             suggestions: Vec::new(),
             selected: None,
+            mode: Mode::Messages,
+            file_type: FileType::All,
+            mode_states: Default::default(),
+            type_states: FileType::ALL
+                .iter()
+                .map(|_| MouseStateHandle::default())
+                .collect(),
         };
         pane.suggest(ctx);
         pane
@@ -288,11 +396,264 @@ impl SearchPane {
         }
         let team = self.scope(ctx);
         self.scroll_state.scroll_to(warpui::units::Pixels::zero());
-        Session::as_ref(ctx).send(Command::SearchPosts {
+        let session = Session::as_ref(ctx);
+        if files_enabled(ctx) {
+            session.send(Command::SearchTabFiles {
+                terms: file_terms(&terms, self.file_type),
+                team: team.clone(),
+                page: 0,
+            });
+        }
+        session.send(Command::SearchPosts {
             terms,
             team,
             page: 0,
         });
+    }
+
+    /// Searches files again with another type filter (the messages stay).
+    fn run_files(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(search) = self.current(ctx) else {
+            return;
+        };
+        if files_enabled(ctx) {
+            self.scroll_state.scroll_to(warpui::units::Pixels::zero());
+            Session::as_ref(ctx).send(Command::SearchTabFiles {
+                terms: file_terms(&search.terms, self.file_type),
+                team: search.team,
+                page: 0,
+            });
+        }
+    }
+
+    fn current_files(&self, app: &AppContext) -> Option<FileSearchResults> {
+        let store = Session::as_ref(app).store()?;
+        let store = store.read().ok()?;
+        store.file_search.clone()
+    }
+
+    /// Messages | Files, with how many each has so far (`+` while there may be more).
+    fn render_modes(
+        &self,
+        search: &SearchResults,
+        files: Option<&FileSearchResults>,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let text = theme.main_text_color(theme.background()).into_solid();
+        let accent = theme.accent().into_solid();
+        let font = appearance.ui_font_family();
+        let size = appearance.ui_font_size();
+        let count = |n: usize, end: bool| {
+            if end { format!("{n}") } else { format!("{n}+") }
+        };
+        let labels = [
+            (
+                Mode::Messages,
+                format!("Messages {}", count(search.posts.len(), search.end)),
+            ),
+            (
+                Mode::Files,
+                match files {
+                    Some(files) => format!("Files {}", count(files.files.len(), files.end)),
+                    None => "Files".to_owned(),
+                },
+            ),
+        ];
+        let mut row = Flex::row().with_spacing(2.);
+        for (index, (mode, label)) in labels.into_iter().enumerate() {
+            let active = mode == self.mode;
+            let button = Hoverable::new(self.mode_states[index].clone(), move |state| {
+                let mut container = Container::new(steady_text(
+                    &label,
+                    font,
+                    size - 1.,
+                    if active { text } else { fade(text, 0.7) },
+                    if active { Weight::Bold } else { Weight::Normal },
+                    Weight::Bold,
+                ))
+                .with_horizontal_padding(6.)
+                .with_vertical_padding(6.);
+                if active {
+                    container = container.with_border(Border::bottom(2.).with_border_color(accent));
+                } else if state.is_hovered() {
+                    container = container.with_background_color(fade(text, 0.06));
+                }
+                container.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(SearchAction::ShowMode(mode)))
+            .finish();
+            row.add_child(button);
+        }
+        Container::new(row.finish())
+            .with_horizontal_padding(PADDING - 8.)
+            .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
+            .finish()
+    }
+
+    /// The type filter's chips (Files).
+    fn render_types(&self, palette: &Palette) -> Box<dyn Element> {
+        let mut row = Flex::row().with_spacing(4.);
+        for (index, file_type) in FileType::ALL.into_iter().enumerate() {
+            let active = file_type == self.file_type;
+            let (text, link, font, size) = (palette.text, palette.link, palette.font, palette.size);
+            row.add_child(
+                Hoverable::new(self.type_states[index].clone(), move |state| {
+                    let mut chip = Container::new(
+                        Text::new_inline(file_type.label(), font, size - 2.)
+                            .with_color(if active { link } else { text })
+                            .finish(),
+                    )
+                    .with_horizontal_padding(6.)
+                    .with_vertical_padding(2.)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)));
+                    if active {
+                        chip = chip.with_background_color(fade(link, 0.14));
+                    } else if state.is_hovered() {
+                        chip = chip.with_background_color(fade(text, 0.06));
+                    }
+                    chip.finish()
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(SearchAction::SetFileType(file_type))
+                })
+                .finish(),
+            );
+        }
+        Container::new(crate::clip_width::ClipWidth::new(row.finish()).finish())
+            .with_horizontal_padding(PADDING)
+            .with_vertical_padding(6.)
+            .finish()
+    }
+
+    fn render_files(
+        &self,
+        store: &Store,
+        files: Option<&FileSearchResults>,
+        palette: &Palette,
+    ) -> Box<dyn Element> {
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(8.);
+        let Some(files) = files else {
+            column.add_child(note(
+                "File search is off on this server (EnableFileSearch).",
+                palette,
+            ));
+            return column.finish();
+        };
+        if files.loading && files.pages == 0 {
+            column.add_child(note("Searching…", palette));
+            return column.finish();
+        }
+        if let Some(error) = &files.error
+            && files.pages == 0
+        {
+            column.add_child(note(&format!("The file search failed: {error}"), palette));
+            column.add_child(link_line("Try again", SearchAction::Retry, palette));
+            return column.finish();
+        }
+        if files.files.is_empty() {
+            column.add_child(note(
+                "No files match. The server matches file names and, when it extracts it, \
+                 their content.",
+                palette,
+            ));
+            return column.finish();
+        }
+        let clock = Clock::of(store);
+        let today = clock.today(now_ms());
+        let mut day = None;
+        for (index, file) in files.files.iter().enumerate() {
+            let date = clock.zone.date(file.create_at);
+            if day != Some(date) {
+                day = Some(date);
+                column.add_child(day_heading(timeline::date_label(date, today), palette));
+            }
+            column.add_child(self.file_row(store, index, file, &clock, palette));
+        }
+        if files.loading {
+            column.add_child(note("Loading more…", palette));
+        } else if let Some(error) = &files.error {
+            column.add_child(note(&format!("Loading more failed: {error}"), palette));
+            column.add_child(link_line("Try again", SearchAction::MoreResults, palette));
+        } else if !files.end {
+            column.add_child(link_line(
+                "More results",
+                SearchAction::MoreResults,
+                palette,
+            ));
+        }
+        column.finish()
+    }
+
+    /// A file result: its name, then its size, chat, time and sender, then its actions.
+    fn file_row(
+        &self,
+        store: &Store,
+        index: usize,
+        file: &FileInfo,
+        clock: &Clock,
+        palette: &Palette,
+    ) -> Box<dyn Element> {
+        let member = store.channels.contains_key(&file.channel_id);
+        let chat = store
+            .channel_name(&file.channel_id)
+            .unwrap_or_else(|| "a chat I'm not in".to_owned());
+        let sender = store
+            .user_name(&file.user_id)
+            .unwrap_or_else(|| "someone".to_owned());
+        let detail = format!(
+            "{} · {chat} · {} · {sender}",
+            format_size(file.size.max(0) as u64),
+            clock.time(file.create_at)
+        );
+        let link = |label: &'static str, action: SearchAction| {
+            link_button(
+                label,
+                action,
+                self.row_state(format!("file:{}:{label}", file.id)),
+                palette,
+            )
+        };
+        let mut links = Flex::row()
+            .with_spacing(12.)
+            .with_child(link("Open", SearchAction::OpenFile(index)))
+            .with_child(link("Save as…", SearchAction::SaveFile(index)));
+        if member && !file.post_id.as_str().is_empty() {
+            links.add_child(link("Go to message", SearchAction::GoToMessage(index)));
+        }
+        let content = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(3.)
+            .with_child(
+                Text::new_inline(file.name.clone(), palette.font, palette.size - 1.)
+                    .with_color(palette.text)
+                    .with_style(Properties::default().weight(Weight::Bold))
+                    .with_clip(ClipConfig::ellipsis())
+                    .finish(),
+            )
+            .with_child(small(detail, palette.muted, palette).finish())
+            .with_child(links.finish())
+            .finish();
+        let (border, text) = (palette.border, palette.text);
+        Hoverable::new(self.row_state(format!("file:{}", file.id)), move |state| {
+            let mut container = Container::new(content)
+                .with_uniform_padding(10.)
+                .with_border(Border::all(1.).with_border_color(border))
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)));
+            if state.is_hovered() {
+                container = container.with_background_color(fade(text, 0.04));
+            }
+            container.finish()
+        })
+        // A click on Open, Save as… or Go to message is theirs alone.
+        .with_defer_events_to_children()
+        .with_cursor(Cursor::PointingHand)
+        .on_click(move |ctx, _, _| ctx.dispatch_typed_action(SearchAction::OpenFile(index)))
+        .finish()
     }
 
     /// The store's search, if there is one.
@@ -350,16 +711,7 @@ impl SearchPane {
             let date = clock.zone.date(post.create_at);
             if day != Some(date) {
                 day = Some(date);
-                column.add_child(
-                    Text::new_inline(
-                        timeline::date_label(date, today),
-                        palette.font,
-                        palette.size - 1.,
-                    )
-                    .with_color(palette.muted)
-                    .with_style(Properties::default().weight(Weight::Bold))
-                    .finish(),
-                );
+                column.add_child(day_heading(timeline::date_label(date, today), palette));
             }
             column.add_child(self.result(store, search, post, &clock, palette));
         }
@@ -423,7 +775,7 @@ impl SearchPane {
         if !member {
             heading.push_str(" · not a member");
         }
-        let content = Flex::column()
+        let mut content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_spacing(4.)
             .with_child(small(heading, palette.muted, palette).finish())
@@ -436,9 +788,14 @@ impl SearchPane {
                 .with_color(palette.text)
                 .with_style(Properties::default().weight(Weight::Bold))
                 .finish(),
-            )
-            .with_child(renderer.render(&doc))
-            .finish();
+            );
+        if !doc.blocks.is_empty() {
+            content.add_child(renderer.render(&doc));
+        }
+        if let Some(extra) = post_extras(post) {
+            content.add_child(small(extra, palette.muted, palette).finish());
+        }
+        let content = content.finish();
         let (border, text) = (palette.border, palette.text);
         let card = Hoverable::new(self.row_state(format!("post:{}", post.id)), move |state| {
             let mut container = Container::new(content)
@@ -479,6 +836,73 @@ impl SearchPane {
             palette,
         )
     }
+}
+
+/// What a result card adds under the message: its files' names, or a message attachment's
+/// title when the post has no text (an integration's).
+fn post_extras(post: &mm_model::Post) -> Option<String> {
+    let files: Vec<&str> = post
+        .metadata
+        .iter()
+        .flat_map(|metadata| &metadata.files)
+        .map(|file| file.name.as_str())
+        .collect();
+    if !files.is_empty() {
+        return Some(format!("📎 {}", files.join(", ")));
+    }
+    if !post.message.trim().is_empty() {
+        return None;
+    }
+    let attachment = post
+        .props
+        .get("attachments")
+        .and_then(|attachments| attachments.as_array())?
+        .first()?;
+    ["fallback", "title", "pretext", "text"]
+        .iter()
+        .filter_map(|key| attachment.get(key).and_then(|value| value.as_str()))
+        .find(|value| !value.trim().is_empty())
+        .map(|value| format!("Attachment: {value}"))
+}
+
+/// File search runs when the server allows attachments and file search (`canSearchFiles`).
+fn files_enabled(app: &AppContext) -> bool {
+    Session::as_ref(app)
+        .store()
+        .and_then(|store| {
+            let store = store.read().ok()?;
+            Some(
+                store.config.bool("EnableFileAttachments") && store.config.bool("EnableFileSearch"),
+            )
+        })
+        .unwrap_or(false)
+}
+
+fn day_heading(label: String, palette: &Palette) -> Box<dyn Element> {
+    Text::new_inline(label, palette.font, palette.size - 1.)
+        .with_color(palette.muted)
+        .with_style(Properties::default().weight(Weight::Bold))
+        .finish()
+}
+
+/// A link inside a card: a hoverable of its own, so the card (which defers to its children)
+/// doesn't take the click too.
+fn link_button(
+    label: &'static str,
+    action: SearchAction,
+    state: MouseStateHandle,
+    palette: &Palette,
+) -> Box<dyn Element> {
+    let (link, text, font, size) = (palette.link, palette.text, palette.font, palette.size);
+    Hoverable::new(state, move |hover| {
+        // The colour changes, not the weight, so the links beside it don't move.
+        Text::new_inline(label, font, size - 2.)
+            .with_color(if hover.is_hovered() { text } else { link })
+            .finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+    .finish()
 }
 
 /// The words of a query to highlight: without modifiers (`from:`, `in:`, …), exclusions
@@ -541,13 +965,23 @@ impl View for SearchPane {
         let appearance = Appearance::as_ref(app);
         let palette = Palette::of(appearance);
         let suggestions = self.render_suggestions(&palette);
+        let mut header: Vec<Box<dyn Element>> = Vec::new();
         let body = match Session::as_ref(app)
             .store()
             .and_then(|store| store.read().ok())
         {
             None => note("Sign in to search.", &palette),
             Some(store) => match &store.search {
-                Some(search) => self.render_results(&store, search, &palette),
+                Some(search) => {
+                    header.push(self.render_modes(search, store.file_search.as_ref(), appearance));
+                    match self.mode {
+                        Mode::Messages => self.render_results(&store, search, &palette),
+                        Mode::Files => {
+                            header.push(self.render_types(&palette));
+                            self.render_files(&store, store.file_search.as_ref(), &palette)
+                        }
+                    }
+                }
                 None => self.render_intro(app, &store, &palette),
             },
         };
@@ -568,6 +1002,9 @@ impl View for SearchPane {
         if let Some(suggestions) = suggestions {
             column.add_child(suggestions);
         }
+        for element in header {
+            column.add_child(element);
+        }
         column
             .with_child(Shrinkable::new(1., scrollable).finish())
             .finish()
@@ -581,13 +1018,66 @@ impl TypedActionView for SearchPane {
         match action {
             SearchAction::OpenPost(post) => ctx.emit(SearchEvent::Post(post.clone())),
             SearchAction::Retry => self.run(ctx),
-            SearchAction::MoreResults => {
-                if let Some(search) = self.current(ctx) {
-                    Session::as_ref(ctx).send(Command::SearchPosts {
-                        terms: search.terms,
-                        team: search.team,
-                        page: search.pages,
-                    });
+            SearchAction::MoreResults => match self.mode {
+                Mode::Messages => {
+                    if let Some(search) = self.current(ctx) {
+                        Session::as_ref(ctx).send(Command::SearchPosts {
+                            terms: search.terms,
+                            team: search.team,
+                            page: search.pages,
+                        });
+                    }
+                }
+                Mode::Files => {
+                    if let Some(files) = self.current_files(ctx) {
+                        Session::as_ref(ctx).send(Command::SearchTabFiles {
+                            terms: files.terms,
+                            team: files.team,
+                            page: files.pages,
+                        });
+                    }
+                }
+            },
+            SearchAction::ShowMode(mode) => {
+                self.mode = *mode;
+                self.scroll_state.scroll_to(warpui::units::Pixels::zero());
+                ctx.notify();
+            }
+            SearchAction::SetFileType(file_type) => {
+                if *file_type != self.file_type {
+                    self.file_type = *file_type;
+                    self.run_files(ctx);
+                    ctx.notify();
+                }
+            }
+            SearchAction::OpenFile(index)
+            | SearchAction::SaveFile(index)
+            | SearchAction::GoToMessage(index) => {
+                let Some(files) = self.current_files(ctx) else {
+                    return;
+                };
+                let Some(info) = files.files.get(*index).cloned() else {
+                    return;
+                };
+                match action {
+                    SearchAction::OpenFile(_) => {
+                        let mut images: Vec<FileInfo> = files
+                            .files
+                            .iter()
+                            .filter(|file| file.is_image())
+                            .cloned()
+                            .collect();
+                        images.reverse();
+                        ctx.emit(SearchEvent::OpenFile {
+                            info: Box::new(info),
+                            images,
+                        });
+                    }
+                    SearchAction::SaveFile(_) => ctx.emit(SearchEvent::SaveFile(Box::new(info))),
+                    _ => ctx.emit(SearchEvent::ShowPost {
+                        channel: info.channel_id.clone(),
+                        post: info.post_id.clone(),
+                    }),
                 }
             }
             SearchAction::Accept(index) => self.accept(*index, ctx),

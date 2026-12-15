@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use mm_model::{ChannelId, PostId, PostList, TeamId};
+use mm_model::{ChannelId, FileInfo, PostId, PostList, TeamId};
 
 use crate::delta::StoreDelta;
 use crate::store::Store;
@@ -32,6 +32,26 @@ pub struct SearchResults {
     pub loading: bool,
     /// Why the last page failed.
     pub error: Option<String>,
+}
+
+/// The Search tab's file search (`files/search`), newest first: the same terms and team as
+/// the message search, with the file type filter's `ext:` terms added.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileSearchResults {
+    /// The terms sent (with the `ext:` filter).
+    pub terms: String,
+    pub team: Option<TeamId>,
+    pub files: Vec<FileInfo>,
+    pub pages: u32,
+    pub end: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+impl FileSearchResults {
+    pub fn is_for(&self, terms: &str, team: Option<&TeamId>) -> bool {
+        self.terms == terms && self.team.as_ref() == team
+    }
 }
 
 impl SearchResults {
@@ -132,9 +152,66 @@ impl Store {
         }
     }
 
-    /// Forgets the search (the query was cleared).
+    /// Starts the file search or asks for its next page, as `start_search`.
+    pub fn start_file_search(&mut self, terms: &str, team: Option<&TeamId>) -> Vec<StoreDelta> {
+        match &mut self.file_search {
+            Some(search) if search.is_for(terms, team) => {
+                search.loading = true;
+                search.error = None;
+            }
+            _ => {
+                self.file_search = Some(FileSearchResults {
+                    terms: terms.to_owned(),
+                    team: team.cloned(),
+                    loading: true,
+                    ..FileSearchResults::default()
+                });
+            }
+        }
+        vec![StoreDelta::SearchChanged]
+    }
+
+    /// A page of the file search (deleted files left out), as `set_search_page`.
+    pub fn set_file_search_page(
+        &mut self,
+        terms: &str,
+        team: Option<&TeamId>,
+        page: u32,
+        per_page: u32,
+        result: Result<Vec<FileInfo>, String>,
+    ) -> Vec<StoreDelta> {
+        let Some(search) = self
+            .file_search
+            .as_mut()
+            .filter(|search| search.is_for(terms, team))
+        else {
+            return Vec::new();
+        };
+        search.loading = false;
+        let found = match result {
+            Ok(found) => found,
+            Err(error) => {
+                search.error = Some(error);
+                return vec![StoreDelta::SearchChanged];
+            }
+        };
+        if page == 0 {
+            search.files.clear();
+        }
+        search.pages = page + 1;
+        search.end = found.len() < per_page as usize;
+        for file in found {
+            if file.delete_at == 0 && !search.files.iter().any(|known| known.id == file.id) {
+                search.files.push(file);
+            }
+        }
+        vec![StoreDelta::SearchChanged]
+    }
+
+    /// Forgets the searches (the query was cleared).
     pub fn clear_search(&mut self) -> Vec<StoreDelta> {
-        if self.search.take().is_some() {
+        let had = self.search.take().is_some() | self.file_search.take().is_some();
+        if had {
             vec![StoreDelta::SearchChanged]
         } else {
             Vec::new()

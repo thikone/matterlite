@@ -10,3 +10,19 @@ fn query_words_leave_out_modifiers_exclusions_quotes_and_wildcards() {
     );
     assert!(query_words("from:bob").is_empty());
 }
+
+#[test]
+fn the_type_filter_adds_its_extensions_as_ext_terms() {
+    assert_eq!(file_terms("plan", FileType::All), "plan");
+    assert_eq!(
+        file_terms("plan", FileType::Spreadsheets),
+        "plan ext:xls ext:xlsx ext:ods"
+    );
+    assert!(file_terms("q", FileType::Images).contains("ext:png"));
+    assert_eq!(FileType::ALL.len(), 8);
+    assert!(
+        FileType::ALL[1..]
+            .iter()
+            .all(|file_type| !file_type.extensions().is_empty())
+    );
+}

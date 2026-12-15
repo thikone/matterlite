@@ -138,3 +138,54 @@ fn posts_of_chats_i_am_not_in_are_not_reported_to_the_cache() {
     );
     assert!(store.posts.contains_key(&PostId::from("p1")), "still shown");
 }
+
+fn file(id: &str, deleted: bool) -> FileInfo {
+    FileInfo {
+        id: id.into(),
+        channel_id: "c1".into(),
+        name: format!("{id}.pdf"),
+        delete_at: if deleted { 5 } else { 0 },
+        ..FileInfo::default()
+    }
+}
+
+#[test]
+fn file_pages_accumulate_skip_deleted_files_and_clear_with_the_messages() {
+    let mut store = store();
+    let team = TeamId::from("t1");
+    store.start_search("plan", Some(&team));
+    store.start_file_search("plan ext:pdf", Some(&team));
+    store.set_file_search_page(
+        "plan ext:pdf",
+        Some(&team),
+        0,
+        2,
+        Ok(vec![file("f2", false), file("gone", true)]),
+    );
+    let files = store.file_search.clone().unwrap();
+    assert_eq!(files.files.len(), 1);
+    assert!(
+        !files.end,
+        "a full page (deleted files count) may have more"
+    );
+    // Another filter is another search: a late page of the old one is dropped.
+    store.start_file_search("plan", Some(&team));
+    assert!(
+        store
+            .set_file_search_page(
+                "plan ext:pdf",
+                Some(&team),
+                1,
+                2,
+                Ok(vec![file("f1", false)])
+            )
+            .is_empty()
+    );
+    store.set_file_search_page("plan", Some(&team), 0, 2, Err("denied".into()));
+    assert_eq!(
+        store.file_search.as_ref().unwrap().error.as_deref(),
+        Some("denied")
+    );
+    store.clear_search();
+    assert!(store.search.is_none() && store.file_search.is_none());
+}

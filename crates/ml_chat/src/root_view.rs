@@ -521,6 +521,15 @@ impl RootView {
             let search = ctx.add_typed_action_view(SearchPane::new);
             ctx.subscribe_to_view(&search, |me, _, event, ctx| match event {
                 SearchEvent::Post(post) => me.open_post(post.clone(), ctx),
+                SearchEvent::OpenFile { info, images } => {
+                    me.open_from_files(info.as_ref().clone(), images.clone(), Then::Open, ctx)
+                }
+                SearchEvent::SaveFile(info) => {
+                    me.open_from_files(info.as_ref().clone(), Vec::new(), Then::SaveAs, ctx)
+                }
+                SearchEvent::ShowPost { channel, post } => {
+                    me.go_to_post(channel.clone(), post.clone(), ctx)
+                }
             });
             let pane = ViewPane(search.clone());
             workspace.update(ctx, |workspace, ctx| {

@@ -260,7 +260,14 @@ pub enum Command {
         team: Option<TeamId>,
         page: u32,
     },
-    /// Forgets the Search tab's search.
+    /// The Search tab's Files: a page of `files/search` (`Store::file_search`), in a team or
+    /// all teams; `terms` already carry the type filter's `ext:` terms.
+    SearchTabFiles {
+        terms: String,
+        team: Option<TeamId>,
+        page: u32,
+    },
+    /// Forgets the Search tab's searches.
     ClearSearch,
     /// Searches my recent mentions (`Store::mentions`), as the webapp's Recent mentions.
     LoadMentions,
