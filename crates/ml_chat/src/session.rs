@@ -164,6 +164,19 @@ pub enum SessionEvent {
     StateChanged,
     /// A new post gives me a desktop notification (`RootView` shows it).
     Notify(Box<mm_store::Notification>),
+    /// A slash command ran, or why not (`mm_sync::Event::CommandDone`).
+    CommandDone {
+        channel: mm_model::ChannelId,
+        root: mm_model::PostId,
+        command: String,
+        result: Result<mm_model::CommandResponse, mm_sync::CommandError>,
+    },
+    /// Suggestions for a command being typed.
+    CommandSuggestions {
+        channel: mm_model::ChannelId,
+        input: String,
+        suggestions: Vec<mm_model::AutocompleteSuggestion>,
+    },
     /// A notification was clicked: open its chat or thread.
     NotificationClicked(crate::notifications::Target),
     /// A message attachment's button or menu ran (`mm_sync::Command::PostAction`).
@@ -866,6 +879,26 @@ impl Session {
             Event::ChatFilesListed(channel) => {
                 ctx.emit(SessionEvent::File(FileEvent::ChatListed(channel)))
             }
+            Event::CommandDone {
+                channel,
+                root,
+                command,
+                result,
+            } => ctx.emit(SessionEvent::CommandDone {
+                channel,
+                root,
+                command,
+                result,
+            }),
+            Event::CommandSuggestions {
+                channel,
+                input,
+                suggestions,
+            } => ctx.emit(SessionEvent::CommandSuggestions {
+                channel,
+                input,
+                suggestions,
+            }),
             Event::Notify(notification) => {
                 ctx.emit(SessionEvent::Notify(notification));
             }

@@ -11,6 +11,7 @@ mod de;
 
 pub mod bookmark;
 pub mod channel;
+pub mod command;
 pub mod config;
 pub mod error;
 pub mod ids;
@@ -28,6 +29,7 @@ pub use bookmark::{ChannelBookmark, UpdatedBookmark};
 pub use channel::{
     Channel, ChannelMember, ChannelStats, ChannelType, OrderedSidebarCategories, SidebarCategory,
 };
+pub use command::{AutocompleteSuggestion, CommandResponse};
 pub use config::{ClientConfig, CollapsedThreads};
 pub use error::AppError;
 pub use ids::{CategoryId, ChannelId, EmojiId, FileId, PostId, TeamId, UserId, is_valid_id};

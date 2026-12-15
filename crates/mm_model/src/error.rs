@@ -23,6 +23,9 @@ pub mod ids {
     pub const MFA_BAD_CODE: &str = "api.user.check_user_mfa.bad_code.app_error";
     /// MFA is enforced on the server but the user has not set it up.
     pub const MFA_SETUP_REQUIRED: &str = "api.context.mfa_required.app_error";
+    /// `POST /commands/execute` for a trigger no command has: the webapp offers to send the
+    /// text as a message instead.
+    pub const COMMAND_NOT_FOUND: &str = "api.command.execute_command.not_found.app_error";
     /// The session expired or was revoked.
     pub const SESSION_EXPIRED: &str = "api.context.session_expired.app_error";
     /// Wrong login id or password (the id names the sign-in methods that are enabled, e.g.

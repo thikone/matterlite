@@ -293,7 +293,7 @@ impl Store {
 
     /// The show preference of a DM (`direct_channel_show/<teammate>`) or GM
     /// (`group_channel_show/<channel>`).
-    fn show_preference_key(&self, channel: &Channel) -> Option<(&'static str, String)> {
+    pub fn show_preference_key(&self, channel: &Channel) -> Option<(&'static str, String)> {
         match channel.channel_type {
             ChannelType::Direct => {
                 // `loadProfilesForDM` strips my id from the name, which leaves "" for the

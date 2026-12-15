@@ -269,6 +269,23 @@ pub enum Command {
     },
     /// Forgets the Search tab's searches.
     ClearSearch,
+    /// Runs a slash command (`POST /commands/execute`) in a chat or thread, in the chat's
+    /// team (for a DM or GM, my first team); answered with [`Event::CommandDone`].
+    ExecuteCommand {
+        channel: ChannelId,
+        root: PostId,
+        command: String,
+    },
+    /// Closes a DM or GM in the sidebar (`direct_channel_show` / `group_channel_show` set to
+    /// false), as the webapp's `/leave` does for them.
+    CloseDirectChat(ChannelId),
+    /// Asks what to suggest for a command being typed; answered with
+    /// [`Event::CommandSuggestions`].
+    CommandSuggestions {
+        channel: ChannelId,
+        root: PostId,
+        input: String,
+    },
     /// Searches my recent mentions (`Store::mentions`), as the webapp's Recent mentions.
     LoadMentions,
     /// Loads my saved posts (`Store::saved`).
@@ -513,6 +530,19 @@ pub enum Event {
         action: String,
         result: Result<(), String>,
     },
+    /// A [`Command::ExecuteCommand`] ran (its text, if any, arrives as a post), or why not.
+    CommandDone {
+        channel: ChannelId,
+        root: PostId,
+        command: String,
+        result: Result<mm_model::CommandResponse, CommandError>,
+    },
+    /// The suggestions for `input` (empty when there are none or the request failed).
+    CommandSuggestions {
+        channel: ChannelId,
+        input: String,
+        suggestions: Vec<mm_model::AutocompleteSuggestion>,
+    },
     /// What a [`Command::SearchFiles`] found.
     FilesFound {
         query: String,
@@ -657,4 +687,14 @@ pub fn start(config: EngineConfig) -> EngineHandle {
         sense,
         thread: Some(thread),
     }
+}
+
+/// Why a slash command didn't run.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CommandError {
+    /// What to tell the user (the server's message).
+    pub message: String,
+    /// No command has this trigger: the webapp then sends the text as a message if the user
+    /// submits it again.
+    pub not_found: bool,
 }

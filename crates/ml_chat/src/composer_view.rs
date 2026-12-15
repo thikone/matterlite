@@ -21,7 +21,7 @@ use ml_editor::{
     EditOrigin, EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent,
     InteractionState, NavigationKey, PropagateAndNoOpNavigationKeys, TextOptions,
 };
-use mm_model::{ChannelId, PostId};
+use mm_model::{ChannelId, ChannelType, PostId};
 use mm_sync::Command;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
@@ -62,6 +62,12 @@ pub enum ComposerEvent {
     /// Vim's `/`, `?`, `*` or `#`: search the chat (with the word under the cursor for `*`
     /// and `#`).
     Search(Option<String>),
+    /// `/search …`: the Search tab with these words.
+    SearchServer(String),
+    /// `/leave` in a private channel, DM or GM (the server leaves open channels itself).
+    Leave(ChannelId),
+    /// `/logout`.
+    Logout,
 }
 
 /// Why the chat takes no posts.
@@ -95,6 +101,12 @@ pub struct ComposerView {
     send_as_file_state: MouseStateHandle,
     /// The remove buttons of the chips, by client id.
     chip_states: HashMap<String, MouseStateHandle>,
+    /// A slash command sent to the server, as sent and as typed, until it answers.
+    running: Option<(String, String)>,
+    /// A command the server didn't know: the same text sent again goes as a message.
+    not_found: Option<String>,
+    /// Why a slash command didn't run (shown on its own line until the text changes).
+    command_error: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -121,6 +133,12 @@ impl ComposerView {
         ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
             SessionEvent::DraftsChanged => me.on_drafts_changed(ctx),
             SessionEvent::Upload(event) => me.on_upload(event, ctx),
+            SessionEvent::CommandDone {
+                channel,
+                root,
+                command,
+                result,
+            } => me.on_command_done(channel, root, command, result, ctx),
             _ => {}
         });
         ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, _, ctx| {
@@ -153,6 +171,9 @@ impl ComposerView {
             snippet_state: MouseStateHandle::default(),
             send_as_file_state: MouseStateHandle::default(),
             chip_states: HashMap::new(),
+            running: None,
+            not_found: None,
+            command_error: None,
         }
     }
 
@@ -398,6 +419,9 @@ impl ComposerView {
         self.root = root;
         self.throttle.reset();
         self.error = None;
+        self.running = None;
+        self.not_found = None;
+        self.command_error = None;
         let draft = self
             .channel
             .as_ref()
@@ -521,8 +545,9 @@ impl ComposerView {
             None => return,
         };
         let error = length_error(&text, max);
-        if error != self.error {
+        if error != self.error || self.command_error.is_some() {
             self.error = error;
+            self.command_error = None;
             ctx.notify();
         }
         if typing && !text.is_empty() && self.throttle.due(Instant::now(), interval) {
@@ -590,6 +615,9 @@ impl ComposerView {
             OnEnter::Send(message) => message,
         };
         let message = message.trim_end().to_owned();
+        if self.run_command(&channel, &message, ctx) {
+            return;
+        }
         let files = match self.attachments.ready(&channel, &self.root) {
             Ok(files) => files,
             Err(reason) => {
@@ -614,6 +642,114 @@ impl ComposerView {
         });
         self.attachments.clear(&channel, &self.root);
         self.attach_error = None;
+        self.clear_after_send(&channel, ctx);
+    }
+
+    /// A message starting with `/` (`executeCommand`): commands the client handles, or the
+    /// server's. False when it isn't a command, or is one the server didn't know and is sent
+    /// again (it then goes as a message).
+    fn run_command(
+        &mut self,
+        channel: &ChannelId,
+        message: &str,
+        ctx: &mut ViewContext<Self>,
+    ) -> bool {
+        if self.not_found.as_deref() == Some(message) {
+            self.not_found = None;
+            return false;
+        }
+        let command = match crate::slash::classify(message) {
+            crate::slash::Slash::NotCommand => return false,
+            crate::slash::Slash::Server(command) => command,
+            crate::slash::Slash::Search(terms) => {
+                ctx.emit(ComposerEvent::SearchServer(terms));
+                self.clear_after_send(channel, ctx);
+                return true;
+            }
+            crate::slash::Slash::Leave if !self.root.is_empty() => {
+                self.command_error = Some(
+                    "/leave is not supported in reply threads. Use it in the chat instead."
+                        .to_owned(),
+                );
+                ctx.notify();
+                return true;
+            }
+            crate::slash::Slash::Leave => {
+                let open = Session::as_ref(ctx)
+                    .store()
+                    .and_then(|store| store.read().ok())
+                    .and_then(|store| {
+                        Some(store.channels.get(channel)?.channel_type == ChannelType::Open)
+                    })
+                    .unwrap_or(false);
+                if open {
+                    // The server leaves open channels (and says why it can't).
+                    "/leave ".to_owned()
+                } else {
+                    ctx.emit(ComposerEvent::Leave(channel.clone()));
+                    self.clear_after_send(channel, ctx);
+                    return true;
+                }
+            }
+            crate::slash::Slash::Logout => {
+                ctx.emit(ComposerEvent::Logout);
+                self.clear_after_send(channel, ctx);
+                return true;
+            }
+            crate::slash::Slash::Unavailable(why) => {
+                self.command_error = Some(why.to_owned());
+                ctx.notify();
+                return true;
+            }
+        };
+        if self.running.is_some() {
+            return true;
+        }
+        Session::as_ref(ctx).send(Command::ExecuteCommand {
+            channel: channel.clone(),
+            root: self.root.clone(),
+            command: command.clone(),
+        });
+        self.running = Some((command, message.to_owned()));
+        true
+    }
+
+    /// The server answered a command sent from here: done (the text goes), or its error
+    /// (the text stays; an unknown command is sent as a message on the next Enter).
+    fn on_command_done(
+        &mut self,
+        channel: &ChannelId,
+        root: &PostId,
+        command: &str,
+        result: &Result<mm_model::CommandResponse, mm_sync::CommandError>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.channel.as_ref() != Some(channel) || self.root != *root {
+            return;
+        }
+        let Some((_, typed)) = self.running.take_if(|(sent, _)| sent == command) else {
+            return;
+        };
+        match result {
+            Ok(_) => self.clear_after_send(channel, ctx),
+            Err(error) if error.not_found => {
+                self.command_error = Some(format!(
+                    "{} Press Enter again to send it as a message.",
+                    error.message
+                ));
+                self.not_found = Some(typed);
+                ctx.notify();
+            }
+            Err(error) => {
+                self.command_error = Some(error.message.clone());
+                ctx.notify();
+            }
+        }
+    }
+
+    /// The field empties after a post or a command: the draft, the typing throttle and the
+    /// errors go too.
+    fn clear_after_send(&mut self, channel: &ChannelId, ctx: &mut ViewContext<Self>) {
         self.editor.update(ctx, |editor, ctx| {
             editor.clear_buffer_and_reset_undo_stack(ctx)
         });
@@ -622,10 +758,11 @@ impl ComposerView {
         self.edits += 1;
         let root = self.root.clone();
         Session::handle(ctx).update(ctx, |session, ctx| {
-            session.set_draft(&channel, &root, String::new(), ctx)
+            session.set_draft(channel, &root, String::new(), ctx)
         });
         self.throttle.reset();
         self.error = None;
+        self.command_error = None;
         ctx.emit(ComposerEvent::Sent);
         ctx.notify();
     }
@@ -840,6 +977,13 @@ impl View for ComposerView {
         }
         column.add_child(field);
         if let Some(error) = &self.attach_error {
+            column.add_child(
+                Text::new(error.clone(), font, size - 1.)
+                    .with_color(chat.error_text)
+                    .finish(),
+            );
+        }
+        if let Some(error) = &self.command_error {
             column.add_child(
                 Text::new(error.clone(), font, size - 1.)
                     .with_color(chat.error_text)

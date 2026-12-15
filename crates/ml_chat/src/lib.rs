@@ -41,6 +41,7 @@ mod search_pane;
 mod search_suggest;
 pub mod session;
 pub mod settings;
+mod slash;
 mod steady_text;
 mod switcher_view;
 mod table;

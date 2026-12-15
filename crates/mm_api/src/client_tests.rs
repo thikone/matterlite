@@ -691,3 +691,43 @@ async fn a_denied_file_has_its_status() {
     let gone = client.file_thumbnail(&"f2".into()).await.unwrap_err();
     assert_eq!(gone.status(), Some(404));
 }
+
+#[tokio::test]
+async fn commands_run_and_suggest_through_the_webapp_routes() {
+    let (mock, client) = server().await;
+    let client = logged_in(client);
+    Mock::given(method("POST"))
+        .and(path("/api/v4/commands/execute"))
+        .and(body_json(json!({
+            "channel_id": "c1", "team_id": "t1", "root_id": "", "command": "/echo hi"
+        })))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+            "response_type": "ephemeral", "text": "hi", "goto_location": "", "trigger_id": "tr1",
+            "props": {}
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/teams/t1/commands/autocomplete_suggestions"))
+        .and(query_param("user_input", "/ec"))
+        .and(query_param("channel_id", "c1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"Complete": "echo", "Suggestion": "echo", "Hint": "[text]",
+             "Description": "Echo back text", "IconData": ""}
+        ])))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let response = client
+        .execute_command(&"c1".into(), &"t1".into(), &PostId::default(), "/echo hi")
+        .await
+        .unwrap();
+    assert_eq!(response.trigger_id, "tr1");
+    let found = client
+        .command_suggestions(&"t1".into(), &"c1".into(), &PostId::default(), "/ec")
+        .await
+        .unwrap();
+    assert_eq!(found[0].complete, "echo");
+    assert_eq!(found[0].hint, "[text]");
+}

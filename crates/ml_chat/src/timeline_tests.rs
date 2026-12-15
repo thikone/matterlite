@@ -310,6 +310,11 @@ fn authors_and_the_render_context() {
     let webhook = super::author(&store, &webhook);
     assert_eq!((webhook.name.as_str(), webhook.bot), ("CI", true));
     assert_eq!(webhook.picture, None);
+    // A command's reply only I see comes from "System".
+    let ephemeral: Post =
+        serde_json::from_value(json!({"user_id": "bob", "type": "system_ephemeral"})).unwrap();
+    let system = super::author(&store, &ephemeral);
+    assert_eq!((system.name.as_str(), system.picture), ("System", None));
 
     store.set_channels(
         vec![

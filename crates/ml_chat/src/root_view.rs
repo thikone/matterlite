@@ -283,6 +283,13 @@ impl RootView {
             SessionEvent::Upload(event) => me.on_version_upload(event, ctx),
             SessionEvent::Notify(notification) => me.show_notification(notification, ctx),
             SessionEvent::NotificationClicked(target) => me.open_target(target.clone(), ctx),
+            SessionEvent::CommandDone {
+                result: Ok(response),
+                ..
+            } if !response.goto_location.is_empty() => {
+                let location = response.goto_location.clone();
+                me.go_to_location(&location, ctx);
+            }
             SessionEvent::Error(message) => me.show_error(message.clone(), ctx),
             SessionEvent::Changed(deltas) => {
                 if deltas.iter().any(|delta| {
@@ -673,6 +680,22 @@ impl RootView {
                     let post = post.clone();
                     history.update(ctx, |history, ctx| history.set_current(post, false, ctx));
                 }
+            }
+            ChannelEvent::SearchServer(terms) => {
+                if let Some(workspace) = &self.workspace {
+                    workspace.update(ctx, |workspace, ctx| {
+                        workspace.open_tool_panel_tab(ToolPanelTab::Search, ctx)
+                    });
+                }
+                if let Some(search) = &self.search {
+                    let terms = terms.clone();
+                    search.update(ctx, |search, ctx| search.search_for(&terms, ctx));
+                }
+            }
+            ChannelEvent::LeaveChat(channel) => self.leave_chat(channel.clone(), ctx),
+            ChannelEvent::Logout => {
+                self.dialog = Some(Dialog::Account);
+                ctx.notify();
             }
             ChannelEvent::SearchHistory(term) => {
                 if let Some(workspace) = &self.workspace {
@@ -1440,6 +1463,109 @@ impl RootView {
                 .thread
                 .as_ref()
                 .is_some_and(|thread| thread.as_ref(ctx).thread() == Some(&notification.thread))
+    }
+
+    /// `/leave` in a private channel asks in the Channel tab, as the webapp's dialog; in a
+    /// DM or GM the chat is closed in the sidebar and its tab goes.
+    fn leave_chat(&mut self, channel: ChannelId, ctx: &mut ViewContext<Self>) {
+        let private = Session::as_ref(ctx)
+            .store()
+            .and_then(|store| store.read().ok())
+            .and_then(|store| {
+                Some(store.channels.get(&channel)?.channel_type == mm_model::ChannelType::Private)
+            })
+            .unwrap_or(false);
+        if private {
+            if let Some(workspace) = &self.workspace {
+                workspace.update(ctx, |workspace, ctx| {
+                    workspace.open_tool_panel_tab(ToolPanelTab::Channel, ctx)
+                });
+            }
+            if let Some(pane) = &self.channel_pane {
+                pane.update(ctx, |pane, ctx| pane.ask_leave(ctx));
+            }
+            return;
+        }
+        Session::as_ref(ctx).send(Command::CloseDirectChat(channel.clone()));
+        if let Some(index) = self.tabs.position(&ChatKey::Channel(channel)) {
+            self.tabs.close(index);
+            self.after_tabs_change(ctx);
+        }
+    }
+
+    /// A command's `goto_location` (`applyIntegrationGotoLocation`): a chat, DM or post of
+    /// this server opens here; anything else (a web address) in the browser.
+    fn go_to_location(&mut self, location: &str, ctx: &mut ViewContext<Self>) {
+        let session = Session::as_ref(ctx);
+        let Some(server) = session
+            .active()
+            .map(|active| active.server.as_str().to_owned())
+        else {
+            return;
+        };
+        let target = session.store().and_then(|store| {
+            let store = store.read().ok()?;
+            let site = store
+                .config
+                .get("SiteURL")
+                .filter(|site| !site.is_empty())
+                .unwrap_or(&server)
+                .to_owned();
+            let link = crate::slash::site_link(location, &site)
+                .or_else(|| crate::slash::site_link(location, &server))?;
+            let team_id = |name: &str| {
+                store
+                    .teams
+                    .values()
+                    .find(|team| team.name == name)
+                    .map(|team| team.id.clone())
+            };
+            Some(match link {
+                crate::slash::SiteLink::Channel { team, name } => {
+                    let team = team_id(&team)?;
+                    let channel = store
+                        .channels
+                        .values()
+                        .find(|channel| channel.team_id == team && channel.name == name)?;
+                    Ok(channel.id.clone())
+                }
+                crate::slash::SiteLink::Direct { username, .. } => {
+                    let user = store
+                        .users
+                        .values()
+                        .find(|user| user.username == username)?;
+                    let mut ids = [store.me.as_str().to_owned(), user.id.as_str().to_owned()];
+                    ids.sort();
+                    let name = ids.join("__");
+                    let channel = store
+                        .channels
+                        .values()
+                        .find(|channel| channel.name == name)?;
+                    Ok(channel.id.clone())
+                }
+                crate::slash::SiteLink::Group { name, .. } => {
+                    let channel = store
+                        .channels
+                        .values()
+                        .find(|channel| channel.name == name)?;
+                    Ok(channel.id.clone())
+                }
+                crate::slash::SiteLink::Permalink { post, .. } => {
+                    let post = mm_model::PostId::from(post);
+                    store.posts.contains_key(&post).then_some(())?;
+                    Err(post)
+                }
+            })
+        });
+        match target {
+            Some(Ok(channel)) => self.open_chat(channel, ctx),
+            Some(Err(post)) => self.open_post(post, ctx),
+            // Not a place here (or not known yet): the browser, for web addresses only.
+            None if location.starts_with("https://") || location.starts_with("http://") => {
+                ctx.open_url(location)
+            }
+            None => log::info!("command location not opened: {location}"),
+        }
     }
 
     /// A clicked notification: a thread reply opens its thread, anything else its chat with

@@ -139,6 +139,15 @@ pub struct ChannelPane {
 }
 
 impl ChannelPane {
+    /// Shows "Leave …?" in the Info tab (`/leave` in a private channel, as the webapp's
+    /// confirmation dialog).
+    pub fn ask_leave(&mut self, ctx: &mut ViewContext<Self>) {
+        self.confirm_leave = true;
+        ctx.notify();
+    }
+}
+
+impl ChannelPane {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
@@ -1370,7 +1379,7 @@ impl TypedActionView for ChannelPane {
                     );
                 }
             }
-            ChannelPaneAction::Leave => self.confirm_leave = true,
+            ChannelPaneAction::Leave => self.ask_leave(ctx),
             ChannelPaneAction::CancelLeave => self.confirm_leave = false,
             ChannelPaneAction::ConfirmLeave => {
                 self.confirm_leave = false;

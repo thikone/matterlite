@@ -197,6 +197,12 @@ pub enum ChannelEvent {
     OpenHistory(PostId),
     /// Vim's search keys in the composer: History's search, with this text when given.
     SearchHistory(Option<String>),
+    /// `/search …`: the Search tab with these words.
+    SearchServer(String),
+    /// `/leave` in a private channel (ask first), a DM or a GM (close it).
+    LeaveChat(ChannelId),
+    /// `/logout`: the account dialog.
+    Logout,
     /// An image card was clicked: the chat's images, oldest first, and the one clicked.
     OpenImages {
         images: Vec<mm_model::FileInfo>,
@@ -576,6 +582,11 @@ impl ChannelView {
                 ctx.emit(ChannelEvent::OpenAttachment(info.clone()))
             }
             ComposerEvent::Search(term) => ctx.emit(ChannelEvent::SearchHistory(term.clone())),
+            ComposerEvent::SearchServer(terms) => {
+                ctx.emit(ChannelEvent::SearchServer(terms.clone()))
+            }
+            ComposerEvent::Leave(channel) => ctx.emit(ChannelEvent::LeaveChat(channel.clone())),
+            ComposerEvent::Logout => ctx.emit(ChannelEvent::Logout),
         });
         let options = editor_options(Appearance::as_ref(ctx));
         let edit_editor = ctx.add_typed_action_view(|ctx| EditorView::new(options, ctx));
@@ -2939,6 +2950,13 @@ fn render_post(
                 .with_color(style.muted)
                 .finish(),
         );
+        if post.post_type == crate::timeline::EPHEMERAL {
+            header.add_child(
+                Text::new_inline("(Only visible to you)", style.font, small)
+                    .with_color(style.muted)
+                    .finish(),
+            );
+        }
         if data.is_reply {
             let post = post.id.clone();
             let label = "replied in a thread";

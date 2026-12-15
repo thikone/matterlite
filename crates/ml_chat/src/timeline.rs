@@ -625,7 +625,20 @@ pub struct Author {
     pub initials: String,
 }
 
+/// A post only I see: a slash command's reply, or the server's notice
+/// (`PostTypeEphemeral`).
+pub const EPHEMERAL: &str = "system_ephemeral";
+
 pub fn author(store: &Store, post: &Post) -> Author {
+    // A command's reply only I see comes from "System", as in the webapp.
+    if post.is_ephemeral() {
+        return Author {
+            name: "System".to_owned(),
+            bot: false,
+            picture: None,
+            initials: "S".to_owned(),
+        };
+    }
     let user = store.users.get(&post.user_id);
     let from_webhook = post
         .props

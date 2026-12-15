@@ -258,7 +258,8 @@ pub fn ops_for(store: &Store, deltas: &[StoreDelta]) -> Vec<Op> {
                     if store.pending.contains_key(id.as_str()) {
                         continue;
                     }
-                    if let Some(post) = store.posts.get(id) {
+                    // Ephemeral posts are never cached (they don't outlive the session).
+                    if let Some(post) = store.posts.get(id).filter(|post| !post.is_ephemeral()) {
                         ops.push(Op::PutPost(post.as_ref().clone()));
                     }
                 }

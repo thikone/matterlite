@@ -149,7 +149,9 @@ fn hydrate_posts(conn: &mut SqliteConnection, store: &mut Store) -> Result<(), C
     let mut thread_keys: HashMap<PostId, Vec<Key>> = HashMap::new();
     for json in posts::table.select(posts::json).load::<String>(conn)? {
         let post: Post = decode("post", &json)?;
-        if !store.channel_members.contains_key(&post.channel_id) {
+        // Ephemeral posts (a command's reply only I see) last until the app closes, as in the
+        // webapp; any a build before M7 step 5 cached are left out.
+        if !store.channel_members.contains_key(&post.channel_id) || post.is_ephemeral() {
             continue;
         }
         let key = (post.create_at, post.id.clone());

@@ -1414,6 +1414,17 @@ impl Engine {
             Command::SearchTabFiles { terms, team, page } => {
                 self.search_tab_files(terms, team, page).await
             }
+            Command::ExecuteCommand {
+                channel,
+                root,
+                command,
+            } => self.execute_command(channel, root, command).await,
+            Command::CommandSuggestions {
+                channel,
+                root,
+                input,
+            } => self.command_suggestions(channel, root, input).await,
+            Command::CloseDirectChat(channel) => self.close_direct_chat(channel).await,
             Command::ClearSearch => {
                 let deltas = self.store.write().expect("store lock").clear_search();
                 self.emit_changes(deltas).await;
@@ -1920,6 +1931,111 @@ impl Engine {
             .expect("store lock")
             .set_search_chat_names(names);
         self.emit_changes(deltas).await;
+    }
+
+    /// The team a command runs in: the chat's, or for a DM or GM my first team (the webapp
+    /// uses the team being looked at).
+    fn command_team(&self, channel: &ChannelId) -> Option<TeamId> {
+        let store = self.store.read().expect("store lock");
+        store
+            .channels
+            .get(channel)
+            .map(|info| info.team_id.clone())
+            .filter(|team| !team.is_empty())
+            .or_else(|| store.team_members.keys().min().cloned())
+    }
+
+    async fn execute_command(&mut self, channel: ChannelId, root: PostId, command: String) {
+        let result = match self.command_team(&channel) {
+            None => Err(crate::CommandError {
+                message: "Commands need a team.".to_owned(),
+                not_found: false,
+            }),
+            Some(team) => {
+                self.limiter.acquire().await;
+                self.client
+                    .execute_command(&channel, &team, &root, &command)
+                    .await
+                    .map_err(|error| crate::CommandError {
+                        not_found: error
+                            .app_error()
+                            .is_some_and(|app| app.id == mm_model::error::ids::COMMAND_NOT_FOUND),
+                        message: error
+                            .app_error()
+                            .map(|app| app.message.clone())
+                            .unwrap_or_else(|| crate::auth::describe(&error)),
+                    })
+            }
+        };
+        if let Err(error) = &result {
+            log::info!("command failed: {}", error.message);
+        }
+        self.emit(Event::CommandDone {
+            channel,
+            root,
+            command,
+            result,
+        })
+        .await;
+    }
+
+    async fn close_direct_chat(&mut self, channel: ChannelId) {
+        let preference = {
+            let store = self.store.read().expect("store lock");
+            store
+                .channels
+                .get(&channel)
+                .and_then(|info| store.show_preference_key(info))
+                .map(|(category, name)| mm_model::Preference {
+                    user_id: store.me.clone(),
+                    category: category.to_owned(),
+                    name,
+                    value: "false".to_owned(),
+                })
+        };
+        let Some(preference) = preference else {
+            return;
+        };
+        self.limiter.acquire().await;
+        match self
+            .client
+            .save_preferences(&preference.user_id, std::slice::from_ref(&preference))
+            .await
+        {
+            Ok(()) => {
+                self.show_preferences_sent
+                    .remove(&(preference.category.clone(), preference.name.clone()));
+                self.store
+                    .write()
+                    .expect("store lock")
+                    .preferences
+                    .insert((preference.category, preference.name), preference.value);
+                self.emit_changes(vec![StoreDelta::PreferencesChanged])
+                    .await;
+            }
+            Err(error) => self.request_failed("Closing the chat", &error).await,
+        }
+    }
+
+    async fn command_suggestions(&mut self, channel: ChannelId, root: PostId, input: String) {
+        let Some(team) = self.command_team(&channel) else {
+            return;
+        };
+        self.limiter.acquire().await;
+        let suggestions = self
+            .client
+            .command_suggestions(&team, &channel, &root, &input)
+            .await
+            .unwrap_or_else(|error| {
+                log::info!("command suggestions: {error}");
+                Vec::new()
+            });
+        self.emit(Event::CommandSuggestions {
+            channel,
+            input,
+            suggestions,
+        })
+        .await;
     }
 
     /// A page of the Search tab's file search (`searchFilesWithParams`). Files of my chats

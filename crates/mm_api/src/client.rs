@@ -776,6 +776,50 @@ impl Client {
         .await
     }
 
+    /// `POST /commands/execute`: runs a slash command in a chat (or a thread) of a team.
+    pub async fn execute_command(
+        &self,
+        channel: &ChannelId,
+        team: &TeamId,
+        root: &PostId,
+        command: &str,
+    ) -> Result<mm_model::CommandResponse, ApiError> {
+        self.json(self.post(&["commands", "execute"]).json(&json!({
+            "channel_id": channel,
+            "team_id": team,
+            "root_id": root,
+            "command": command,
+        })))
+        .await
+    }
+
+    /// `GET /teams/{id}/commands/autocomplete_suggestions`: what to offer for the text typed
+    /// so far (`user_input`, starting with `/`).
+    pub async fn command_suggestions(
+        &self,
+        team: &TeamId,
+        channel: &ChannelId,
+        root: &PostId,
+        user_input: &str,
+    ) -> Result<Vec<mm_model::AutocompleteSuggestion>, ApiError> {
+        let list: Option<Vec<mm_model::AutocompleteSuggestion>> = self
+            .json(
+                self.get(&[
+                    "teams",
+                    team.as_str(),
+                    "commands",
+                    "autocomplete_suggestions",
+                ])
+                .query(&[
+                    ("user_input", user_input),
+                    ("channel_id", channel.as_str()),
+                    ("root_id", root.as_str()),
+                ]),
+            )
+            .await?;
+        Ok(list.unwrap_or_default())
+    }
+
     /// `GET /posts/{id}`.
     pub async fn get_post(&self, post_id: &PostId) -> Result<Post, ApiError> {
         self.json(self.get(&["posts", post_id.as_str()])).await

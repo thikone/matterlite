@@ -335,3 +335,19 @@ fn a_large_history() {
         size / 1024
     );
 }
+
+#[test]
+fn ephemeral_posts_are_not_cached() {
+    let mut store = bootstrap();
+    let dev = channel(&store, "dev");
+    let post: mm_model::Post = serde_json::from_value(serde_json::json!({
+        "id": "eph1", "channel_id": dev.as_str(), "user_id": store.me.as_str(),
+        "type": "system_ephemeral", "message": "You are now away", "create_at": 1
+    }))
+    .unwrap();
+    store
+        .posts
+        .insert(post.id.clone(), std::sync::Arc::new(post.clone()));
+    let ops = ops_for(&store, &[mm_store::StoreDelta::PostsChanged(vec![post.id])]);
+    assert!(ops.is_empty(), "{ops:?}");
+}

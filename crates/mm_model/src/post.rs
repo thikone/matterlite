@@ -58,6 +58,12 @@ impl Post {
     pub fn is_system(&self) -> bool {
         self.post_type.starts_with("system_")
     }
+
+    /// Only I see it, for this session: a slash command's reply or a server notice
+    /// (`PostTypeEphemeral`).
+    pub fn is_ephemeral(&self) -> bool {
+        self.post_type == "system_ephemeral"
+    }
 }
 
 /// Data the server attaches to a post (`server/public/model/post_metadata.go`). Embeds,

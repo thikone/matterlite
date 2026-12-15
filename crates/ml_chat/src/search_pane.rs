@@ -367,6 +367,15 @@ impl SearchPane {
         )
     }
 
+    /// `/search …` from a composer: these words in the field, searched at once.
+    pub fn search_for(&mut self, terms: &str, ctx: &mut ViewContext<Self>) {
+        self.search.update(ctx, |search, ctx| {
+            search.set_query(terms, ctx);
+            search.focus(ctx);
+        });
+        self.run(ctx);
+    }
+
     /// The team searched without "All teams".
     pub fn set_team(&mut self, team: Option<TeamId>, ctx: &mut ViewContext<Self>) {
         if team != self.team {
