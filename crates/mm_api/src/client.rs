@@ -820,6 +820,18 @@ impl Client {
         Ok(list.unwrap_or_default())
     }
 
+    /// `POST /actions/dialogs/submit`: an interactive dialog's values (or that it was
+    /// cancelled), which the server passes to the integration's `url`.
+    pub async fn submit_dialog(
+        &self,
+        request: &serde_json::Value,
+    ) -> Result<mm_model::SubmitDialogResponse, ApiError> {
+        let response: Option<mm_model::SubmitDialogResponse> = self
+            .json(self.post(&["actions", "dialogs", "submit"]).json(request))
+            .await?;
+        Ok(response.unwrap_or_default())
+    }
+
     /// `GET /posts/{id}`.
     pub async fn get_post(&self, post_id: &PostId) -> Result<Post, ApiError> {
         self.json(self.get(&["posts", post_id.as_str()])).await

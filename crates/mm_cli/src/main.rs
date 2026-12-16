@@ -743,6 +743,8 @@ fn describe(event: &WsEvent, broadcast: &Broadcast, names: &Names) -> String {
             reaction.post_id,
             names.user(&reaction.user_id)
         ),
+        // The trigger in it is a capability: only the title is printed.
+        WsEvent::OpenDialog(open) => format!("open_dialog \"{}\"", open.dialog.title),
         WsEvent::Unknown(name) => format!("{name} (not decoded)"),
         other => shorten(&format!("{other:?}"), 160),
     }

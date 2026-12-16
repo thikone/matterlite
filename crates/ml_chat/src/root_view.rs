@@ -36,6 +36,7 @@ use crate::channel_pane::{ChannelPane, ChannelPaneEvent};
 use crate::channel_view::{ChannelEvent, ChannelView};
 use crate::chats::{ChannelIcon, Presence};
 use crate::chats_view::{ChatsEvent, ChatsView};
+use crate::dialog_view::{DialogEvent, InteractiveDialog};
 use crate::edit_history::{EditHistoryEvent, EditHistoryView};
 use crate::files_pane::{FilesEvent, FilesPane};
 use crate::format::format_size;
@@ -208,6 +209,8 @@ pub struct RootView {
     history: Option<ViewHandle<HistoryPane>>,
     files: Option<ViewHandle<FilesPane>>,
     search: Option<ViewHandle<SearchPane>>,
+    /// An integration's dialog over the window (`open_dialog`).
+    interactive: Option<ViewHandle<InteractiveDialog>>,
     /// Files opened from the Files tab, waiting for their download, and what then.
     files_opening: HashMap<mm_model::FileId, (mm_model::FileInfo, Then)>,
     switcher: Option<ViewHandle<SwitcherView>>,
@@ -283,6 +286,11 @@ impl RootView {
             SessionEvent::Upload(event) => me.on_version_upload(event, ctx),
             SessionEvent::Notify(notification) => me.show_notification(notification, ctx),
             SessionEvent::NotificationClicked(target) => me.open_target(target.clone(), ctx),
+            SessionEvent::OpenDialog(request) => me.open_interactive(request.clone(), ctx),
+            SessionEvent::DialogSubmitted {
+                callback_id,
+                result,
+            } => me.on_dialog_submitted(callback_id, result, ctx),
             SessionEvent::CommandDone {
                 result: Ok(response),
                 ..
@@ -347,6 +355,7 @@ impl RootView {
             history: None,
             files: None,
             search: None,
+            interactive: None,
             files_opening: HashMap::new(),
             switcher: None,
             switcher_open: false,
@@ -1463,6 +1472,86 @@ impl RootView {
                 .thread
                 .as_ref()
                 .is_some_and(|thread| thread.as_ref(ctx).thread() == Some(&notification.thread))
+    }
+
+    /// Shows an integration's dialog (a new one replaces the one open).
+    fn open_interactive(
+        &mut self,
+        request: Box<mm_model::OpenDialogRequest>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(store) = Session::as_ref(ctx).store().cloned() else {
+            return;
+        };
+        let view = {
+            let Ok(store) = store.read() else {
+                return;
+            };
+            ctx.add_typed_action_view(|ctx| InteractiveDialog::new(request, &store, ctx))
+        };
+        ctx.subscribe_to_view(&view, |me, view, event, ctx| {
+            let request = Box::new(view.as_ref(ctx).request().clone());
+            match event {
+                DialogEvent::Submit(submission) => {
+                    Session::as_ref(ctx).send(Command::SubmitDialog {
+                        dialog: request,
+                        submission: submission.clone(),
+                        cancelled: false,
+                    });
+                }
+                DialogEvent::Cancel => {
+                    // The integration hears about it only if it asked to.
+                    if request.dialog.notify_on_cancel {
+                        Session::as_ref(ctx).send(Command::SubmitDialog {
+                            dialog: request,
+                            submission: Default::default(),
+                            cancelled: true,
+                        });
+                    }
+                    me.close_interactive(ctx);
+                }
+            }
+        });
+        ctx.focus(&view);
+        self.interactive = Some(view);
+        ctx.notify();
+    }
+
+    /// The server's answer to the dialog: done (it closes), or errors to show in it.
+    fn on_dialog_submitted(
+        &mut self,
+        callback_id: &str,
+        result: &Result<mm_model::SubmitDialogResponse, String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(view) = self.interactive.clone() else {
+            return;
+        };
+        if view.as_ref(ctx).request().dialog.callback_id != callback_id {
+            return;
+        }
+        match result {
+            Ok(response) if response.error.is_empty() && response.errors.is_empty() => {
+                self.close_interactive(ctx)
+            }
+            Ok(response) => {
+                let (error, errors) = (response.error.clone(), response.errors.clone());
+                view.update(ctx, |view, ctx| view.show_errors(Some(error), &errors, ctx));
+            }
+            Err(error) => {
+                let error = error.clone();
+                view.update(ctx, |view, ctx| {
+                    view.show_errors(Some(error), &Default::default(), ctx)
+                });
+            }
+        }
+    }
+
+    fn close_interactive(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.interactive.take().is_some() {
+            self.focus_chat(ctx);
+            ctx.notify();
+        }
     }
 
     /// `/leave` in a private channel asks in the Channel tab, as the webapp's dialog; in a
@@ -2757,6 +2846,13 @@ impl View for RootView {
         }
         if let Some(lightbox) = &self.lightbox {
             stack.add_child(self.render_lightbox(lightbox, app));
+        }
+        if let Some(interactive) = &self.interactive {
+            let theme = Appearance::as_ref(app).theme();
+            let mut scrim = theme.background().into_solid();
+            scrim.a = 140;
+            stack.add_child(Rect::new().with_background_color(scrim).finish());
+            stack.add_child(Align::new(ChildView::new(interactive).finish()).finish());
         }
         if let Some(dialog) = self.render_dialog(active, app) {
             let theme = Appearance::as_ref(app).theme();

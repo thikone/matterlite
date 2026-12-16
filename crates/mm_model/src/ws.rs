@@ -232,6 +232,8 @@ pub enum WsEvent {
     BookmarkDeleted(Box<ChannelBookmark>),
     /// A channel's bookmarks after one moved, in their new order.
     BookmarksSorted(Vec<ChannelBookmark>),
+    /// An integration asks to show a dialog (opened only for the trigger I sent last).
+    OpenDialog(Box<crate::OpenDialogRequest>),
     Unknown(String),
 }
 
@@ -259,6 +261,7 @@ impl WsEvent {
             "post_edited" => Self::PostEdited(Box::new(field::<PostField>(data)?.post)),
             "post_deleted" => Self::PostDeleted(payload(data)?),
             "ephemeral_message" => Self::EphemeralMessage(Box::new(field::<PostField>(data)?.post)),
+            "open_dialog" => Self::OpenDialog(Box::new(field::<DialogField>(data)?.dialog)),
             "post_unread" => Self::PostUnread(payload(data)?),
             "reaction_added" => Self::ReactionAdded(field::<ReactionField>(data)?.reaction),
             "reaction_removed" => Self::ReactionRemoved(field::<ReactionField>(data)?.reaction),
@@ -364,6 +367,12 @@ macro_rules! required_field {
 }
 
 required_field!(PostField, post: Post, "post", |post| post.id.is_empty());
+required_field!(
+    DialogField,
+    dialog: crate::OpenDialogRequest,
+    "dialog",
+    |dialog| dialog.trigger_id.is_empty()
+);
 required_field!(ReactionField, reaction: Reaction, "reaction", |reaction| reaction
     .post_id
     .is_empty());

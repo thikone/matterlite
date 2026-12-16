@@ -13,6 +13,7 @@ pub mod bookmark;
 pub mod channel;
 pub mod command;
 pub mod config;
+pub mod dialog;
 pub mod error;
 pub mod ids;
 pub mod post;
@@ -31,6 +32,7 @@ pub use channel::{
 };
 pub use command::{AutocompleteSuggestion, CommandResponse};
 pub use config::{ClientConfig, CollapsedThreads};
+pub use dialog::{Dialog, DialogElement, DialogOption, OpenDialogRequest, SubmitDialogResponse};
 pub use error::AppError;
 pub use ids::{CategoryId, ChannelId, EmojiId, FileId, PostId, TeamId, UserId, is_valid_id};
 pub use post::{

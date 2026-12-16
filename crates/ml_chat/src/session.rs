@@ -171,6 +171,13 @@ pub enum SessionEvent {
         command: String,
         result: Result<mm_model::CommandResponse, mm_sync::CommandError>,
     },
+    /// An integration's dialog to show (`mm_sync::Event::OpenDialog`).
+    OpenDialog(Box<mm_model::OpenDialogRequest>),
+    /// The answer to a dialog's submission.
+    DialogSubmitted {
+        callback_id: String,
+        result: Result<mm_model::SubmitDialogResponse, String>,
+    },
     /// Suggestions for a command being typed.
     CommandSuggestions {
         channel: mm_model::ChannelId,
@@ -898,6 +905,14 @@ impl Session {
                 channel,
                 input,
                 suggestions,
+            }),
+            Event::OpenDialog(dialog) => ctx.emit(SessionEvent::OpenDialog(dialog)),
+            Event::DialogSubmitted {
+                callback_id,
+                result,
+            } => ctx.emit(SessionEvent::DialogSubmitted {
+                callback_id,
+                result,
             }),
             Event::Notify(notification) => {
                 ctx.emit(SessionEvent::Notify(notification));

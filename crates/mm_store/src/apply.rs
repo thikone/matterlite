@@ -297,7 +297,7 @@ impl Store {
                 self.license = license.clone();
                 deltas.push(StoreDelta::LicenseChanged);
             }
-            WsEvent::Hello(_) | WsEvent::Unknown(_) => {}
+            WsEvent::Hello(_) | WsEvent::OpenDialog(_) | WsEvent::Unknown(_) => {}
         }
         deltas
     }

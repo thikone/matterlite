@@ -367,6 +367,34 @@ admin token (`POST /users/{id}/tokens`).
 | Session revoked (401 on REST; the WebSocket stays open but answers requests with `not_authenticated`) | `curl -X POST -H "Authorization: Bearer $MM_ADMIN_TOKEN" $API/users/$ALICE/sessions/revoke/all`. This revokes password sessions only; `MM_ALICE_TOKEN` keeps working |
 | Keep the client offline (for the gap above) | On the VM: `sudo nft add table inet mltest; sudo nft add chain inet mltest input '{ type filter hook input priority -10; }'; sudo nft add rule inet mltest input ip saddr 192.168.199.1 tcp dport 443 reject with tcp reset; sudo ss -K state established '( sport = :443 )' dst 192.168.199.1`. Undo: `sudo nft delete table inet mltest`. A short drop without blocking: only the `ss -K` part |
 
+
+**Interactive dialogs (M7 step 6).** `script/test-server/dialog-integration.py` (Python, stdlib
+only) is an integration on the VM that opens a test dialog: every element type MatterLite
+draws, a field error for the name "taken", and an ephemeral summary of what was submitted (or
+"Dialog cancelled"). The server must be allowed to call `localhost`, and the slash command
+points at the service; undo both afterwards.
+
+```sh
+scp script/test-server/dialog-integration.py andrew@ubuntu:/tmp/mlt-dialog.py
+ssh andrew@ubuntu 'mmctl --local config set ServiceSettings.AllowedUntrustedInternalConnections localhost; \
+  (set -a; . ~/mm-test-server/credentials.env; set +a; nohup python3 /tmp/mlt-dialog.py > /tmp/mlt-dialog.log 2>&1 &)'
+# the slash command (as admin, in the matterlite team); note the id it answers with
+TEAM=$(curl -s -H "Authorization: Bearer $MM_ADMIN_TOKEN" $API/teams/name/matterlite | jq -r .id)
+curl -s -H "Authorization: Bearer $MM_ADMIN_TOKEN" -H 'Content-Type: application/json' -X POST $API/commands \
+  -d "{\"team_id\":\"$TEAM\",\"trigger\":\"mldialog\",\"method\":\"P\",\"url\":\"http://localhost:8099/command\",\"auto_complete\":true}" | jq -r .id
+```
+
+- `/mldialog` opens the dialog.
+- A message button whose integration URL is `http://localhost:8099/action` opens it too.
+
+Undo:
+
+```sh
+curl -s -H "Authorization: Bearer $MM_ADMIN_TOKEN" -X DELETE $API/commands/<id>
+ssh andrew@ubuntu 'mmctl --local config set ServiceSettings.AllowedUntrustedInternalConnections ""; \
+  kill $(pgrep -f "python3 /tmp/mlt-dialog"); rm -f /tmp/mlt-dialog.py /tmp/mlt-dialog.log'
+```
+
 ## 9. Server configuration
 
 `setup.sh` changes these from the defaults (patched into `config.json`, so they stay editable

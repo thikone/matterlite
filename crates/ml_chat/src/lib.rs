@@ -17,6 +17,8 @@ mod chats_view;
 mod clip_width;
 pub mod composer;
 mod composer_view;
+mod dialog_form;
+mod dialog_view;
 mod edit_history;
 mod embed_cards;
 mod emoji_picker;

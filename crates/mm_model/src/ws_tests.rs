@@ -289,3 +289,33 @@ fn bookmark_events_decode_their_json_strings() {
     };
     assert_eq!(list[0].sort_order, 2);
 }
+
+#[test]
+fn an_open_dialog_carries_its_dialog_as_a_json_string() {
+    let dialog = json!({
+        "trigger_id": "tr1", "url": "http://localhost:8099/submit", "channel_id": "c1",
+        "dialog": {
+            "callback_id": "cb", "title": "Report", "submit_label": "Send",
+            "notify_on_cancel": true, "state": "s",
+            "elements": [
+                {"display_name": "Name", "name": "name", "type": "text", "max_length": 20},
+                {"display_name": "Who", "name": "who", "type": "select",
+                 "data_source": "users", "options": null},
+                {"display_name": "Size", "name": "size", "type": "radio",
+                 "options": [{"text": "Small", "value": "s"}]}
+            ]
+        }
+    });
+    let WsEvent::OpenDialog(open) = decode(json!({
+        "event": "open_dialog", "data": {"dialog": dialog.to_string()},
+        "broadcast": {"user_id": "u1"}, "seq": 4
+    })) else {
+        panic!("not an open_dialog");
+    };
+    assert_eq!(open.trigger_id, "tr1");
+    assert_eq!(open.dialog.title, "Report");
+    assert_eq!(open.dialog.elements[0].max_length, 20);
+    assert!(open.dialog.elements[1].options.is_empty());
+    assert_eq!(open.dialog.elements[2].options[0].value, "s");
+    assert!(open.dialog.notify_on_cancel);
+}

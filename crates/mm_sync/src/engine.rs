@@ -115,6 +115,10 @@ struct Engine {
     config_hash: Option<String>,
     /// DM/GM show preferences already sent this session.
     show_preferences_sent: HashSet<(String, String)>,
+    /// The trigger a command or message button answered with last: only a dialog for it opens.
+    dialog_trigger: Option<String>,
+    /// A dialog that came before its trigger (the event can beat the REST answer).
+    early_dialog: Option<Box<mm_model::OpenDialogRequest>>,
     /// Posts being sent or failed, as in the cache's outbox.
     unsent: HashMap<String, OutboxEntry>,
     /// `<servers_dir>/<account_id>`, once the cache is open.
@@ -202,6 +206,8 @@ pub(crate) async fn run(
         unconfirmed: 0,
         config_hash: None,
         show_preferences_sent: HashSet::new(),
+        dialog_trigger: None,
+        early_dialog: None,
         unsent: HashMap::new(),
         account_dir: None,
         logout: None,
@@ -1038,6 +1044,10 @@ impl Engine {
     }
 
     async fn on_event(&mut self, event: WsEvent, broadcast: Broadcast) {
+        if let WsEvent::OpenDialog(dialog) = event {
+            self.on_open_dialog(dialog).await;
+            return;
+        }
         if let WsEvent::Hello(hello) = &event {
             let hash =
                 ServerVersion::parse(&hello.server_version).map(|version| version.config_hash);
@@ -1425,6 +1435,11 @@ impl Engine {
                 input,
             } => self.command_suggestions(channel, root, input).await,
             Command::CloseDirectChat(channel) => self.close_direct_chat(channel).await,
+            Command::SubmitDialog {
+                dialog,
+                submission,
+                cancelled,
+            } => self.submit_dialog(dialog, submission, cancelled).await,
             Command::ClearSearch => {
                 let deltas = self.store.write().expect("store lock").clear_search();
                 self.emit_changes(deltas).await;
@@ -1659,12 +1674,20 @@ impl Engine {
                     .post_action(&post, &action, &cookie, &selected)
                     .await
                     .map(|answer| {
-                        // Dialogs (`trigger_id`) aren't offered yet.
-                        if answer.get("trigger_id").is_some_and(|id| id != "") {
-                            log::info!("post action {action} asked for a dialog");
-                        }
+                        answer
+                            .get("trigger_id")
+                            .and_then(|id| id.as_str())
+                            .unwrap_or_default()
+                            .to_owned()
                     })
                     .map_err(|error| crate::auth::describe(&error));
+                let result = match result {
+                    Ok(trigger) => {
+                        self.set_dialog_trigger(trigger).await;
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                };
                 self.emit(Event::PostActionDone {
                     post,
                     action,
@@ -1945,6 +1968,70 @@ impl Engine {
             .or_else(|| store.team_members.keys().min().cloned())
     }
 
+    /// A command or message button answered with this trigger: a dialog for it may open
+    /// (also one that arrived first).
+    async fn set_dialog_trigger(&mut self, trigger: String) {
+        if trigger.is_empty() {
+            return;
+        }
+        if let Some(dialog) = self
+            .early_dialog
+            .take_if(|dialog| dialog.trigger_id == trigger)
+        {
+            self.dialog_trigger = None;
+            self.emit(Event::OpenDialog(dialog)).await;
+        } else {
+            self.dialog_trigger = Some(trigger);
+        }
+    }
+
+    /// `open_dialog`: shown when it answers my last trigger, else kept until that arrives.
+    async fn on_open_dialog(&mut self, dialog: Box<mm_model::OpenDialogRequest>) {
+        if self.dialog_trigger.as_deref() == Some(dialog.trigger_id.as_str()) {
+            self.dialog_trigger = None;
+            self.emit(Event::OpenDialog(dialog)).await;
+        } else {
+            self.early_dialog = Some(dialog);
+        }
+    }
+
+    async fn submit_dialog(
+        &mut self,
+        dialog: Box<mm_model::OpenDialogRequest>,
+        submission: serde_json::Map<String, serde_json::Value>,
+        cancelled: bool,
+    ) {
+        let team = if dialog.channel_id.is_empty() {
+            let store = self.store.read().expect("store lock");
+            store.team_members.keys().min().cloned()
+        } else {
+            self.command_team(&ChannelId::from(dialog.channel_id.as_str()))
+        };
+        let me = self.store.read().expect("store lock").me.clone();
+        let request = serde_json::json!({
+            "url": dialog.url,
+            "callback_id": dialog.dialog.callback_id,
+            "state": dialog.dialog.state,
+            "user_id": me,
+            "channel_id": dialog.channel_id,
+            "team_id": team.map(|team| team.to_string()).unwrap_or_default(),
+            "submission": submission,
+            "cancelled": cancelled,
+        });
+        self.limiter.acquire().await;
+        let result = self.client.submit_dialog(&request).await.map_err(|error| {
+            error
+                .app_error()
+                .map(|app| app.message.clone())
+                .unwrap_or_else(|| crate::auth::describe(&error))
+        });
+        self.emit(Event::DialogSubmitted {
+            callback_id: dialog.dialog.callback_id.clone(),
+            result,
+        })
+        .await;
+    }
+
     async fn execute_command(&mut self, channel: ChannelId, root: PostId, command: String) {
         let result = match self.command_team(&channel) {
             None => Err(crate::CommandError {
@@ -1969,6 +2056,9 @@ impl Engine {
         };
         if let Err(error) = &result {
             log::info!("command failed: {}", error.message);
+        }
+        if let Ok(response) = &result {
+            self.set_dialog_trigger(response.trigger_id.clone()).await;
         }
         self.emit(Event::CommandDone {
             channel,

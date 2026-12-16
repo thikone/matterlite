@@ -276,6 +276,15 @@ pub enum Command {
         root: PostId,
         command: String,
     },
+    /// Sends an interactive dialog's values (`POST /actions/dialogs/submit`), or that it was
+    /// cancelled; answered with [`Event::DialogSubmitted`].
+    SubmitDialog {
+        /// The dialog as it was opened (its url, callback id, state and chat).
+        dialog: Box<mm_model::OpenDialogRequest>,
+        /// Values by element name: strings, numbers or booleans.
+        submission: serde_json::Map<String, serde_json::Value>,
+        cancelled: bool,
+    },
     /// Closes a DM or GM in the sidebar (`direct_channel_show` / `group_channel_show` set to
     /// false), as the webapp's `/leave` does for them.
     CloseDirectChat(ChannelId),
@@ -536,6 +545,15 @@ pub enum Event {
         root: PostId,
         command: String,
         result: Result<mm_model::CommandResponse, CommandError>,
+    },
+    /// An integration's dialog to show: its trigger is the one a command or a message button
+    /// of mine answered with last (the webapp's `dialogTriggerId`).
+    OpenDialog(Box<mm_model::OpenDialogRequest>),
+    /// The server's answer to a [`Command::SubmitDialog`] (errors to show, or none: done), or
+    /// why it failed.
+    DialogSubmitted {
+        callback_id: String,
+        result: Result<mm_model::SubmitDialogResponse, String>,
     },
     /// The suggestions for `input` (empty when there are none or the request failed).
     CommandSuggestions {
