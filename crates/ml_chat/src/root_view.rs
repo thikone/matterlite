@@ -209,8 +209,10 @@ pub struct RootView {
     history: Option<ViewHandle<HistoryPane>>,
     files: Option<ViewHandle<FilesPane>>,
     search: Option<ViewHandle<SearchPane>>,
-    /// An integration's dialog over the window (`open_dialog`).
+    /// An integration's dialog over the window (`open_dialog`), or a menu's picker.
     interactive: Option<ViewHandle<InteractiveDialog>>,
+    /// The menu the open picker chooses for; none for an integration's dialog.
+    picker: Option<Picker>,
     /// Files opened from the Files tab, waiting for their download, and what then.
     files_opening: HashMap<mm_model::FileId, (mm_model::FileInfo, Then)>,
     switcher: Option<ViewHandle<SwitcherView>>,
@@ -356,6 +358,7 @@ impl RootView {
             files: None,
             search: None,
             interactive: None,
+            picker: None,
             files_opening: HashMap::new(),
             switcher: None,
             switcher_open: false,
@@ -416,8 +419,8 @@ impl RootView {
                 workspace.set_tool_pane(ToolPanelTab::Chats, Some(Box::new(pane)), ctx)
             });
             let channel = ctx.add_typed_action_view(ChannelView::new);
-            ctx.subscribe_to_view(&channel, |me, _, event, ctx| {
-                me.on_channel_event(event, ctx)
+            ctx.subscribe_to_view(&channel, |me, view, event, ctx| {
+                me.on_channel_view_event(view, event, ctx)
             });
             let content = ViewPane(channel.clone());
             workspace.update(ctx, |workspace, ctx| {
@@ -425,7 +428,9 @@ impl RootView {
             });
             self.channel = Some(channel);
             let thread = ctx.add_typed_action_view(ChannelView::new_panel);
-            ctx.subscribe_to_view(&thread, |me, _, event, ctx| me.on_channel_event(event, ctx));
+            ctx.subscribe_to_view(&thread, |me, view, event, ctx| {
+                me.on_channel_view_event(view, event, ctx)
+            });
             let panel = ViewPane(thread.clone());
             workspace.update(ctx, |workspace, ctx| {
                 workspace.set_right_panel(Some(Box::new(panel)), ctx)
@@ -635,6 +640,37 @@ impl RootView {
     }
 
     /// Events of the chat tab's view and of the right panel's thread view.
+    /// A chat's or thread's event; a menu's picker needs to know which view asked.
+    fn on_channel_view_event(
+        &mut self,
+        view: ViewHandle<ChannelView>,
+        event: &ChannelEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let ChannelEvent::PickOption {
+            post,
+            action,
+            cookie,
+            name,
+            data_source,
+        } = event
+        {
+            self.open_picker(
+                Picker {
+                    view,
+                    post: post.clone(),
+                    action: action.clone(),
+                    cookie: cookie.clone(),
+                },
+                name,
+                data_source,
+                ctx,
+            );
+        } else {
+            self.on_channel_event(event, ctx);
+        }
+    }
+
     fn on_channel_event(&mut self, event: &ChannelEvent, ctx: &mut ViewContext<Self>) {
         match event {
             ChannelEvent::OpenChannel(channel) => self.open_chat(channel.clone(), ctx),
@@ -702,6 +738,8 @@ impl RootView {
                 }
             }
             ChannelEvent::LeaveChat(channel) => self.leave_chat(channel.clone(), ctx),
+            // Handled with its view in `on_channel_view_event`.
+            ChannelEvent::PickOption { .. } => {}
             ChannelEvent::Logout => {
                 self.dialog = Some(Dialog::Account);
                 ctx.notify();
@@ -1474,12 +1512,53 @@ impl RootView {
                 .is_some_and(|thread| thread.as_ref(ctx).thread() == Some(&notification.thread))
     }
 
+    /// A menu of users or channels as a one-field dialog: the filter and list of a `select`
+    /// with that `data_source`; its choice runs the menu's action.
+    fn open_picker(
+        &mut self,
+        picker: Picker,
+        name: &str,
+        data_source: &str,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let request = mm_model::OpenDialogRequest {
+            dialog: mm_model::Dialog {
+                callback_id: PICKER_CALLBACK.to_owned(),
+                title: name.to_owned(),
+                submit_label: "Select".to_owned(),
+                elements: vec![mm_model::DialogElement {
+                    display_name: if data_source == "users" {
+                        "Person".to_owned()
+                    } else {
+                        "Channel".to_owned()
+                    },
+                    name: PICKER_FIELD.to_owned(),
+                    element_type: "select".to_owned(),
+                    data_source: data_source.to_owned(),
+                    placeholder: "Type to filter".to_owned(),
+                    ..Default::default()
+                }],
+                ..Default::default()
+            },
+            // The post's chat: a `channels` menu lists its team's channels.
+            channel_id: Session::as_ref(ctx)
+                .store()
+                .and_then(|store| store.read().ok())
+                .and_then(|store| Some(store.posts.get(&picker.post)?.channel_id.to_string()))
+                .unwrap_or_default(),
+            ..Default::default()
+        };
+        self.open_interactive(Box::new(request), ctx);
+        self.picker = Some(picker);
+    }
+
     /// Shows an integration's dialog (a new one replaces the one open).
     fn open_interactive(
         &mut self,
         request: Box<mm_model::OpenDialogRequest>,
         ctx: &mut ViewContext<Self>,
     ) {
+        self.picker = None;
         let Some(store) = Session::as_ref(ctx).store().cloned() else {
             return;
         };
@@ -1490,6 +1569,25 @@ impl RootView {
             ctx.add_typed_action_view(|ctx| InteractiveDialog::new(request, &store, ctx))
         };
         ctx.subscribe_to_view(&view, |me, view, event, ctx| {
+            // A menu's picker: its choice runs the menu's action in the chat it came from.
+            if let Some(picker) = me.picker.clone() {
+                if let DialogEvent::Submit(submission) = event
+                    && let Some(selected) = submission.get(PICKER_FIELD).and_then(|v| v.as_str())
+                {
+                    let selected = selected.to_owned();
+                    picker.view.update(ctx, |view, ctx| {
+                        view.run_menu_choice(
+                            picker.post,
+                            picker.action,
+                            picker.cookie,
+                            selected,
+                            ctx,
+                        )
+                    });
+                }
+                me.close_interactive(ctx);
+                return;
+            }
             let request = Box::new(view.as_ref(ctx).request().clone());
             match event {
                 DialogEvent::Submit(submission) => {
@@ -1548,6 +1646,7 @@ impl RootView {
     }
 
     fn close_interactive(&mut self, ctx: &mut ViewContext<Self>) {
+        self.picker = None;
         if self.interactive.take().is_some() {
             self.focus_chat(ctx);
             ctx.notify();
@@ -2764,6 +2863,19 @@ fn thread_tab_spec(store: &Store, tab: &Tab, root: &mm_model::PostId, active: bo
 }
 
 /// What to do with a file from the Files tab once it is on disk.
+/// The menu a picker chooses for (a message attachment's `select` of users or channels).
+#[derive(Clone)]
+struct Picker {
+    view: ViewHandle<ChannelView>,
+    post: mm_model::PostId,
+    action: String,
+    cookie: String,
+}
+
+/// The picker's dialog: its callback id (never sent) and its one field.
+const PICKER_CALLBACK: &str = "matterlite-menu-picker";
+const PICKER_FIELD: &str = "selected";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Then {
     Open,

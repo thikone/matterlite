@@ -201,6 +201,15 @@ pub enum ChannelEvent {
     SearchServer(String),
     /// `/leave` in a private channel (ask first), a DM or a GM (close it).
     LeaveChat(ChannelId),
+    /// A message attachment's menu of users or channels: pick one, then run the action
+    /// (`ChannelView::run_menu_choice`).
+    PickOption {
+        post: PostId,
+        action: String,
+        cookie: String,
+        name: String,
+        data_source: String,
+    },
     /// `/logout`: the account dialog.
     Logout,
     /// An image card was clicked: the chat's images, oldest first, and the one clicked.
@@ -1271,6 +1280,26 @@ impl ChannelView {
         })
     }
 
+    /// A menu's choice made in the root view's picker: run it as the menu's own options do.
+    pub(crate) fn run_menu_choice(
+        &mut self,
+        post: PostId,
+        action: String,
+        cookie: String,
+        selected: String,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.on_embed_action(
+            EmbedAction::Run {
+                post,
+                action,
+                cookie,
+                selected,
+            },
+            ctx,
+        );
+    }
+
     fn on_embed_action(&mut self, action: EmbedAction, ctx: &mut ViewContext<Self>) {
         match action {
             EmbedAction::ToggleImage(post) => {
@@ -1283,6 +1312,22 @@ impl ChannelView {
             }
             EmbedAction::GoToPost { channel, post } => {
                 ctx.emit(ChannelEvent::GoToPost { channel, post });
+                return;
+            }
+            EmbedAction::Pick {
+                post,
+                action,
+                cookie,
+                name,
+                data_source,
+            } => {
+                ctx.emit(ChannelEvent::PickOption {
+                    post,
+                    action,
+                    cookie,
+                    name,
+                    data_source,
+                });
                 return;
             }
             EmbedAction::ToggleMenu { post, action } => {

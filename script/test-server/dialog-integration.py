@@ -7,6 +7,8 @@ It listens on localhost:8099 for:
   POST /action   a message attachment button: opens the dialog with the button's trigger
   POST /submit   the dialog's submission: "taken" as the name is refused with a field error,
                  anything else (or a cancel) is answered with an ephemeral summary
+  POST /menu     a message attachment menu (of users or channels, M7 step 6b): answered
+                 with an ephemeral "Picked …" naming the selected option
 
 Setup and teardown are in MatterLite-TestServer.md §12. Run it with the credentials sourced:
   set -a; . ~/mm-test-server/credentials.env; set +a
@@ -92,6 +94,12 @@ class Handler(BaseHTTPRequestHandler):
         elif self.path == "/action":
             data = json.loads(raw)
             print("action: dialog opened, status", open_dialog(data["trigger_id"]))
+            self.reply({})
+        elif self.path == "/menu":
+            data = json.loads(raw)
+            picked = (data.get("context") or {}).get("selected_option", "")
+            print("menu: picked", picked)
+            ephemeral(data.get("user_id", ""), data.get("channel_id", ""), "Picked `%s`." % picked)
             self.reply({})
         elif self.path == "/submit":
             data = json.loads(raw)

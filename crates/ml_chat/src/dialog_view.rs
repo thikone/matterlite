@@ -81,6 +81,13 @@ impl InteractiveDialog {
         store: &Store,
         ctx: &mut ViewContext<Self>,
     ) -> Self {
+        // `channels` lists the team of the dialog's chat (as the webapp's current team); all
+        // my teams for a DM or GM.
+        let team = store
+            .channels
+            .get(&mm_model::ChannelId::from(request.channel_id.as_str()))
+            .map(|channel| channel.team_id.clone())
+            .filter(|team| !team.as_str().is_empty());
         let fields = request
             .dialog
             .elements
@@ -89,7 +96,7 @@ impl InteractiveDialog {
             .map(|(index, element)| {
                 let options = match element.data_source.as_str() {
                     "users" => user_options(store),
-                    "channels" => channel_options(store),
+                    "channels" => channel_options(store, team.as_ref()),
                     _ => element.options.clone(),
                 };
                 let editor = match element.element_type.as_str() {
@@ -403,8 +410,9 @@ fn user_options(store: &Store) -> Vec<DialogOption> {
     options
 }
 
-/// My open and private channels for a `channels` select; the value is the id.
-fn channel_options(store: &Store) -> Vec<DialogOption> {
+/// My open and private channels for a `channels` select (of `team`, when there is one); the
+/// value is the id.
+fn channel_options(store: &Store, team: Option<&mm_model::TeamId>) -> Vec<DialogOption> {
     let mut options: Vec<DialogOption> = store
         .channels
         .values()
@@ -412,7 +420,8 @@ fn channel_options(store: &Store) -> Vec<DialogOption> {
             matches!(
                 channel.channel_type,
                 ChannelType::Open | ChannelType::Private
-            ) && channel.delete_at == 0
+            ) && team.is_none_or(|team| channel.team_id == *team)
+                && channel.delete_at == 0
                 && store.channel_members.contains_key(&channel.id)
         })
         .map(|channel| DialogOption {

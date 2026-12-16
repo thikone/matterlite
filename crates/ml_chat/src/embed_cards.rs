@@ -131,6 +131,15 @@ pub enum EmbedAction {
     },
     /// Opens or closes a menu's options.
     ToggleMenu { post: PostId, action: String },
+    /// A menu of users or channels (`data_source`): a picker with a filter, then `Run` with
+    /// the choice.
+    Pick {
+        post: PostId,
+        action: String,
+        cookie: String,
+        name: String,
+        data_source: String,
+    },
 }
 
 /// A button's or menu's state after a click.
@@ -656,17 +665,31 @@ impl EmbedView<'_> {
                     if open {
                         open_menu = Some(action);
                     }
-                    (
-                        format!("{} {}", action.name, if open { "▴" } else { "▾" }),
-                        !action.disabled
-                            && !running
-                            && data_source.is_none()
-                            && !options.is_empty(),
-                        EmbedAction::ToggleMenu {
-                            post: self.post.id.clone(),
-                            action: action.id.clone(),
-                        },
-                    )
+                    match data_source {
+                        // Users or channels: a picker with a filter (too many for a list).
+                        Some(source) if source == "users" || source == "channels" => (
+                            format!("{} ▾", action.name),
+                            !action.disabled && !running,
+                            EmbedAction::Pick {
+                                post: self.post.id.clone(),
+                                action: action.id.clone(),
+                                cookie: action.cookie.clone(),
+                                name: action.name.clone(),
+                                data_source: source.clone(),
+                            },
+                        ),
+                        _ => (
+                            format!("{} {}", action.name, if open { "▴" } else { "▾" }),
+                            !action.disabled
+                                && !running
+                                && data_source.is_none()
+                                && !options.is_empty(),
+                            EmbedAction::ToggleMenu {
+                                post: self.post.id.clone(),
+                                action: action.id.clone(),
+                            },
+                        ),
+                    }
                 }
             };
             let label = if running {

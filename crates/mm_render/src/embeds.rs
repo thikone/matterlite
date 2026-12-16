@@ -243,7 +243,7 @@ pub struct Action {
 pub enum ActionKind {
     Button,
     /// A menu: its options (text, value), or the users or channels of the server
-    /// (`data_source`), which MatterLite doesn't offer yet.
+    /// (`data_source`), which MatterLite offers in a picker with a filter.
     Select {
         options: Vec<(String, String)>,
         data_source: Option<String>,

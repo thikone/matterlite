@@ -386,13 +386,16 @@ curl -s -H "Authorization: Bearer $MM_ADMIN_TOKEN" -H 'Content-Type: application
 
 - `/mldialog` opens the dialog.
 - A message button whose integration URL is `http://localhost:8099/action` opens it too.
+- A menu whose integration URL is `http://localhost:8099/menu` answers "Picked …" with the
+  selected option (`context.selected_option`), e.g. a `select` with `data_source` `users` or
+  `channels`.
 
 Undo:
 
 ```sh
 curl -s -H "Authorization: Bearer $MM_ADMIN_TOKEN" -X DELETE $API/commands/<id>
 ssh andrew@ubuntu 'mmctl --local config set ServiceSettings.AllowedUntrustedInternalConnections ""; \
-  kill $(pgrep -f "python3 /tmp/mlt-dialog"); rm -f /tmp/mlt-dialog.py /tmp/mlt-dialog.log'
+  kill $(pgrep -f "^python3 /tmp/mlt-dialog.py"); rm -f /tmp/mlt-dialog.py /tmp/mlt-dialog.log'
 ```
 
 ## 9. Server configuration
