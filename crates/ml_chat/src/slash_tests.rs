@@ -62,3 +62,56 @@ fn site_links_point_into_chats_and_posts() {
         None
     );
 }
+
+fn suggestion(complete: &str, suggestion: &str, hint: &str) -> mm_model::AutocompleteSuggestion {
+    mm_model::AutocompleteSuggestion {
+        complete: complete.into(),
+        suggestion: suggestion.into(),
+        hint: hint.into(),
+        description: format!("about {suggestion}"),
+    }
+}
+
+#[test]
+fn the_input_is_the_command_typed_so_far() {
+    assert_eq!(command_input("/AW"), Some("/aw".into()));
+    assert_eq!(command_input("/Echo Hi"), Some("/echo Hi".into()));
+    assert_eq!(command_input("hi /aw"), None);
+    assert_eq!(command_input("/code\nline"), None);
+}
+
+#[test]
+fn items_get_their_slash_sorted_and_an_execute_line_when_ready() {
+    let server = [
+        suggestion("away", "away", ""),
+        suggestion("ava", "ava", "[x]"),
+    ];
+    let items = command_items("/a", &server);
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.label.as_str())
+            .collect::<Vec<_>>(),
+        ["/ava", "/away"]
+    );
+    assert!(items.iter().all(|item| !item.execute));
+
+    // After a space (or for free text) the command can run as typed.
+    let items = command_items("/echo ", &[suggestion("echo ", "", "[text]")]);
+    assert!(items[0].execute);
+    assert_eq!(items[0].complete, "/echo ");
+    assert!(command_items("/nothing ", &[]).is_empty());
+}
+
+#[test]
+fn accepting_replaces_what_is_before_the_cursor() {
+    let item = CommandItem {
+        complete: "/away".into(),
+        label: "/away".into(),
+        hint: String::new(),
+        description: String::new(),
+        execute: false,
+    };
+    assert_eq!(accept_item("/aw", 3, &item), "/away ");
+    assert_eq!(accept_item("/aw later", 3, &item), "/away later");
+}

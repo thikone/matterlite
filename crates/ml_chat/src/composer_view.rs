@@ -46,6 +46,10 @@ use crate::session::{Session, SessionEvent, UploadEvent};
 const MAX_EDITOR_HEIGHT: f32 = 240.;
 /// Drafts are saved this long after the last edit.
 const DRAFT_DELAY: Duration = Duration::from_millis(500);
+/// Command suggestions are asked for this long after the last keystroke.
+const COMMAND_DELAY: Duration = Duration::from_millis(150);
+/// The command list shows at most this many lines (typing narrows it).
+const MAX_COMMANDS: usize = 12;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ComposerEvent {
@@ -107,6 +111,15 @@ pub struct ComposerView {
     not_found: Option<String>,
     /// Why a slash command didn't run (shown on its own line until the text changes).
     command_error: Option<String>,
+    /// The list under `/`: the server's suggestions for the command typed so far.
+    commands: Vec<crate::slash::CommandItem>,
+    /// The line Enter or Tab takes.
+    command_selected: usize,
+    /// What the list was (or is being) asked for; the same input isn't asked again.
+    command_input: Option<String>,
+    /// Bumped by every request; an answer only counts for the last one.
+    command_seq: u64,
+    command_states: Vec<MouseStateHandle>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -120,6 +133,8 @@ pub enum ComposerAction {
     NewSnippet,
     /// A chip was clicked.
     OpenChip(String),
+    /// A line of the command list was clicked.
+    TakeCommand(usize),
 }
 
 impl ComposerView {
@@ -139,6 +154,11 @@ impl ComposerView {
                 command,
                 result,
             } => me.on_command_done(channel, root, command, result, ctx),
+            SessionEvent::CommandSuggestions {
+                channel,
+                input,
+                suggestions,
+            } => me.on_command_suggestions(channel, input, suggestions, ctx),
             _ => {}
         });
         ctx.subscribe_to_model(&Appearance::handle(ctx), |me, _, _, ctx| {
@@ -174,6 +194,11 @@ impl ComposerView {
             running: None,
             not_found: None,
             command_error: None,
+            commands: Vec::new(),
+            command_selected: 0,
+            command_input: None,
+            command_seq: 0,
+            command_states: Vec::new(),
         }
     }
 
@@ -422,6 +447,7 @@ impl ComposerView {
         self.running = None;
         self.not_found = None;
         self.command_error = None;
+        self.close_commands();
         let draft = self
             .channel
             .as_ref()
@@ -492,6 +518,34 @@ impl ComposerView {
     }
 
     fn on_editor_event(&mut self, event: &EditorEvent, ctx: &mut ViewContext<Self>) {
+        // While the command list is open, the arrows and Tab move in it and Esc closes it.
+        if !self.commands.is_empty() {
+            match event {
+                EditorEvent::Navigate(NavigationKey::Down) => {
+                    self.command_selected = (self.command_selected + 1) % self.commands.len();
+                    ctx.notify();
+                    return;
+                }
+                EditorEvent::Navigate(NavigationKey::Up) => {
+                    let count = self.commands.len();
+                    self.command_selected = (self.command_selected + count - 1) % count;
+                    ctx.notify();
+                    return;
+                }
+                EditorEvent::Navigate(NavigationKey::Tab) => {
+                    self.take_command(self.command_selected, ctx);
+                    return;
+                }
+                EditorEvent::Escape => {
+                    // Closed until the text changes (the input stays as asked).
+                    self.commands.clear();
+                    self.sync_up_key(ctx);
+                    ctx.notify();
+                    return;
+                }
+                _ => {}
+            }
+        }
         match event {
             EditorEvent::Edited(origin) => self.on_edited(*origin, ctx),
             EditorEvent::Enter => self.on_enter(EnterKey::Plain, ctx),
@@ -514,7 +568,10 @@ impl ComposerView {
     /// `↑` leaves the editor only while it is empty (then it edits my last post); with
     /// text it moves the cursor.
     fn sync_up_key(&self, ctx: &mut ViewContext<Self>) {
-        let mode = if self.editor.as_ref(ctx).is_empty(ctx) {
+        let mode = if !self.commands.is_empty() {
+            // The command list takes ↑, ↓ and Tab.
+            PropagateAndNoOpNavigationKeys::Always
+        } else if self.editor.as_ref(ctx).is_empty(ctx) {
             PropagateAndNoOpNavigationKeys::AtBoundary
         } else {
             PropagateAndNoOpNavigationKeys::Never
@@ -529,6 +586,7 @@ impl ComposerView {
         if !origin.is_user() {
             return;
         }
+        self.update_commands(ctx);
         let Some(channel) = self.channel.clone() else {
             return;
         };
@@ -595,6 +653,20 @@ impl ComposerView {
         };
         if self.blocked.is_some() {
             return;
+        }
+        // Enter takes the command list's line; Ctrl/Cmd+Enter runs what was typed.
+        if !self.commands.is_empty() {
+            let execute = key == EnterKey::CtrlOrCmd
+                || self
+                    .commands
+                    .get(self.command_selected)
+                    .is_some_and(|item| item.execute);
+            if !execute {
+                self.take_command(self.command_selected, ctx);
+                return;
+            }
+            self.close_commands();
+            self.sync_up_key(ctx);
         }
         let editor = self.editor.as_ref(ctx);
         let text = editor.buffer_text(ctx);
@@ -745,6 +817,173 @@ impl ComposerView {
                 ctx.notify();
             }
         }
+    }
+
+    /// Asks the server what to suggest when the text before the cursor is a command (a
+    /// moment after typing stops), or closes the list when it isn't one.
+    fn update_commands(&mut self, ctx: &mut ViewContext<Self>) {
+        let editor = self.editor.as_ref(ctx);
+        let text = editor.buffer_text(ctx);
+        let caret = editor.start_byte_index_of_first_selection(ctx).as_usize();
+        let input = text.get(..caret).and_then(crate::slash::command_input);
+        let Some(input) = input else {
+            if self.command_input.is_some() || !self.commands.is_empty() {
+                self.close_commands();
+                self.sync_up_key(ctx);
+                ctx.notify();
+            }
+            return;
+        };
+        if self.command_input.as_deref() == Some(input.as_str()) {
+            return;
+        }
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        self.command_input = Some(input.clone());
+        self.command_seq += 1;
+        let seq = self.command_seq;
+        let root = self.root.clone();
+        let _ = ctx.spawn(
+            async { Timer::after(COMMAND_DELAY).await },
+            move |me, _, ctx| {
+                if me.command_seq == seq {
+                    Session::as_ref(ctx).send(Command::CommandSuggestions {
+                        channel,
+                        root,
+                        input,
+                    });
+                }
+            },
+        );
+    }
+
+    fn on_command_suggestions(
+        &mut self,
+        channel: &ChannelId,
+        input: &str,
+        suggestions: &[mm_model::AutocompleteSuggestion],
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self.channel.as_ref() != Some(channel) || self.command_input.as_deref() != Some(input) {
+            return;
+        }
+        self.commands = crate::slash::command_items(input, suggestions);
+        self.commands.truncate(MAX_COMMANDS);
+        self.command_selected = 0;
+        self.command_states
+            .resize_with(self.commands.len(), MouseStateHandle::default);
+        self.sync_up_key(ctx);
+        ctx.notify();
+    }
+
+    /// Completes the command with a line of the list, then asks for the next suggestions
+    /// (the arguments, or "Execute current command").
+    fn take_command(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        let Some(item) = self.commands.get(index).cloned() else {
+            return;
+        };
+        if item.execute {
+            self.close_commands();
+            self.sync_up_key(ctx);
+            self.on_enter(EnterKey::CtrlOrCmd, ctx);
+            return;
+        }
+        let editor = self.editor.as_ref(ctx);
+        let text = editor.buffer_text(ctx);
+        let caret = editor.start_byte_index_of_first_selection(ctx).as_usize();
+        let completed = crate::slash::accept_item(&text, caret, &item);
+        self.editor.update(ctx, |editor, ctx| {
+            editor.set_buffer_text(&completed, ctx);
+            editor.move_to_buffer_end(ctx);
+        });
+        self.close_commands();
+        self.unsaved = true;
+        self.update_commands(ctx);
+        self.sync_up_key(ctx);
+        ctx.notify();
+    }
+
+    fn close_commands(&mut self) {
+        self.commands.clear();
+        self.command_input = None;
+        self.command_seq += 1;
+    }
+
+    /// The command list above the field: the command, its hint and what it does.
+    fn render_commands(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        if self.commands.is_empty() {
+            return None;
+        }
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let (font, size) = (appearance.ui_font_family(), appearance.ui_font_size());
+        let text = theme.main_text_color(theme.background()).into_solid();
+        let muted = theme.sub_text_color(theme.background()).into_solid();
+        let accent = theme.accent().into_solid();
+        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        for (index, item) in self.commands.iter().enumerate() {
+            let selected = index == self.command_selected;
+            let mut row = Flex::row()
+                .with_spacing(8.)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Text::new_inline(item.label.clone(), font, size)
+                        .with_color(text)
+                        .with_style(
+                            warpui::fonts::Properties::default()
+                                .weight(warpui::fonts::Weight::Bold),
+                        )
+                        .finish(),
+                );
+            if !item.hint.is_empty() {
+                row.add_child(
+                    Text::new_inline(item.hint.clone(), font, size - 1.)
+                        .with_color(muted)
+                        .finish(),
+                );
+            }
+            if !item.description.is_empty() {
+                row.add_child(
+                    warpui::elements::Shrinkable::new(
+                        1.,
+                        Text::new_inline(item.description.clone(), font, size - 1.)
+                            .with_color(muted)
+                            .with_clip(warpui::text_layout::ClipConfig::ellipsis())
+                            .finish(),
+                    )
+                    .finish(),
+                );
+            }
+            let row = row.finish();
+            let state = self.command_states.get(index).cloned().unwrap_or_default();
+            column.add_child(
+                Hoverable::new(state, move |hover| {
+                    let mut container = Container::new(row)
+                        .with_horizontal_padding(10.)
+                        .with_vertical_padding(4.);
+                    if selected {
+                        container = container.with_background_color(fade(accent, 0.16));
+                    } else if hover.is_hovered() {
+                        container = container.with_background_color(fade(text, 0.06));
+                    }
+                    container.finish()
+                })
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(ComposerAction::TakeCommand(index))
+                })
+                .finish(),
+            );
+        }
+        Some(
+            Container::new(column.finish())
+                .with_vertical_padding(4.)
+                .with_background_color(theme.background().into_solid())
+                .with_border(Border::all(1.).with_border_color(fade(text, 0.2)))
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+                .finish(),
+        )
     }
 
     /// The field empties after a post or a command: the draft, the typing throttle and the
@@ -975,6 +1214,9 @@ impl View for ComposerView {
             }
             column.add_child(chips.finish());
         }
+        if let Some(commands) = self.render_commands(app) {
+            column.add_child(commands);
+        }
         column.add_child(field);
         if let Some(error) = &self.attach_error {
             column.add_child(
@@ -1039,6 +1281,10 @@ impl warpui::TypedActionView for ComposerView {
                 ctx.notify();
             }
             ComposerAction::SendAsFile => self.send_as_file(ctx),
+            ComposerAction::TakeCommand(index) => {
+                self.take_command(*index, ctx);
+                ctx.focus(&self.editor);
+            }
             ComposerAction::NewSnippet => ctx.emit(ComposerEvent::NewSnippet),
             ComposerAction::OpenChip(client_id) => {
                 let info = self.channel.as_ref().and_then(|channel| {
