@@ -17,7 +17,10 @@ pub use drop_target::DropTarget;
 pub use search_bar::{
     Matcher, SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec,
 };
-pub use tab_bar::{AccountBadge, ConnectionStatus, TabBadge, TabLeading, TabMenuItem, TabSpec};
+pub use tab_bar::{
+    AccountBadge, AccountEntry, AccountMark, AccountMenuItem, ConnectionStatus, TabBadge,
+    TabLeading, TabMenuItem, TabSpec,
+};
 pub use tool_panel::{ToolPane, ToolPanel, ToolPanelTab, ViewPane};
 pub use window_controls::{WindowButton, WindowButtonStates, WindowFrame};
 pub use workspace::{Banner, Workspace, WorkspaceAction, WorkspaceEvent, init};

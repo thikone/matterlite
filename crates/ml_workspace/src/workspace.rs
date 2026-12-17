@@ -22,7 +22,8 @@ use warpui::{
 
 use crate::right_panel::RightPanel;
 use crate::tab_bar::{
-    AccountBadge, ChatTab, TabBar, TabMenu, TabMenuItem, TabSpec, render_tab_bar,
+    AccountBadge, AccountEntry, AccountMenu, AccountMenuItem, ChatTab, TabBar, TabMenu,
+    TabMenuItem, TabSpec, render_tab_bar,
 };
 use crate::tool_panel::{ToolPanel, ToolPanelEvent, ToolPanelTab};
 use crate::window_controls::{self, ButtonsSide, WindowButton, WindowButtonStates, WindowFrame};
@@ -73,6 +74,9 @@ pub enum WorkspaceAction {
     ToggleThemeChooser,
     /// The account button in the tab bar was clicked.
     OpenAccountMenu,
+    /// A choice in the account menu.
+    AccountMenu(AccountMenuItem),
+    CloseAccountMenu,
     BannerAction,
     /// Minimize, maximize/restore or close the window.
     Window(WindowButton),
@@ -99,8 +103,15 @@ pub struct Banner {
 /// chats) acts and calls [`Workspace::set_tabs`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkspaceEvent {
-    /// The account button was clicked; the owner shows the account menu.
+    /// The account button was clicked; the owner opens the account menu
+    /// ([`Workspace::open_account_menu`]).
     AccountMenu,
+    /// Show the account at this index of the menu's entries.
+    ShowAccount(usize),
+    /// "Add an account…" in the account menu.
+    AddAccount,
+    /// "Account details…" in the account menu.
+    AccountDetails,
     ActivateTab(usize),
     CloseTab(usize),
     CloseOtherTabs(usize),
@@ -181,6 +192,7 @@ pub struct Workspace {
     tabs: Vec<ChatTab>,
     active_tab: Option<usize>,
     tab_menu: Option<TabMenu>,
+    account_menu: Option<AccountMenu>,
     new_tab_mouse_state: MouseStateHandle,
     tool_panel: ViewHandle<ToolPanel>,
     tool_panel_open: bool,
@@ -229,6 +241,7 @@ impl Workspace {
             tabs: Vec::new(),
             active_tab: None,
             tab_menu: None,
+            account_menu: None,
             new_tab_mouse_state: MouseStateHandle::default(),
             tool_panel,
             tool_panel_open: true,
@@ -364,6 +377,12 @@ impl Workspace {
             Some(content) if self.active_tab.is_some() => content.focus_from(ctx),
             _ => ctx.focus_self(),
         }
+    }
+
+    /// Opens the account menu under the account button with these accounts (M8 step 2b).
+    pub fn open_account_menu(&mut self, entries: Vec<AccountEntry>, ctx: &mut ViewContext<Self>) {
+        self.account_menu = Some(AccountMenu::new(entries));
+        ctx.notify();
     }
 
     /// The account button at the right end of the tab bar.
@@ -628,6 +647,7 @@ impl View for Workspace {
                         .account
                         .as_ref()
                         .map(|account| (account, &self.account_mouse_state)),
+                    account_menu: self.account_menu.as_ref(),
                     window_buttons: window_controls::render(
                         self.window,
                         &self.window_buttons,
@@ -736,6 +756,19 @@ impl TypedActionView for Workspace {
                 });
             }
             WorkspaceAction::OpenAccountMenu => ctx.emit(WorkspaceEvent::AccountMenu),
+            WorkspaceAction::CloseAccountMenu => {
+                self.account_menu = None;
+                ctx.notify();
+            }
+            WorkspaceAction::AccountMenu(item) => {
+                self.account_menu = None;
+                ctx.notify();
+                ctx.emit(match item {
+                    AccountMenuItem::Account(index) => WorkspaceEvent::ShowAccount(index),
+                    AccountMenuItem::Add => WorkspaceEvent::AddAccount,
+                    AccountMenuItem::Details => WorkspaceEvent::AccountDetails,
+                });
+            }
         }
     }
 }

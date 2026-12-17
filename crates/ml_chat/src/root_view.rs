@@ -82,6 +82,8 @@ pub enum RootAction {
     },
     /// Ctrl/Cmd+K.
     OpenSwitcher,
+    /// Ctrl+Alt+1…9: show the signed-in account with this number in the account menu.
+    ShowAccount(usize),
     CloseDialog,
     LogOut {
         delete_data: bool,
@@ -146,6 +148,15 @@ pub(crate) fn init(app: &mut AppContext) {
         step("alt-shift-up", -1, true),
         step("alt-shift-down", 1, true),
     ]);
+    // AltGr is Ctrl+Alt on Windows, but the characters it types arrive as themselves (`{`,
+    // `€`), so these don't take them.
+    app.register_fixed_bindings((1..=9).map(|number| {
+        FixedBinding::new(
+            format!("cmdorctrl-alt-{number}"),
+            RootAction::ShowAccount(number),
+            id!("RootView") & !id!(DIALOG_OPEN),
+        )
+    }));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1389,7 +1400,12 @@ impl RootView {
                 self.focus_chat(ctx);
             }
             WorkspaceEvent::RightPanelResized => self.save_panel(ctx),
-            WorkspaceEvent::AccountMenu => {
+            WorkspaceEvent::AccountMenu => self.open_account_menu(ctx),
+            WorkspaceEvent::ShowAccount(index) => self.show_account(index, ctx),
+            WorkspaceEvent::AddAccount => {
+                Session::handle(ctx).update(ctx, |session, ctx| session.add_account(ctx));
+            }
+            WorkspaceEvent::AccountDetails => {
                 self.dialog = Some(Dialog::Account);
                 ctx.notify();
             }
@@ -1786,6 +1802,35 @@ impl RootView {
             }
             None => {}
         }
+    }
+
+    /// Opens the account menu with every signed-in account, in [`Session::ordered`] order.
+    fn open_account_menu(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        let session = Session::as_ref(ctx);
+        let shown = session.active().map(|active| active.account_id.clone());
+        let entries = session
+            .ordered()
+            .into_iter()
+            .map(|active| account_entry(active, shown.as_deref()))
+            .collect();
+        workspace.update(ctx, |workspace, ctx| {
+            workspace.open_account_menu(entries, ctx)
+        });
+    }
+
+    /// Shows the signed-in account at `index` of [`Session::ordered`].
+    fn show_account(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        let Some(id) = Session::as_ref(ctx)
+            .ordered()
+            .get(index)
+            .map(|active| active.account_id.clone())
+        else {
+            return;
+        };
+        Session::handle(ctx).update(ctx, |session, ctx| session.show(&id, ctx));
     }
 
     /// The taskbar button's or dock icon's mark (`Store::app_unread`): the mention count, a
@@ -2616,9 +2661,9 @@ impl RootView {
     }
 }
 
-/// The account button: initials and a connection dot.
-fn account_badge(active: &Active) -> AccountBadge {
-    let user = &active.user;
+/// One or two letters for an account's round button: the user's initials, else the first
+/// letter of the username.
+fn initials(user: &mm_model::User) -> String {
     let initials: String = [&user.first_name, &user.last_name]
         .iter()
         .filter_map(|name| name.chars().next())
@@ -2628,8 +2673,38 @@ fn account_badge(active: &Active) -> AccountBadge {
     } else {
         initials
     };
+    initials.to_uppercase()
+}
+
+/// An account's row in the account menu (M8 step 2b).
+fn account_entry(active: &Active, shown: Option<&str>) -> ml_workspace::AccountEntry {
+    use ml_workspace::AccountMark;
+    let unread = active.unread();
+    let server = active.server.as_str();
+    ml_workspace::AccountEntry {
+        initials: initials(&active.user),
+        name: format!("@{}", active.user.username),
+        server: server
+            .split_once("://")
+            .map_or(server, |(_, rest)| rest)
+            .trim_end_matches('/')
+            .to_owned(),
+        mark: if unread.mentions > 0 {
+            AccountMark::Count(u32::try_from(unread.mentions).unwrap_or(u32::MAX))
+        } else if unread.unread {
+            AccountMark::Dot
+        } else {
+            AccountMark::None
+        },
+        current: shown == Some(active.account_id.as_str()),
+    }
+}
+
+/// The account button: initials and a connection dot.
+fn account_badge(active: &Active) -> AccountBadge {
+    let user = &active.user;
     AccountBadge {
-        initials: initials.to_uppercase(),
+        initials: initials(user),
         tooltip: format!("@{} · {}", user.username, connection_text(active)),
         status: match active.connection {
             ConnectionState::Online => ConnectionStatus::Online,
@@ -2996,6 +3071,7 @@ impl TypedActionView for RootView {
                 }
             }
             RootAction::OpenSwitcher => self.open_switcher(ctx),
+            RootAction::ShowAccount(number) => self.show_account(number - 1, ctx),
             RootAction::CloseDialog => {
                 if Session::as_ref(ctx)
                     .active()

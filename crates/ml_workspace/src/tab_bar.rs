@@ -16,7 +16,7 @@ use warpui::Element;
 use warpui::color::ColorU;
 use warpui::elements::{
     Align, Border, ChildAnchor, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
-    DispatchEventResult, Empty, EventHandler, Fill, Flex, Hoverable, MainAxisAlignment,
+    DispatchEventResult, Empty, EventHandler, Expanded, Fill, Flex, Hoverable, MainAxisAlignment,
     MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
     ParentOffsetBounds, Radius, SavePosition, Shrinkable, Stack, Text,
 };
@@ -145,7 +145,74 @@ pub enum ConnectionStatus {
     Offline,
 }
 
+/// One signed-in account in the account menu (M8 step 2b).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccountEntry {
+    /// One or two letters (the user's initials).
+    pub initials: String,
+    /// The user, as `@alice`.
+    pub name: String,
+    /// The server, without its scheme.
+    pub server: String,
+    pub mark: AccountMark,
+    /// The account shown in the window.
+    pub current: bool,
+}
+
+/// An account's unread mark in the account menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AccountMark {
+    #[default]
+    None,
+    /// Unread messages, no mentions.
+    Dot,
+    /// Mentions.
+    Count(u32),
+}
+
+/// What the account menu offers besides the accounts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AccountMenuItem {
+    /// Show the account at this index of the menu's entries.
+    Account(usize),
+    Add,
+    Details,
+}
+
+/// The open account menu: the accounts, then "Add an account…" and "Account details…".
+pub(crate) struct AccountMenu {
+    pub entries: Vec<AccountEntry>,
+    pub entry_states: Vec<MouseStateHandle>,
+    pub add_state: MouseStateHandle,
+    pub details_state: MouseStateHandle,
+}
+
+impl AccountMenu {
+    pub fn new(entries: Vec<AccountEntry>) -> Self {
+        Self {
+            entry_states: entries
+                .iter()
+                .map(|_| MouseStateHandle::default())
+                .collect(),
+            entries,
+            add_state: MouseStateHandle::default(),
+            details_state: MouseStateHandle::default(),
+        }
+    }
+}
+
+/// The shortcut that shows the account at `number` (1–9) in the account menu
+/// (`workspace::init`).
+fn account_key_label(number: usize) -> String {
+    if cfg!(target_os = "macos") {
+        format!("⌘⌥{number}")
+    } else {
+        format!("Ctrl+Alt+{number}")
+    }
+}
+
 const ACCOUNT_BUTTON_SIZE: f32 = 22.;
+const ACCOUNT_MENU_WIDTH: f32 = 300.;
 const STATUS_DOT_SIZE: f32 = 8.;
 
 /// Everything the tab bar draws; the workspace fills it in each render.
@@ -162,6 +229,8 @@ pub(crate) struct TabBar<'a> {
     pub tool_panel_mouse_state: &'a MouseStateHandle,
     pub new_tab_mouse_state: &'a MouseStateHandle,
     pub account: Option<(&'a AccountBadge, &'a MouseStateHandle)>,
+    /// The account menu, open under the account button.
+    pub account_menu: Option<&'a AccountMenu>,
     /// The window's buttons, drawn at the right end (Windows, Linux).
     pub window_buttons: Option<Box<dyn Element>>,
     /// Leave room at the left for the native macOS buttons.
@@ -215,6 +284,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         tool_panel_mouse_state,
         new_tab_mouse_state,
         account,
+        account_menu,
         window_buttons,
         macos_buttons,
     } = bar;
@@ -291,11 +361,21 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
                 .finish(),
         );
     if let Some((badge, mouse_state)) = account {
-        bar.add_child(
-            Container::new(render_account_button(badge, mouse_state, appearance))
-                .with_margin_left(8.)
-                .finish(),
-        );
+        let mut button = render_account_button(badge, mouse_state, appearance);
+        if let Some(menu) = account_menu {
+            let mut stack = Stack::new().with_child(button);
+            stack.add_positioned_overlay_child(
+                render_account_menu(menu, appearance),
+                OffsetPositioning::offset_from_parent(
+                    vec2f(0., 6.),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::BottomRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
+            button = stack.finish();
+        }
+        bar.add_child(Container::new(button).with_margin_left(8.).finish());
     }
     let bar = bar.finish();
 
@@ -671,6 +751,188 @@ fn render_tab_menu(menu: &TabMenu, pinned: bool, appearance: &Appearance) -> Box
     warpui::elements::Dismiss::new(menu)
         .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseTabMenu))
         .finish()
+}
+
+/// The account menu: each account with its unread mark and shortcut, the shown one marked by a
+/// bar, then adding an account and the shown account's details.
+fn render_account_menu(menu: &AccountMenu, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let background = theme.surface_1();
+    let main = theme.main_text_color(background).into_solid();
+    let sub = theme.sub_text_color(background).into_solid();
+    let hover = theme.surface_2();
+    let accent = theme.accent();
+    let on_accent = theme.main_text_color(accent).into_solid();
+    let error = theme.ui_error_color();
+    let font = appearance.ui_font_family();
+    let size = appearance.ui_font_size();
+    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    for (index, (entry, mouse_state)) in menu.entries.iter().zip(&menu.entry_states).enumerate() {
+        let entry = entry.clone();
+        let shortcut = (index < 9).then(|| account_key_label(index + 1));
+        column.add_child(
+            Hoverable::new(mouse_state.clone(), move |state| {
+                let circle = ConstrainedBox::new(
+                    Container::new(
+                        Align::new(
+                            Text::new_inline(entry.initials.clone(), font, 10.)
+                                .with_color(on_accent)
+                                .with_style(Properties::default().weight(Weight::Semibold))
+                                .finish(),
+                        )
+                        .finish(),
+                    )
+                    .with_background(accent)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+                    .finish(),
+                )
+                .with_width(ACCOUNT_BUTTON_SIZE)
+                .with_height(ACCOUNT_BUTTON_SIZE)
+                .finish();
+                let weight = if entry.current {
+                    Weight::Semibold
+                } else {
+                    Weight::Normal
+                };
+                let text = Flex::column()
+                    .with_child(
+                        Text::new_inline(entry.name.clone(), font, size)
+                            .with_color(main)
+                            .with_style(Properties::default().weight(weight))
+                            .finish(),
+                    )
+                    .with_child(
+                        Text::new_inline(entry.server.clone(), font, 11.)
+                            .with_color(sub)
+                            .finish(),
+                    )
+                    .finish();
+                let mut row = Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(8.)
+                    .with_child(circle)
+                    // The text takes the free width, so the marks and shortcuts line up.
+                    .with_child(Expanded::new(1., text).finish());
+                match entry.mark {
+                    AccountMark::Count(count) => row.add_child(
+                        Container::new(
+                            Text::new_inline(count.to_string(), font, 10.)
+                                .with_color(ColorU::white())
+                                .with_style(Properties::default().weight(Weight::Semibold))
+                                .finish(),
+                        )
+                        .with_horizontal_padding(5.)
+                        .with_vertical_padding(1.)
+                        .with_background_color(error)
+                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+                        .finish(),
+                    ),
+                    AccountMark::Dot => row.add_child(
+                        ConstrainedBox::new(
+                            Container::new(Empty::new().finish())
+                                .with_background_color(main)
+                                .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+                                .finish(),
+                        )
+                        .with_width(STATUS_DOT_SIZE)
+                        .with_height(STATUS_DOT_SIZE)
+                        .finish(),
+                    ),
+                    AccountMark::None => {}
+                }
+                if let Some(label) = &shortcut {
+                    row.add_child(
+                        Text::new_inline(label.clone(), font, 11.)
+                            .with_color(sub)
+                            .finish(),
+                    );
+                }
+                let mut container = Container::new(row.finish())
+                    .with_horizontal_padding(10.)
+                    .with_vertical_padding(6.)
+                    .with_border(Border::left(3.).with_border_fill(if entry.current {
+                        accent
+                    } else {
+                        background_fill(state.is_hovered(), hover)
+                    }));
+                if state.is_hovered() {
+                    container = container.with_background(hover);
+                }
+                container.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(WorkspaceAction::AccountMenu(AccountMenuItem::Account(
+                    index,
+                )))
+            })
+            .finish(),
+        );
+    }
+    column.add_child(
+        Container::new(
+            ConstrainedBox::new(
+                Container::new(Empty::new().finish())
+                    .with_background(theme.surface_3())
+                    .finish(),
+            )
+            .with_height(1.)
+            .finish(),
+        )
+        .with_vertical_margin(4.)
+        .finish(),
+    );
+    for (item, label, mouse_state) in [
+        (AccountMenuItem::Add, "Add an account…", &menu.add_state),
+        (
+            AccountMenuItem::Details,
+            "Account details…",
+            &menu.details_state,
+        ),
+    ] {
+        column.add_child(
+            Hoverable::new(mouse_state.clone(), move |state| {
+                let mut container = Container::new(
+                    Text::new_inline(label.to_owned(), font, size)
+                        .with_color(main)
+                        .finish(),
+                )
+                .with_horizontal_padding(13.)
+                .with_vertical_padding(6.);
+                if state.is_hovered() {
+                    container = container.with_background(hover);
+                }
+                container.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(WorkspaceAction::AccountMenu(item))
+            })
+            .finish(),
+        );
+    }
+    let menu = Container::new(
+        ConstrainedBox::new(column.finish())
+            .with_width(ACCOUNT_MENU_WIDTH)
+            .finish(),
+    )
+    .with_vertical_padding(4.)
+    .with_background(background)
+    .with_border(Border::all(1.).with_border_fill(theme.surface_3()))
+    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+    .finish();
+    warpui::elements::Dismiss::new(menu)
+        .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseAccountMenu))
+        .finish()
+}
+
+/// The left bar of a row that isn't the shown account: the row's own fill.
+fn background_fill(hovered: bool, hover: ThemeFill) -> ThemeFill {
+    if hovered {
+        hover
+    } else {
+        ThemeFill::Solid(ColorU::transparent_black())
+    }
 }
 
 /// A round button with the user's initials and a connection dot; opens the account menu.

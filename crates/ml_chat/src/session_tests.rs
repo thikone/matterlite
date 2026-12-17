@@ -295,3 +295,47 @@ fn an_ended_background_session_leaves_the_shown_account_alone() {
         assert_eq!(stored_token(&app, &token_key(&bob)), None);
     });
 }
+
+#[test]
+fn adding_an_account_hides_the_shown_one_until_cancelled() {
+    let (_runtime, down, _) = two_servers(Duration::from_secs(5));
+    let servers_dir = tempfile::tempdir().unwrap();
+    App::test((), |mut app| async move {
+        app.add_singleton_model(|_| -> secure_storage::Model {
+            Box::new(MemoryStorage::default())
+        });
+        let dir = servers_dir.path().to_owned();
+        let session = app.add_singleton_model(move |_| Session::new(dir));
+        sign_in(&session, &mut app, &down, user('b', "bob"));
+        sign_in(&session, &mut app, &down, user('a', "alice"));
+        app.read(|ctx| {
+            let session = Session::as_ref(ctx);
+            let ordered: Vec<_> = session
+                .ordered()
+                .iter()
+                .map(|active| active.user.username.clone())
+                .collect();
+            assert_eq!(
+                ordered,
+                ["alice", "bob"],
+                "by server, then user: not by use"
+            );
+        });
+
+        session.update(&mut app, |session, ctx| session.add_account(ctx));
+        app.read(|ctx| {
+            let session = Session::as_ref(ctx);
+            assert!(session.adding());
+            assert!(session.active().is_none(), "the login screen is up");
+            assert!(matches!(session.state(), SessionState::SignedOut(_)));
+            assert_eq!(session.running().count(), 2, "both keep running");
+        });
+
+        session.update(&mut app, |session, ctx| session.cancel_adding(ctx));
+        app.read(|ctx| {
+            let session = Session::as_ref(ctx);
+            assert!(!session.adding());
+            assert_eq!(session.active().unwrap().user.username, "alice");
+        });
+    });
+}

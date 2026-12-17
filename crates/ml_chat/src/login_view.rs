@@ -49,6 +49,8 @@ pub enum LoginAction {
     ConfirmDelete,
     CancelDelete,
     DismissNotice,
+    /// Back to the shown account (the login screen was opened to add one).
+    CancelAdding,
 }
 
 enum Stage {
@@ -80,12 +82,17 @@ pub struct LoginView {
     /// ignored.
     request: u64,
     accounts: Vec<AccountRow>,
+    /// The folders of the accounts signed in now: marked in the list, not deletable.
+    signed_in: Vec<PathBuf>,
+    /// The login screen was opened to add an account: it can be cancelled.
+    adding: bool,
     /// The account whose data is about to be deleted (asking for confirmation).
     deleting: Option<usize>,
     continue_button: button::Button,
     back_button: button::Button,
     login_button: button::Button,
     token_button: button::Button,
+    cancel_adding_button: button::Button,
     confirm_delete_button: button::Button,
     cancel_delete_button: button::Button,
     dismiss_notice_button: button::Button,
@@ -124,6 +131,9 @@ impl LoginView {
                 EditorEvent::Escape if !matches!(me.stage, Stage::Server) => {
                     me.handle_action(&LoginAction::Back, ctx)
                 }
+                EditorEvent::Escape if me.adding => {
+                    me.handle_action(&LoginAction::CancelAdding, ctx)
+                }
                 _ => {}
             });
         }
@@ -139,11 +149,14 @@ impl LoginView {
             error: None,
             request: 0,
             accounts: Vec::new(),
+            signed_in: Vec::new(),
+            adding: false,
             deleting: None,
             continue_button: Default::default(),
             back_button: Default::default(),
             login_button: Default::default(),
             token_button: Default::default(),
+            cancel_adding_button: Default::default(),
             confirm_delete_button: Default::default(),
             cancel_delete_button: Default::default(),
             dismiss_notice_button: Default::default(),
@@ -179,7 +192,19 @@ impl LoginView {
     }
 
     fn sync_accounts(&mut self, ctx: &mut ViewContext<Self>) {
-        let accounts = Session::as_ref(ctx).accounts();
+        let session = Session::as_ref(ctx);
+        self.adding = session.adding();
+        self.signed_in = session
+            .accounts()
+            .iter()
+            .map(|account| account.dir.clone())
+            .filter(|dir| {
+                session
+                    .running()
+                    .any(|active| dir.ends_with(&active.account_id))
+            })
+            .collect();
+        let accounts = session.accounts();
         let unchanged = accounts.len() == self.accounts.len()
             && accounts
                 .iter()
@@ -435,18 +460,26 @@ impl LoginView {
     }
 
     fn render_server_stage(&self, appearance: &Appearance) -> Vec<Box<dyn Element>> {
+        let mut buttons = Vec::new();
+        if self.adding {
+            buttons.push(self.render_button(
+                &self.cancel_adding_button,
+                "Cancel",
+                false,
+                LoginAction::CancelAdding,
+                appearance,
+            ));
+        }
+        buttons.push(self.render_button(
+            &self.continue_button,
+            "Continue",
+            true,
+            LoginAction::Continue,
+            appearance,
+        ));
         let mut children = vec![
             self.render_field(Some("Server URL"), &self.server_field, appearance),
-            self.render_actions(
-                vec![self.render_button(
-                    &self.continue_button,
-                    "Continue",
-                    true,
-                    LoginAction::Continue,
-                    appearance,
-                )],
-                appearance,
-            ),
+            self.render_actions(buttons, appearance),
         ];
         if !self.accounts.is_empty() {
             children.push(self.render_accounts(appearance));
@@ -660,6 +693,10 @@ impl LoginView {
             if account.unsent > 0 {
                 details.push_str(&format!(" · {} unsent", account.unsent));
             }
+            let signed_in = self.signed_in.contains(&account.dir);
+            if signed_in {
+                details.push_str(" · signed in");
+            }
             let main = theme.main_text_color(theme.surface_1()).into_solid();
             let sub = theme.sub_text_color(theme.surface_1()).into_solid();
             let hover_fill = theme.surface_2();
@@ -703,14 +740,15 @@ impl LoginView {
                     },
                 },
             );
-            column.add_child(
-                Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(Expanded::new(1., open).finish())
-                    .with_child(delete)
-                    .finish(),
-            );
+            let mut line = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(Expanded::new(1., open).finish());
+            // A signed-in account's data can't go while it runs.
+            if !signed_in {
+                line.add_child(delete);
+            }
+            column.add_child(line.finish());
         }
         column.finish()
     }
@@ -934,7 +972,12 @@ impl TypedActionView for LoginView {
     type Action = LoginAction;
 
     fn handle_action(&mut self, action: &LoginAction, ctx: &mut ViewContext<Self>) {
-        if self.busy && !matches!(action, LoginAction::Back | LoginAction::DismissNotice) {
+        if self.busy
+            && !matches!(
+                action,
+                LoginAction::Back | LoginAction::DismissNotice | LoginAction::CancelAdding
+            )
+        {
             return;
         }
         match action {
@@ -983,6 +1026,9 @@ impl TypedActionView for LoginView {
                     delete_account(dir, ctx);
                 }
                 ctx.notify();
+            }
+            LoginAction::CancelAdding => {
+                Session::handle(ctx).update(ctx, |session, ctx| session.cancel_adding(ctx));
             }
             LoginAction::DismissNotice => {
                 Session::handle(ctx).update(ctx, |session, ctx| session.dismiss_notice(ctx));

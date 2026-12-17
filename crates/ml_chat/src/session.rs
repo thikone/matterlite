@@ -109,6 +109,15 @@ impl Active {
     pub fn ui_state(&self, key: &str) -> Option<&str> {
         self.ui_state.get(key).map(String::as_str)
     }
+
+    /// The account's unread mentions and messages (the account menu's mark).
+    pub fn unread(&self) -> mm_store::AppUnread {
+        self.engine
+            .store()
+            .read()
+            .map(|store| store.app_unread())
+            .unwrap_or_default()
+    }
 }
 
 /// What the window shows: the login screen or the shown account.
@@ -326,6 +335,8 @@ pub struct Session {
     signed_out: SignedOut,
     /// The window has the focus: the shown account's engine marks chats read only then.
     window_focused: bool,
+    /// The login screen is up to add an account while others run (M8 step 2b): none is shown.
+    adding: bool,
     accounts: Vec<StoredAccount>,
     /// Counts engines started, so events of a replaced engine are ignored.
     generation: u64,
@@ -342,6 +353,7 @@ impl Session {
             running: Vec::new(),
             signed_out: SignedOut::default(),
             window_focused: true,
+            adding: false,
             accounts: Vec::new(),
             generation: 0,
             focus: HashMap::new(),
@@ -376,13 +388,52 @@ impl Session {
         }
     }
 
-    /// The shown account.
+    /// The shown account (none while the login screen is up).
     pub fn active(&self) -> Option<&Active> {
-        self.running.first()
+        self.running.first().filter(|_| !self.adding)
     }
 
     fn active_mut(&mut self) -> Option<&mut Active> {
+        if self.adding {
+            return None;
+        }
         self.running.first_mut()
+    }
+
+    /// The signed-in accounts in a fixed order, by server and then user: the account menu's
+    /// order and its Ctrl+Alt+1…9 numbers.
+    pub fn ordered(&self) -> Vec<&Active> {
+        let mut accounts: Vec<&Active> = self.running.iter().collect();
+        accounts.sort_by(|a, b| {
+            (a.server.as_str(), a.user.username.as_str())
+                .cmp(&(b.server.as_str(), b.user.username.as_str()))
+        });
+        accounts
+    }
+
+    /// The login screen is up to add an account while others run.
+    pub fn adding(&self) -> bool {
+        self.adding
+    }
+
+    /// Shows the login screen to add an account; the running ones keep going in the
+    /// background. [`Session::cancel_adding`] goes back.
+    pub fn add_account(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.running.is_empty() || self.adding {
+            return;
+        }
+        self.hide_shown();
+        self.adding = true;
+        self.signed_out = SignedOut::default();
+        self.accounts = mm_cache::stored_accounts(&self.servers_dir);
+        ctx.emit(SessionEvent::StateChanged);
+    }
+
+    /// Back from the login screen to the account shown before.
+    pub fn cancel_adding(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.adding {
+            self.on_shown(ctx);
+        }
     }
 
     /// Every signed-in account, the shown one first.
@@ -399,7 +450,7 @@ impl Session {
         else {
             return false;
         };
-        if index > 0 {
+        if index > 0 || self.adding {
             self.hide_shown();
             let active = self.running.remove(index);
             self.running.insert(0, active);
@@ -428,6 +479,7 @@ impl Session {
     /// The first running account was just shown: its engine learns the window's focus, the
     /// UI rebuilds for it.
     fn on_shown(&mut self, ctx: &mut ModelContext<Self>) {
+        self.adding = false;
         let focused = self.window_focused;
         if let Some(active) = self.running.first() {
             log::info!("showing account {}", active.account_id);
@@ -941,13 +993,14 @@ impl Session {
         match self.running.first_mut() {
             Some(next) => {
                 next.notices.extend(notice);
-                if index == 0 {
+                if index == 0 && !self.adding {
                     self.on_shown(ctx);
                 } else {
                     ctx.emit(SessionEvent::StatusChanged);
                 }
             }
             None => {
+                self.adding = false;
                 self.signed_out = signed_out;
                 ctx.emit(SessionEvent::StateChanged);
             }
@@ -965,7 +1018,7 @@ impl Session {
             }
             return;
         };
-        if index > 0 {
+        if index > 0 || self.adding {
             self.on_background_event(index, event, ctx);
             return;
         }
