@@ -159,3 +159,53 @@ fn login_errors_are_worded_for_people() {
     });
     assert_eq!(describe(&unknown), "Something else.");
 }
+
+#[test]
+fn an_access_token_logs_in_through_users_me() {
+    use wiremock::matchers::header;
+    let runtime = runtime();
+    let auth = auth();
+    let server = runtime.block_on(async {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/users/me"))
+            .and(header("authorization", "Bearer good-token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "u1", "username": "alice",
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/api/v4/users/me"))
+            .respond_with(ResponseTemplate::new(401).set_body_json(json!({
+                "id": "api.context.session_expired.app_error",
+                "message": "Invalid or expired session, please login again.",
+                "status_code": 401,
+            })))
+            .mount(&server)
+            .await;
+        server
+    });
+    let url = ServerUrl::parse(&server.uri()).unwrap();
+    let response = runtime
+        .block_on(auth.log_in_with_token(url.clone(), SessionToken::new("good-token")))
+        .unwrap();
+    assert_eq!(response.user.username, "alice");
+    assert_eq!(
+        response.token.expose(),
+        "good-token",
+        "the token is the session's"
+    );
+
+    let error = runtime
+        .block_on(auth.log_in_with_token(url, SessionToken::new("revoked")))
+        .unwrap_err();
+    assert!(!error.needs_mfa);
+    assert!(
+        error
+            .message
+            .starts_with("The server doesn't accept this access token."),
+        "{}",
+        error.message
+    );
+}

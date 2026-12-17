@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 
 //! The login screen (MatterLite.md §10.2 `LoginView`, §8.7): server URL → the server's sign-in
-//! options → login id and password → MFA code when asked; below the server field, the accounts
-//! that have local data on this computer.
+//! options → login id and password → MFA code when asked, or a personal access token (M8 step
+//! 1); below the server field, the accounts that have local data on this computer.
 
 use std::path::PathBuf;
 
@@ -12,6 +12,7 @@ use ml_editor::{
 };
 use mm_api::LoginRequest;
 use mm_cache::StoredAccount;
+use mm_model::SessionToken;
 use mm_sync::{AuthError, ServerInfo};
 use ui_components::{Component as _, Options as _, button};
 use warp_core::ui::appearance::Appearance;
@@ -41,6 +42,8 @@ pub enum LoginAction {
     Continue,
     Back,
     LogIn,
+    /// From the credentials step to the access token's.
+    UseToken,
     OpenAccount(usize),
     AskDeleteAccount(usize),
     ConfirmDelete,
@@ -52,6 +55,8 @@ enum Stage {
     Server,
     Credentials(ServerInfo),
     Mfa(ServerInfo),
+    /// A personal access token instead of a login and password.
+    Token(ServerInfo),
 }
 
 struct AccountRow {
@@ -66,6 +71,9 @@ pub struct LoginView {
     login_field: ViewHandle<EditorView>,
     password_field: ViewHandle<EditorView>,
     mfa_field: ViewHandle<EditorView>,
+    token_field: ViewHandle<EditorView>,
+    /// After the server check, go to the access token's step (a stored account that used one).
+    want_token: bool,
     busy: bool,
     error: Option<String>,
     /// Bumped on every request and on Back, so a late answer to an abandoned request is
@@ -77,6 +85,7 @@ pub struct LoginView {
     continue_button: button::Button,
     back_button: button::Button,
     login_button: button::Button,
+    token_button: button::Button,
     confirm_delete_button: button::Button,
     cancel_delete_button: button::Button,
     dismiss_notice_button: button::Button,
@@ -99,11 +108,13 @@ impl LoginView {
         let login_field = field("Email or Username", false, ctx);
         let password_field = field("Password", true, ctx);
         let mfa_field = field("MFA code", false, ctx);
+        let token_field = field("Access token", true, ctx);
         for (handle, action) in [
             (&server_field, LoginAction::Continue),
             (&login_field, LoginAction::LogIn),
             (&password_field, LoginAction::LogIn),
             (&mfa_field, LoginAction::LogIn),
+            (&token_field, LoginAction::LogIn),
         ] {
             ctx.subscribe_to_view(handle, move |me, _, event, ctx| match event {
                 EditorEvent::Enter => me.handle_action(&action, ctx),
@@ -122,6 +133,8 @@ impl LoginView {
             login_field,
             password_field,
             mfa_field,
+            token_field,
+            want_token: false,
             busy: false,
             error: None,
             request: 0,
@@ -130,6 +143,7 @@ impl LoginView {
             continue_button: Default::default(),
             back_button: Default::default(),
             login_button: Default::default(),
+            token_button: Default::default(),
             confirm_delete_button: Default::default(),
             cancel_delete_button: Default::default(),
             dismiss_notice_button: Default::default(),
@@ -145,6 +159,7 @@ impl LoginView {
         self.error = None;
         self.deleting = None;
         self.stage = Stage::Server;
+        self.want_token = false;
         self.sync_accounts(ctx);
         let prefill = match Session::as_ref(ctx).state() {
             SessionState::SignedOut(signed_out) => signed_out.clone(),
@@ -158,6 +173,7 @@ impl LoginView {
         }
         clear(&self.password_field, ctx);
         clear(&self.mfa_field, ctx);
+        clear(&self.token_field, ctx);
         ctx.focus(&self.server_field);
         ctx.notify();
     }
@@ -189,6 +205,7 @@ impl LoginView {
             Stage::Credentials(_) if text(&self.login_field, ctx).is_empty() => &self.login_field,
             Stage::Credentials(_) => &self.password_field,
             Stage::Mfa(_) => &self.mfa_field,
+            Stage::Token(_) => &self.token_field,
         };
         ctx.focus(field);
     }
@@ -222,10 +239,14 @@ impl LoginView {
                     me.login_field.update(ctx, |editor, ctx| {
                         editor.set_placeholder_text(placeholder, ctx)
                     });
-                    if !info.sign_in.password() {
-                        me.error = Some(no_password_login(&info));
+                    if std::mem::take(&mut me.want_token) {
+                        me.stage = Stage::Token(info);
+                    } else {
+                        if !info.sign_in.password() {
+                            me.error = Some(no_password_login(&info));
+                        }
+                        me.stage = Stage::Credentials(info);
                     }
-                    me.stage = Stage::Credentials(info);
                     me.focus(ctx);
                 }
                 Err(error) => me.error = Some(error.message),
@@ -238,6 +259,10 @@ impl LoginView {
     fn log_in(&mut self, ctx: &mut ViewContext<Self>) {
         let info = match &self.stage {
             Stage::Credentials(info) | Stage::Mfa(info) => info.clone(),
+            Stage::Token(info) => {
+                let server = info.url.clone();
+                return self.log_in_with_token(server, ctx);
+            }
             Stage::Server => return,
         };
         let request = LoginRequest {
@@ -274,8 +299,9 @@ impl LoginView {
                 Ok(response) => {
                     clear(&me.password_field, ctx);
                     clear(&me.mfa_field, ctx);
-                    Session::handle(ctx)
-                        .update(ctx, |session, ctx| session.sign_in(server, response, ctx));
+                    Session::handle(ctx).update(ctx, |session, ctx| {
+                        session.sign_in(server, response, false, ctx)
+                    });
                 }
                 Err(AuthError { message, needs_mfa }) => {
                     if needs_mfa && !matches!(me.stage, Stage::Mfa(_)) {
@@ -299,6 +325,40 @@ impl LoginView {
         ctx.notify();
     }
 
+    fn log_in_with_token(&mut self, server: mm_api::ServerUrl, ctx: &mut ViewContext<Self>) {
+        let token = text(&self.token_field, ctx).trim().to_owned();
+        if token.is_empty() {
+            self.error = Some("Paste the access token.".to_owned());
+            ctx.notify();
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        self.request += 1;
+        let id = self.request;
+        let future = Session::as_ref(ctx)
+            .auth()
+            .log_in_with_token(server.clone(), SessionToken::new(token));
+        ctx.spawn(future, move |me, result, ctx| {
+            if me.request != id {
+                return;
+            }
+            me.busy = false;
+            clear(&me.token_field, ctx);
+            match result {
+                Ok(response) => Session::handle(ctx).update(ctx, |session, ctx| {
+                    session.sign_in(server, response, true, ctx)
+                }),
+                Err(error) => {
+                    me.error = Some(error.message);
+                    me.focus(ctx);
+                }
+            }
+            ctx.notify();
+        });
+        ctx.notify();
+    }
+
     fn open_account(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
         let Some(account) = self.accounts.get(index).map(|row| row.account.clone()) else {
             return;
@@ -310,6 +370,7 @@ impl LoginView {
             let server = account.server_url.clone().unwrap_or_default();
             set_text(&self.server_field, &server, ctx);
             set_text(&self.login_field, &account.user.username, ctx);
+            self.want_token = account.access_token;
             self.probe(server, ctx);
         }
     }
@@ -403,6 +464,25 @@ impl LoginView {
             children.push(self.render_field(None, &self.login_field, appearance));
             children.push(self.render_field(None, &self.password_field, appearance));
         }
+        children.push(
+            Flex::row()
+                .with_child(self.token_button.render(
+                    appearance,
+                    button::Params {
+                        content: button::Content::Label("Use an access token".into()),
+                        theme: &button::themes::Naked,
+                        options: button::Options {
+                            disabled: self.busy,
+                            size: button::Size::Small,
+                            on_click: Some(Box::new(|ctx, _, _| {
+                                ctx.dispatch_typed_action(LoginAction::UseToken)
+                            })),
+                            ..button::Options::default(appearance)
+                        },
+                    },
+                ))
+                .finish(),
+        );
         let mut buttons = vec![self.render_button(
             &self.back_button,
             "Back",
@@ -448,6 +528,43 @@ impl LoginView {
                     self.render_button(
                         &self.login_button,
                         "Verify",
+                        true,
+                        LoginAction::LogIn,
+                        appearance,
+                    ),
+                ],
+                appearance,
+            ),
+        ]
+    }
+
+    fn render_token_stage(
+        &self,
+        info: &ServerInfo,
+        appearance: &Appearance,
+    ) -> Vec<Box<dyn Element>> {
+        vec![
+            self.render_server_line(info, appearance),
+            self.render_text(
+                "Paste a personal access token. You create one in the web app under Profile › \
+                 Security › Personal Access Tokens, if the server allows it."
+                    .to_owned(),
+                false,
+                appearance,
+            ),
+            self.render_field(None, &self.token_field, appearance),
+            self.render_actions(
+                vec![
+                    self.render_button(
+                        &self.back_button,
+                        "Back",
+                        false,
+                        LoginAction::Back,
+                        appearance,
+                    ),
+                    self.render_button(
+                        &self.login_button,
+                        "Log in",
                         true,
                         LoginAction::LogIn,
                         appearance,
@@ -723,7 +840,8 @@ fn no_password_login(info: &ServerInfo) -> String {
         "This server doesn't allow logging in with a password.".to_owned()
     } else {
         format!(
-            "This server only offers single sign-on ({}), which MatterLite doesn't support yet.",
+            "This server only offers single sign-on ({}), which MatterLite doesn't support yet. \
+             A personal access token works if the server allows them.",
             info.sign_in.sso.join(", ")
         )
     }
@@ -776,6 +894,7 @@ impl View for LoginView {
             Stage::Server => self.render_server_stage(appearance),
             Stage::Credentials(info) => self.render_credentials_stage(info, appearance),
             Stage::Mfa(info) => self.render_mfa_stage(info, appearance),
+            Stage::Token(info) => self.render_token_stage(info, appearance),
         };
         // The error goes right above the buttons.
         let actions_at = stage.len().min(match self.stage {
@@ -828,14 +947,23 @@ impl TypedActionView for LoginView {
                 self.busy = false;
                 self.error = None;
                 self.stage = match std::mem::replace(&mut self.stage, Stage::Server) {
-                    Stage::Mfa(info) => Stage::Credentials(info),
+                    Stage::Mfa(info) | Stage::Token(info) => Stage::Credentials(info),
                     Stage::Credentials(_) | Stage::Server => Stage::Server,
                 };
                 clear(&self.mfa_field, ctx);
+                clear(&self.token_field, ctx);
                 self.focus(ctx);
                 ctx.notify();
             }
             LoginAction::LogIn => self.log_in(ctx),
+            LoginAction::UseToken => {
+                if let Stage::Credentials(info) = &self.stage {
+                    self.stage = Stage::Token(info.clone());
+                    self.error = None;
+                    self.focus(ctx);
+                    ctx.notify();
+                }
+            }
             LoginAction::OpenAccount(index) => self.open_account(*index, ctx),
             LoginAction::AskDeleteAccount(index) => {
                 self.deleting = Some(*index);

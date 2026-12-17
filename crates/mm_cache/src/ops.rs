@@ -51,6 +51,10 @@ pub mod kv {
     pub const USERS_SYNCED_AT: &str = "users_synced_at";
     /// When the account was last opened (ms), for the stored-accounts list.
     pub const LAST_USED: &str = "last_used";
+    /// How the stored token was got: [`LOGIN_ACCESS_TOKEN`] for a personal access token;
+    /// absent for a session (password, SSO).
+    pub const LOGIN: &str = "login";
+    pub const LOGIN_ACCESS_TOKEN: &str = "access_token";
     pub const LAST_TEAM: &str = "last_team";
     pub const LAST_CHANNEL: &str = "last_channel";
 }

@@ -10,7 +10,7 @@ use std::future::Future;
 
 use mm_api::{ApiError, Client, ClientOptions, LoginRequest, LoginResponse, ServerUrl};
 use mm_model::error::ids as error_ids;
-use mm_model::{ClientConfig, ServerVersion};
+use mm_model::{ClientConfig, ServerVersion, SessionToken};
 
 /// What the login screen needs to know about a server.
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +178,26 @@ impl Auth {
         async move { task.await.expect("login task") }
     }
 
+    /// Checks a personal access token with `GET /users/me` (M8 step 1). The answer carries
+    /// the token as the session's, as a password login's would.
+    pub fn log_in_with_token(
+        &self,
+        server: ServerUrl,
+        token: SessionToken,
+    ) -> impl Future<Output = Result<LoginResponse, AuthError>> + Send + use<> {
+        let options = self.options();
+        let task = self.runtime.spawn(async move {
+            let client = Client::new(server, options)
+                .map_err(|error| AuthError::from_api(&error))?
+                .with_token(token.clone());
+            match client.me().await {
+                Ok(user) => Ok(LoginResponse { user, token }),
+                Err(error) => Err(token_error(&error)),
+            }
+        });
+        async move { task.await.expect("token login task") }
+    }
+
     fn options(&self) -> ClientOptions {
         ClientOptions {
             user_agent: self.user_agent.clone(),
@@ -224,6 +244,20 @@ async fn probe(url: ServerUrl, options: ClientOptions) -> Result<ServerInfo, Api
         version: client.version(),
         sign_in: SignInOptions::from_config(&config),
     })
+}
+
+/// A refused access token: the server only says 401, whether the token is mistyped, revoked
+/// or the server has access tokens turned off.
+fn token_error(error: &ApiError) -> AuthError {
+    if error.is_session_expired() {
+        return AuthError {
+            message: "The server doesn't accept this access token. It may be mistyped or \
+                      revoked, or access tokens are turned off on this server."
+                .to_owned(),
+            needs_mfa: false,
+        };
+    }
+    AuthError::from_api(error)
 }
 
 fn probe_error(error: &ApiError) -> AuthError {

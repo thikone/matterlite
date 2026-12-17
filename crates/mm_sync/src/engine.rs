@@ -383,6 +383,12 @@ impl Engine {
         if let Some(writer) = &self.writer {
             let mut ops: Vec<Op> = expired.into_iter().map(Op::PurgeChannel).collect();
             ops.push(Op::Kv(kv::LAST_USED.into(), Some(now_ms().to_string())));
+            ops.push(Op::Kv(
+                kv::LOGIN.into(),
+                self.config
+                    .access_token
+                    .then(|| kv::LOGIN_ACCESS_TOKEN.to_owned()),
+            ));
             let _ = writer.send(ops);
         }
         self.restore_outbox(outbox).await;
@@ -587,7 +593,9 @@ impl Engine {
                 Ok(Command::Shutdown) | Err(_) => return None,
                 Ok(Command::Logout { delete_data }) => {
                     self.logout = Some(delete_data);
-                    let _ = self.client.logout().await;
+                    if !self.config.access_token {
+                        let _ = self.client.logout().await;
+                    }
                     self.emit(Event::LoggedOut).await;
                     return None;
                 }
@@ -1748,9 +1756,12 @@ impl Engine {
                 }
             }
             Command::Logout { delete_data } => {
-                self.limiter.acquire().await;
-                if let Err(error) = self.client.logout().await {
-                    log::warn!("logout: {error}");
+                // An access token stays valid: it is revoked in the webapp, not here.
+                if !self.config.access_token {
+                    self.limiter.acquire().await;
+                    if let Err(error) = self.client.logout().await {
+                        log::warn!("logout: {error}");
+                    }
                 }
                 self.logout = Some(delete_data);
                 self.emit(Event::LoggedOut).await;

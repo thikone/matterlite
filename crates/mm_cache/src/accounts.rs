@@ -24,6 +24,8 @@ pub struct StoredAccount {
     pub last_used: Option<i64>,
     /// Posts not sent yet, listed before the data is deleted.
     pub unsent: usize,
+    /// The account logs in with a personal access token (M8 step 1).
+    pub access_token: bool,
 }
 
 /// Every account under `servers_dir` with a readable cache, most recently used first.
@@ -63,6 +65,7 @@ fn read_account(dir: &Path) -> Result<Option<StoredAccount>, CacheError> {
         serde_json::from_str(&me).map_err(|source| CacheError::Decode { what: "me", source })?;
     let server_url = get(&mut conn, kv::SERVER_URL)?;
     let last_used = get(&mut conn, kv::LAST_USED)?.and_then(|value| value.parse().ok());
+    let access_token = get(&mut conn, kv::LOGIN)?.as_deref() == Some(kv::LOGIN_ACCESS_TOKEN);
     let unsent = schema::outbox::table.count().get_result::<i64>(&mut conn)? as usize;
     Ok(Some(StoredAccount {
         dir: dir.to_owned(),
@@ -71,6 +74,7 @@ fn read_account(dir: &Path) -> Result<Option<StoredAccount>, CacheError> {
         size: dir_size(dir),
         last_used,
         unsent,
+        access_token,
     }))
 }
 

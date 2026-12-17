@@ -600,6 +600,42 @@ async fn logout_keeps_the_data_unless_asked() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_access_token_account_logs_out_without_the_server() {
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = EngineConfig::new(
+        ServerUrl::parse(&server.uri()).unwrap(),
+        SessionToken::new("token"),
+        dir.path().to_owned(),
+    );
+    config.access_token = true;
+    let engine = mm_sync::start(config);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    engine.send(Command::Logout { delete_data: false });
+    until(&engine, |event| *event == Event::Stopped).await;
+
+    let accounts = mm_cache::stored_accounts(dir.path());
+    assert!(
+        accounts[0].access_token,
+        "the account remembers its token kind"
+    );
+    let logouts = server
+        .received_requests()
+        .await
+        .unwrap()
+        .iter()
+        .filter(|request| request.url.path() == "/api/v4/users/logout")
+        .count();
+    assert_eq!(logouts, 0, "the token stays valid: no /users/logout");
+
+    // A password login to the same account forgets the kind.
+    let engine = start(&server, dir.path(), true);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    engine.shutdown();
+    assert!(!mm_cache::stored_accounts(dir.path())[0].access_token);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn offline_shows_the_cache_and_sends_nothing() {
     let server = server().await;
     let dir = tempfile::tempdir().unwrap();

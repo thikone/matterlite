@@ -115,6 +115,7 @@ fn an_expired_session_returns_to_the_login_with_the_account_filled_in() {
                     user: alice(),
                     token: SessionToken::new("secret-token"),
                 },
+                false,
                 ctx,
             )
         });

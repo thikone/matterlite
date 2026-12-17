@@ -73,6 +73,9 @@ pub struct EngineConfig {
     /// and drop every command that needs the server (`MATTERLITE_OFFLINE=1`, for trying a
     /// copy of real data without touching its server).
     pub offline: bool,
+    /// `token` is a personal access token: logging out forgets it without `/users/logout`,
+    /// which would only end the session the token made on its last use (M8 step 1).
+    pub access_token: bool,
 }
 
 /// The eager sync (MatterLite.md §8.5, Settings → Offline & sync).
@@ -158,6 +161,7 @@ impl EngineConfig {
             sense_models: None,
             sense_llm: None,
             offline: false,
+            access_token: false,
         }
     }
 }

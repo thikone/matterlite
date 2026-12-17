@@ -2289,6 +2289,14 @@ impl RootView {
              at once. Delete them to free the space or when this computer isn't yours."
                 .to_owned(),
         );
+        if active.access_token {
+            lines.push(
+                "You signed in with a personal access token. Logging out removes it from this \
+                 computer; it stays valid on the server until you revoke it in the web app \
+                 (Profile › Security)."
+                    .to_owned(),
+            );
+        }
         let busy = active.logging_out;
         let (sync_label, sync_action) = if active.sync.paused {
             ("Resume sync", RootAction::ResumeSync)

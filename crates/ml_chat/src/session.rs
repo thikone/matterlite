@@ -60,6 +60,8 @@ pub struct Active {
     /// [`Session::resolve_server_change`].
     pub server_changed: bool,
     pub logging_out: bool,
+    /// Signed in with a personal access token (M8 step 1): logging out only forgets it.
+    pub access_token: bool,
     /// Things to tell the user once (a damaged cache moved aside, a token that couldn't be
     /// saved).
     pub notices: Vec<String>,
@@ -300,6 +302,15 @@ fn models_dir() -> Option<PathBuf> {
 /// ([`mm_sync::EngineConfig::offline`]).
 fn offline() -> bool {
     std::env::var("MATTERLITE_OFFLINE").is_ok_and(|value| value == "1")
+}
+
+/// What an engine starts with: the server, the user and the token.
+struct Login {
+    server: ServerUrl,
+    user: User,
+    token: mm_model::SessionToken,
+    /// `token` is a personal access token.
+    access_token: bool,
 }
 
 pub struct Session {
@@ -619,20 +630,25 @@ impl Session {
         log::info!("opening account {id} on {}", server.as_str());
         self.start(
             id,
-            server,
-            account.user.clone(),
-            mm_model::SessionToken::new(token),
+            Login {
+                server,
+                user: account.user.clone(),
+                token: mm_model::SessionToken::new(token),
+                access_token: account.access_token,
+            },
             Vec::new(),
             ctx,
         );
         true
     }
 
-    /// After a successful login: stores the token and starts the engine.
+    /// After a successful login: stores the token and starts the engine. `access_token`: the
+    /// token is a personal access token, not a session's.
     pub fn sign_in(
         &mut self,
         server: ServerUrl,
         response: LoginResponse,
+        access_token: bool,
         ctx: &mut ModelContext<Self>,
     ) {
         let id = mm_cache::account_id(server.as_str(), &response.user.id);
@@ -649,7 +665,17 @@ impl Session {
             );
         }
         log::info!("signed in as account {id} on {}", server.as_str());
-        self.start(id, server, response.user, response.token, notices, ctx);
+        self.start(
+            id,
+            Login {
+                server,
+                user: response.user,
+                token: response.token,
+                access_token,
+            },
+            notices,
+            ctx,
+        );
     }
 
     /// Logs out (the engine revokes the session); the local data stays unless `delete_data`.
@@ -717,15 +743,20 @@ impl Session {
     fn start(
         &mut self,
         account_id: String,
-        server: ServerUrl,
-        user: User,
-        token: mm_model::SessionToken,
+        login: Login,
         notices: Vec<String>,
         ctx: &mut ModelContext<Self>,
     ) {
+        let Login {
+            server,
+            user,
+            token,
+            access_token,
+        } = login;
         self.stop_engine();
         let mut config = EngineConfig::new(server.clone(), token, self.servers_dir.clone());
         config.offline = offline();
+        config.access_token = access_token;
         // Settings aren't registered in every app (tests): the default then.
         let method = if ctx.has_singleton_model::<crate::settings::SenseSettings>() {
             *settings::Setting::value(&crate::settings::SenseSettings::as_ref(ctx).method)
@@ -777,6 +808,7 @@ impl Session {
             sync: SyncStatus::default(),
             server_changed: false,
             logging_out: false,
+            access_token,
             notices,
             last_error: None,
             account_dir,
@@ -984,7 +1016,13 @@ impl Session {
                     .secure_storage()
                     .remove_value(&token_key(&active.account_id));
                 let notice = (!active.logging_out).then(|| {
-                    "Your session ended (it expired or was revoked). Log in again.".to_owned()
+                    if active.access_token {
+                        "The server no longer accepts your access token (it was revoked or \
+                         expired). Log in again."
+                            .to_owned()
+                    } else {
+                        "Your session ended (it expired or was revoked). Log in again.".to_owned()
+                    }
                 });
                 let signed_out = SignedOut {
                     notice,
