@@ -1878,7 +1878,7 @@ and version resource.
 
 ## 18. Roadmap
 
-Done: M0 to M7 (each `Mn.md` records its steps as built). Next: M8.
+Done: M0 to M7 (each `Mn.md` records its steps as built). In progress: M8 ([`M8.md`](M8.md)).
 
 | Milestone | Content |
 |---|---|
