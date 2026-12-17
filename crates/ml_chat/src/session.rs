@@ -110,6 +110,20 @@ impl Active {
         self.ui_state.get(key).map(String::as_str)
     }
 
+    /// The account's store.
+    pub fn store(&self) -> &SharedStore {
+        self.engine.store()
+    }
+
+    /// The server without its scheme, as the account menu and notifications name it.
+    pub fn server_name(&self) -> &str {
+        let server = self.server.as_str();
+        server
+            .split_once("://")
+            .map_or(server, |(_, rest)| rest)
+            .trim_end_matches('/')
+    }
+
     /// The account's unread mentions and messages (the account menu's mark).
     pub fn unread(&self) -> mm_store::AppUnread {
         self.engine
@@ -176,8 +190,15 @@ pub enum FileEvent {
 pub enum SessionEvent {
     /// Signed in or out.
     StateChanged,
-    /// A new post gives me a desktop notification (`RootView` shows it).
-    Notify(Box<mm_store::Notification>),
+    /// A new post gives me a desktop notification (`RootView` shows it), in this account,
+    /// shown or not (M8 step 2c).
+    Notify {
+        account: String,
+        notification: Box<mm_store::Notification>,
+    },
+    /// A background account's unread counts may have changed: the app's badge adds up all
+    /// accounts.
+    BackgroundUnread,
     /// A slash command ran, or why not (`mm_sync::Event::CommandDone`).
     CommandDone {
         channel: mm_model::ChannelId,
@@ -1120,7 +1141,11 @@ impl Session {
                 result,
             }),
             Event::Notify(notification) => {
-                ctx.emit(SessionEvent::Notify(notification));
+                let account = active.account_id.clone();
+                ctx.emit(SessionEvent::Notify {
+                    account,
+                    notification,
+                });
             }
             Event::PostActionDone {
                 post,
@@ -1220,7 +1245,22 @@ impl Session {
     fn on_background_event(&mut self, index: usize, event: Event, ctx: &mut ModelContext<Self>) {
         let active = &mut self.running[index];
         match event {
-            Event::Hydrated => active.hydrated = true,
+            Event::Hydrated => {
+                active.hydrated = true;
+                ctx.emit(SessionEvent::BackgroundUnread);
+            }
+            Event::Notify(notification) => {
+                let account = active.account_id.clone();
+                ctx.emit(SessionEvent::Notify {
+                    account,
+                    notification,
+                });
+            }
+            Event::Changed(deltas) => {
+                if deltas.iter().any(affects_unread) {
+                    ctx.emit(SessionEvent::BackgroundUnread);
+                }
+            }
             Event::Ready { .. } => {
                 active.hydrated = true;
                 active.ready = true;
@@ -1230,8 +1270,12 @@ impl Session {
                 {
                     active.user = User::clone(me);
                 }
+                ctx.emit(SessionEvent::BackgroundUnread);
             }
-            Event::Resynced => active.ready = true,
+            Event::Resynced => {
+                active.ready = true;
+                ctx.emit(SessionEvent::BackgroundUnread);
+            }
             Event::ServerChanged => active.server_changed = true,
             Event::CacheMovedAside(path) => active.notices.push(format!(
                 "The local cache was damaged and has been moved aside ({}). It is being rebuilt \
@@ -1348,6 +1392,20 @@ fn stop(active: Active) {
     let _ = std::thread::Builder::new()
         .name("engine shutdown".into())
         .spawn(move || engine.shutdown());
+}
+
+/// A store change that can change unread counts (the app's badge, the account menu's marks).
+pub(crate) fn affects_unread(delta: &StoreDelta) -> bool {
+    matches!(
+        delta,
+        StoreDelta::ChannelChanged(_)
+            | StoreDelta::MemberChanged(_)
+            | StoreDelta::ChannelRemoved(_)
+            | StoreDelta::MarkedRead { .. }
+            | StoreDelta::ThreadCountsChanged(_)
+            | StoreDelta::CrtChanged
+            | StoreDelta::UserChanged(_)
+    )
 }
 
 /// How often typing entries are checked for expiry.

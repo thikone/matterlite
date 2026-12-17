@@ -86,7 +86,8 @@ pub fn shutdown(app: &mut warpui::AppContext) {
 }
 
 /// A desktop notification was clicked (`AppCallbacks::on_notification_clicked`): its chat or
-/// thread opens, if it belongs to the account signed in.
+/// thread opens, in its account (shown first if it wasn't, M8 step 2c). A notification of an
+/// account no longer signed in does nothing.
 pub fn notification_clicked(
     response: warpui::notification::NotificationResponse,
     app: &mut warpui::AppContext,
@@ -96,10 +97,7 @@ pub fn notification_clicked(
         return;
     };
     Session::handle(app).update(app, |session, ctx| {
-        if session
-            .active()
-            .is_some_and(|active| active.account_id == target.account)
-        {
+        if session.show(&target.account, ctx) {
             ctx.emit(SessionEvent::NotificationClicked(target));
         }
     });

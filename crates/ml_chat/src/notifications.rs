@@ -45,11 +45,13 @@ impl Target {
 }
 
 /// The OS notification: the title, the body with its Markdown rendered to plain text, the
-/// target as its data, and sound when it's on.
+/// target as its data, and sound when it's on. `server` names the account's server in the
+/// title, for an account that isn't shown (M8 step 2c).
 pub fn user_notification(
     store: &Store,
     account: &str,
     notification: &Notification,
+    server: Option<&str>,
 ) -> UserNotification {
     let team = store
         .channels
@@ -65,8 +67,12 @@ pub fn user_notification(
     if body.chars().count() > MAX_BODY_CHARS {
         body = body.chars().take(MAX_BODY_CHARS - 1).collect::<String>() + "…";
     }
+    let title = match server {
+        Some(server) => format!("{} · {server}", notification.title),
+        None => notification.title.clone(),
+    };
     UserNotification::new_with_sound(
-        notification.title.clone(),
+        title,
         body,
         Some(Target::new(account, notification).encode()),
         notification.sound.is_some(),

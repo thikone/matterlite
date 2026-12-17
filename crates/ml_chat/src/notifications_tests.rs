@@ -34,6 +34,7 @@ fn the_body_is_plain_text_and_the_target_rides_along() {
         &store(),
         "acct",
         &notification("**Deploy** done, see [the log](https://example.com) `ok`"),
+        None,
     );
     assert_eq!(shown.title(), "Dev");
     assert_eq!(shown.body(), "@bob: Deploy done, see the log ok");
@@ -54,7 +55,7 @@ fn the_body_is_plain_text_and_the_target_rides_along() {
 fn long_bodies_are_cut_and_silent_ones_stay_silent() {
     let mut quiet = notification(&"word ".repeat(200));
     quiet.sound = None;
-    let shown = user_notification(&store(), "acct", &quiet);
+    let shown = user_notification(&store(), "acct", &quiet, None);
     assert_eq!(shown.body().chars().count(), MAX_BODY_CHARS);
     assert!(shown.body().ends_with('…'));
     assert!(!shown.play_sound());
@@ -64,7 +65,12 @@ fn long_bodies_are_cut_and_silent_ones_stay_silent() {
 fn a_thread_reply_targets_its_thread() {
     let mut reply = notification("ok");
     reply.thread = "root1".into();
-    let shown = user_notification(&store(), "acct", &reply);
+    let shown = user_notification(&store(), "acct", &reply, Some("chat.example.com"));
+    assert_eq!(
+        shown.title(),
+        "Dev · chat.example.com",
+        "another account's server"
+    );
     let target = Target::decode(shown.data().unwrap()).unwrap();
     assert_eq!(target.thread, PostId::from("root1"));
     assert_eq!(Target::decode("not json"), None);

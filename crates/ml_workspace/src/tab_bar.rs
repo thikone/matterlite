@@ -136,6 +136,9 @@ pub struct AccountBadge {
     pub initials: String,
     pub tooltip: String,
     pub status: ConnectionStatus,
+    /// The other signed-in accounts' unread mark, drawn at the button's top right (M8 step
+    /// 2c).
+    pub others: AccountMark,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -944,6 +947,11 @@ fn render_account_button(
     let theme = appearance.theme().clone();
     let font = appearance.ui_font_family();
     let initials = badge.initials.clone();
+    let others = match badge.others {
+        AccountMark::Count(_) => Some(theme.ui_error_color()),
+        AccountMark::Dot => Some(theme.main_text_color(theme.background()).into_solid()),
+        AccountMark::None => None,
+    };
     let dot_color = match badge.status {
         ConnectionStatus::Online => theme.terminal_colors().normal.green,
         ConnectionStatus::Connecting => theme.terminal_colors().normal.yellow,
@@ -992,6 +1000,26 @@ fn render_account_button(
                     ChildAnchor::BottomRight,
                 ),
             );
+        if let Some(color) = others {
+            stack.add_positioned_child(
+                ConstrainedBox::new(
+                    Container::new(Empty::new().finish())
+                        .with_background_color(color)
+                        .with_border(Border::all(1.5).with_border_fill(theme.background()))
+                        .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+                        .finish(),
+                )
+                .with_width(STATUS_DOT_SIZE)
+                .with_height(STATUS_DOT_SIZE)
+                .finish(),
+                OffsetPositioning::offset_from_parent(
+                    vec2f(1., -1.),
+                    ParentOffsetBounds::Unbounded,
+                    ParentAnchor::TopRight,
+                    ChildAnchor::TopRight,
+                ),
+            );
+        }
         if state.is_hovered() {
             stack.add_positioned_overlay_child(
                 tooltip,

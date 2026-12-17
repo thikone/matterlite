@@ -297,7 +297,14 @@ impl RootView {
                 }
             }
             SessionEvent::Upload(event) => me.on_version_upload(event, ctx),
-            SessionEvent::Notify(notification) => me.show_notification(notification, ctx),
+            SessionEvent::Notify {
+                account,
+                notification,
+            } => me.show_notification(account, notification, ctx),
+            SessionEvent::BackgroundUnread => {
+                me.update_app_badge(ctx);
+                me.on_status_changed(ctx);
+            }
             SessionEvent::NotificationClicked(target) => me.open_target(target.clone(), ctx),
             SessionEvent::OpenDialog(request) => me.open_interactive(request.clone(), ctx),
             SessionEvent::DialogSubmitted {
@@ -333,18 +340,7 @@ impl RootView {
                 }) {
                     me.update_activity_badge(ctx);
                 }
-                if deltas.iter().any(|delta| {
-                    matches!(
-                        delta,
-                        StoreDelta::ChannelChanged(_)
-                            | StoreDelta::MemberChanged(_)
-                            | StoreDelta::ChannelRemoved(_)
-                            | StoreDelta::MarkedRead { .. }
-                            | StoreDelta::ThreadCountsChanged(_)
-                            | StoreDelta::CrtChanged
-                            | StoreDelta::UserChanged(_)
-                    )
-                }) {
+                if deltas.iter().any(crate::session::affects_unread) {
                     me.update_app_badge(ctx);
                 }
             }
@@ -1474,28 +1470,33 @@ impl RootView {
 
     /// A desktop notification for a new post, unless this window is focused on its chat (or
     /// its thread, for a reply under CRT) or notifications are off.
+    /// A desktop notification for a new post in `account`: the shown account's are skipped
+    /// while its chat is in view; another account's name its server.
     fn show_notification(
         &mut self,
+        account: &str,
         notification: &mm_store::Notification,
         ctx: &mut ViewContext<Self>,
     ) {
         if !*ChatSettings::as_ref(ctx).desktop_notifications {
             return;
         }
-        if !notification.forced && self.looking_at(notification, ctx) {
+        let session = Session::as_ref(ctx);
+        let shown = session
+            .active()
+            .is_some_and(|active| active.account_id == account);
+        if shown && !notification.forced && self.looking_at(notification, ctx) {
             return;
         }
-        let session = Session::as_ref(ctx);
-        let Some(account) = session.active().map(|active| active.account_id.clone()) else {
+        let Some(active) = session
+            .running()
+            .find(|active| active.account_id == account)
+        else {
             return;
         };
-        let Some(content) = session.store().and_then(|store| {
-            let store = store.read().ok()?;
-            Some(crate::notifications::user_notification(
-                &store,
-                &account,
-                notification,
-            ))
+        let server = (!shown).then(|| active.server_name());
+        let Some(content) = active.store().read().ok().map(|store| {
+            crate::notifications::user_notification(&store, account, notification, server)
         }) else {
             return;
         };
@@ -1839,10 +1840,14 @@ impl RootView {
     fn update_app_badge(&mut self, ctx: &mut ViewContext<Self>) {
         use warpui::SingletonEntity as _;
         use warpui::platform::UnreadBadge;
-        let app = Session::as_ref(ctx)
-            .store()
-            .and_then(|store| Some(store.read().ok()?.app_unread()))
-            .unwrap_or_default();
+        // Every signed-in account's, shown or not (M8 step 2c).
+        let app = Session::as_ref(ctx).running().map(Active::unread).fold(
+            mm_store::AppUnread::default(),
+            |sum, unread| mm_store::AppUnread {
+                mentions: sum.mentions + unread.mentions,
+                unread: sum.unread || unread.unread,
+            },
+        );
         let mark = if app.mentions > 0 {
             UnreadBadge::Count(u32::try_from(app.mentions).unwrap_or(u32::MAX))
         } else if app.unread {
@@ -2115,7 +2120,7 @@ impl RootView {
         let Some(active) = session.active() else {
             return;
         };
-        let badge = account_badge(active);
+        let badge = account_badge(active, session);
         let lines = status_lines(active, session);
         let connection = active.connection;
         let paused = active.sync.paused;
@@ -2680,15 +2685,10 @@ fn initials(user: &mm_model::User) -> String {
 fn account_entry(active: &Active, shown: Option<&str>) -> ml_workspace::AccountEntry {
     use ml_workspace::AccountMark;
     let unread = active.unread();
-    let server = active.server.as_str();
     ml_workspace::AccountEntry {
         initials: initials(&active.user),
         name: format!("@{}", active.user.username),
-        server: server
-            .split_once("://")
-            .map_or(server, |(_, rest)| rest)
-            .trim_end_matches('/')
-            .to_owned(),
+        server: active.server_name().to_owned(),
         mark: if unread.mentions > 0 {
             AccountMark::Count(u32::try_from(unread.mentions).unwrap_or(u32::MAX))
         } else if unread.unread {
@@ -2701,11 +2701,32 @@ fn account_entry(active: &Active, shown: Option<&str>) -> ml_workspace::AccountE
 }
 
 /// The account button: initials and a connection dot.
-fn account_badge(active: &Active) -> AccountBadge {
+fn account_badge(active: &Active, session: &Session) -> AccountBadge {
+    use ml_workspace::AccountMark;
     let user = &active.user;
+    let (mentions, unread) = session
+        .running()
+        .filter(|other| other.account_id != active.account_id)
+        .map(Active::unread)
+        .fold((0, false), |(mentions, unread), other| {
+            (mentions + other.mentions, unread || other.unread)
+        });
+    let mut tooltip = format!("@{} · {}", user.username, connection_text(active));
+    if mentions > 0 {
+        tooltip.push_str(&format!(" · {mentions} mentions in other accounts"));
+    } else if unread {
+        tooltip.push_str(" · unread in other accounts");
+    }
     AccountBadge {
         initials: initials(user),
-        tooltip: format!("@{} · {}", user.username, connection_text(active)),
+        tooltip,
+        others: if mentions > 0 {
+            AccountMark::Count(u32::try_from(mentions).unwrap_or(u32::MAX))
+        } else if unread {
+            AccountMark::Dot
+        } else {
+            AccountMark::None
+        },
         status: match active.connection {
             ConnectionState::Online => ConnectionStatus::Online,
             ConnectionState::Connecting => ConnectionStatus::Connecting,
