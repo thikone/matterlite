@@ -45,6 +45,8 @@ pub struct SignedOut {
 /// The running account.
 pub struct Active {
     pub account_id: String,
+    /// Which engine start this is: events of a replaced engine are ignored.
+    generation: u64,
     pub server: ServerUrl,
     pub user: User,
     engine: EngineHandle,
@@ -109,9 +111,10 @@ impl Active {
     }
 }
 
-pub enum SessionState {
-    SignedOut(SignedOut),
-    Active(Box<Active>),
+/// What the window shows: the login screen or the shown account.
+pub enum SessionState<'a> {
+    SignedOut(&'a SignedOut),
+    Active(&'a Active),
 }
 
 /// An upload, by its client id ([`SessionEvent::Upload`]).
@@ -316,7 +319,13 @@ struct Login {
 pub struct Session {
     auth: Auth,
     servers_dir: PathBuf,
-    state: SessionState,
+    /// The signed-in accounts, each with its engine running (M8 step 2): the shown one first,
+    /// then the others by when they were last shown.
+    running: Vec<Active>,
+    /// The login screen's prefill and notice while no account runs.
+    signed_out: SignedOut,
+    /// The window has the focus: the shown account's engine marks chats read only then.
+    window_focused: bool,
     accounts: Vec<StoredAccount>,
     /// Counts engines started, so events of a replaced engine are ignored.
     generation: u64,
@@ -330,7 +339,9 @@ impl Session {
         Self {
             auth: Auth::new(mm_api::default_user_agent()),
             servers_dir,
-            state: SessionState::SignedOut(SignedOut::default()),
+            running: Vec::new(),
+            signed_out: SignedOut::default(),
+            window_focused: true,
             accounts: Vec::new(),
             generation: 0,
             focus: HashMap::new(),
@@ -358,22 +369,73 @@ impl Session {
         }
     }
 
-    pub fn state(&self) -> &SessionState {
-        &self.state
+    pub fn state(&self) -> SessionState<'_> {
+        match self.active() {
+            Some(active) => SessionState::Active(active),
+            None => SessionState::SignedOut(&self.signed_out),
+        }
     }
 
+    /// The shown account.
     pub fn active(&self) -> Option<&Active> {
-        match &self.state {
-            SessionState::Active(active) => Some(active),
-            SessionState::SignedOut(_) => None,
-        }
+        self.running.first()
     }
 
     fn active_mut(&mut self) -> Option<&mut Active> {
-        match &mut self.state {
-            SessionState::Active(active) => Some(active),
-            SessionState::SignedOut(_) => None,
+        self.running.first_mut()
+    }
+
+    /// Every signed-in account, the shown one first.
+    pub fn running(&self) -> impl Iterator<Item = &Active> {
+        self.running.iter()
+    }
+
+    /// Shows a running account instead of the current one. False when it isn't running.
+    pub fn show(&mut self, account_id: &str, ctx: &mut ModelContext<Self>) -> bool {
+        let Some(index) = self
+            .running
+            .iter()
+            .position(|active| active.account_id == account_id)
+        else {
+            return false;
+        };
+        if index > 0 {
+            self.hide_shown();
+            let active = self.running.remove(index);
+            self.running.insert(0, active);
+            self.on_shown(ctx);
         }
+        true
+    }
+
+    /// The window gained or lost the focus: the shown account's engine is told.
+    pub fn set_window_focused(&mut self, focused: bool) {
+        self.window_focused = focused;
+        self.send(Command::SetFocused(focused));
+    }
+
+    /// The shown account goes to the background: its engine marks nothing read and has no
+    /// chat open.
+    fn hide_shown(&mut self) {
+        if let Some(active) = self.running.first_mut() {
+            active.engine.send(Command::CloseChannel);
+            active.engine.send(Command::SetFocused(false));
+            active.typing = TypingUsers::default();
+            active.typing_timer = false;
+        }
+    }
+
+    /// The first running account was just shown: its engine learns the window's focus, the
+    /// UI rebuilds for it.
+    fn on_shown(&mut self, ctx: &mut ModelContext<Self>) {
+        let focused = self.window_focused;
+        if let Some(active) = self.running.first() {
+            log::info!("showing account {}", active.account_id);
+            active.engine.send(Command::SetFocused(focused));
+            active.engine.send(Command::MarkShown);
+        }
+        self.focus.clear();
+        ctx.emit(SessionEvent::StateChanged);
     }
 
     /// The shared store of the running account.
@@ -585,26 +647,35 @@ impl Session {
         ctx.emit(SessionEvent::StatusChanged);
     }
 
-    /// At launch: opens the most recently used account if its token is stored, otherwise
-    /// shows the login with that account filled in.
+    /// At launch: opens every account whose token is stored, showing the most recently used
+    /// of them; without any, shows the login with the most recent account filled in.
     pub fn restore(&mut self, ctx: &mut ModelContext<Self>) {
         self.accounts = mm_cache::stored_accounts(&self.servers_dir);
-        let Some(account) = self.accounts.first().cloned() else {
+        let Some(first) = self.accounts.first().cloned() else {
             return;
         };
-        if !self.continue_account(&account, ctx) {
-            self.state = SessionState::SignedOut(prefill(&account, None));
+        let mut shown = false;
+        for account in self.accounts.clone() {
+            shown |= self.open(&account, !shown, ctx);
+        }
+        if !shown {
+            self.signed_out = prefill(&first, None);
             ctx.emit(SessionEvent::StateChanged);
         }
     }
 
-    /// Opens a stored account with its saved token. False when there is no token (or no
-    /// server URL), so the user must log in.
+    /// Shows a stored account: the running one, else opened with its saved token. False when
+    /// there is no token (or no server URL), so the user must log in.
     pub fn continue_account(
         &mut self,
         account: &StoredAccount,
         ctx: &mut ModelContext<Self>,
     ) -> bool {
+        self.show(&account_id_of(&account.dir), ctx) || self.open(account, true, ctx)
+    }
+
+    /// Starts a stored account's engine with its saved token, shown or in the background.
+    fn open(&mut self, account: &StoredAccount, show: bool, ctx: &mut ModelContext<Self>) -> bool {
         let Some(server) = account
             .server_url
             .as_deref()
@@ -637,6 +708,7 @@ impl Session {
                 access_token: account.access_token,
             },
             Vec::new(),
+            show,
             ctx,
         );
         true
@@ -665,6 +737,15 @@ impl Session {
             );
         }
         log::info!("signed in as account {id} on {}", server.as_str());
+        // Signing in again to a running account replaces its engine (and token).
+        if let Some(index) = self
+            .running
+            .iter()
+            .position(|active| active.account_id == id)
+        {
+            stop(self.running.remove(index));
+        }
+        self.hide_shown();
         self.start(
             id,
             Login {
@@ -674,6 +755,7 @@ impl Session {
                 access_token,
             },
             notices,
+            true,
             ctx,
         );
     }
@@ -698,15 +780,15 @@ impl Session {
     }
 
     pub fn dismiss_notice(&mut self, ctx: &mut ModelContext<Self>) {
-        match &mut self.state {
-            SessionState::Active(active) => {
+        match self.active_mut() {
+            Some(active) => {
                 if active.notices.is_empty() {
                     return;
                 }
                 active.notices.remove(0);
             }
-            SessionState::SignedOut(signed_out) => {
-                if signed_out.notice.take().is_none() {
+            None => {
+                if self.signed_out.notice.take().is_none() {
                     return;
                 }
             }
@@ -717,8 +799,9 @@ impl Session {
     /// Deletes a stored account's local data and its saved token (login screen).
     pub fn delete_account(&mut self, dir: &Path, ctx: &mut ModelContext<Self>) {
         if self
-            .active()
-            .is_some_and(|active| self.servers_dir.join(&active.account_id) == dir)
+            .running
+            .iter()
+            .any(|active| self.servers_dir.join(&active.account_id) == dir)
         {
             return;
         }
@@ -730,21 +813,27 @@ impl Session {
         self.refresh_accounts(ctx);
     }
 
-    /// At quit: stops the engine, saving its state and flushing the cache.
+    /// At quit: stops every engine, saving its state and flushing its cache.
     pub fn shutdown(&mut self) {
-        if let SessionState::Active(active) = std::mem::replace(
-            &mut self.state,
-            SessionState::SignedOut(SignedOut::default()),
-        ) {
-            active.engine.shutdown();
+        let running = std::mem::take(&mut self.running);
+        // Each shutdown waits for its engine; they stop together.
+        let threads: Vec<_> = running
+            .into_iter()
+            .map(|active| std::thread::spawn(move || active.engine.shutdown()))
+            .collect();
+        for thread in threads {
+            let _ = thread.join();
         }
     }
 
+    /// Starts an account's engine: shown (the current account goes to the background) or in
+    /// the background.
     fn start(
         &mut self,
         account_id: String,
         login: Login,
         notices: Vec<String>,
+        show: bool,
         ctx: &mut ModelContext<Self>,
     ) {
         let Login {
@@ -753,7 +842,6 @@ impl Session {
             token,
             access_token,
         } = login;
-        self.stop_engine();
         let mut config = EngineConfig::new(server.clone(), token, self.servers_dir.clone());
         config.offline = offline();
         config.access_token = access_token;
@@ -796,8 +884,9 @@ impl Session {
             move |me, event, ctx| me.on_engine_event(generation, event, ctx),
             move |me, ctx| me.on_engine_gone(generation, ctx),
         );
-        self.state = SessionState::Active(Box::new(Active {
+        let active = Active {
             account_id,
+            generation,
             server,
             user,
             engine,
@@ -818,38 +907,69 @@ impl Session {
             ui_state,
             llm,
             llm_status: HashMap::new(),
-        }));
-        ctx.emit(SessionEvent::StateChanged);
-    }
-
-    /// Stops the running engine without waiting on the UI thread.
-    fn stop_engine(&mut self) {
-        if let SessionState::Active(active) = std::mem::replace(
-            &mut self.state,
-            SessionState::SignedOut(SignedOut::default()),
-        ) {
-            let engine = active.engine;
-            let _ = std::thread::Builder::new()
-                .name("engine shutdown".into())
-                .spawn(move || engine.shutdown());
+        };
+        if show {
+            self.hide_shown();
+            self.running.insert(0, active);
+            self.on_shown(ctx);
+        } else {
+            active.engine.send(Command::SetFocused(false));
+            self.running.push(active);
+            ctx.emit(SessionEvent::StatusChanged);
         }
     }
 
-    /// Back to the login screen.
-    fn end(&mut self, signed_out: SignedOut, ctx: &mut ModelContext<Self>) {
-        self.stop_engine();
+    /// An account's session ended (logout, a revoked session, a stopped engine): its engine
+    /// stops. The next running account is shown when it was the shown one, else the login
+    /// screen; `signed_out.notice` goes to whichever is shown.
+    fn end(&mut self, generation: u64, signed_out: SignedOut, ctx: &mut ModelContext<Self>) {
+        let Some(index) = self
+            .running
+            .iter()
+            .position(|active| active.generation == generation)
+        else {
+            return;
+        };
+        let ended = self.running.remove(index);
+        let label = format!("@{} on {}", ended.user.username, ended.server.as_str());
+        stop(ended);
         self.accounts = mm_cache::stored_accounts(&self.servers_dir);
-        self.state = SessionState::SignedOut(signed_out);
-        ctx.emit(SessionEvent::StateChanged);
+        let notice = signed_out
+            .notice
+            .clone()
+            .map(|notice| format!("{label}: {notice}"));
+        match self.running.first_mut() {
+            Some(next) => {
+                next.notices.extend(notice);
+                if index == 0 {
+                    self.on_shown(ctx);
+                } else {
+                    ctx.emit(SessionEvent::StatusChanged);
+                }
+            }
+            None => {
+                self.signed_out = signed_out;
+                ctx.emit(SessionEvent::StateChanged);
+            }
+        }
     }
 
     fn on_engine_event(&mut self, generation: u64, event: Event, ctx: &mut ModelContext<Self>) {
-        if generation != self.generation {
-            return;
-        }
-        let Some(active) = self.active_mut() else {
+        let Some(index) = self
+            .running
+            .iter()
+            .position(|active| active.generation == generation)
+        else {
+            if event == Event::Stopped {
+                self.on_engine_gone(generation, ctx);
+            }
             return;
         };
+        if index > 0 {
+            self.on_background_event(index, event, ctx);
+            return;
+        }
+        let active = &mut self.running[0];
         match event {
             Event::Hydrated => {
                 active.hydrated = true;
@@ -1030,7 +1150,7 @@ impl Session {
                     login_id: Some(active.user.username.clone()),
                 };
                 log::info!("logged out of account {}", active.account_id);
-                self.end(signed_out, ctx);
+                self.end(generation, signed_out, ctx);
             }
             Event::Error(message) => {
                 log::warn!("engine: {message}");
@@ -1038,6 +1158,74 @@ impl Session {
                 ctx.emit(SessionEvent::Error(message));
             }
             Event::Stopped => self.on_engine_gone(generation, ctx),
+        }
+    }
+
+    /// What a background account's engine reports: only its state is kept (connection, sync,
+    /// readiness, notices); what would change the screen waits until it is shown, which
+    /// redraws everything.
+    fn on_background_event(&mut self, index: usize, event: Event, ctx: &mut ModelContext<Self>) {
+        let active = &mut self.running[index];
+        match event {
+            Event::Hydrated => active.hydrated = true,
+            Event::Ready { .. } => {
+                active.hydrated = true;
+                active.ready = true;
+                active.was_ready = true;
+                if let Ok(store) = active.engine.store().read()
+                    && let Some(me) = store.users.get(&store.me)
+                {
+                    active.user = User::clone(me);
+                }
+            }
+            Event::Resynced => active.ready = true,
+            Event::ServerChanged => active.server_changed = true,
+            Event::CacheMovedAside(path) => active.notices.push(format!(
+                "The local cache was damaged and has been moved aside ({}). It is being rebuilt \
+                 from the server.",
+                path.display()
+            )),
+            Event::Connection(connection) => {
+                active.connection = connection;
+                active.ready = connection == ConnectionState::Online && active.was_ready;
+            }
+            Event::Sync(status) => active.sync = status,
+            Event::SenseLlm {
+                channel,
+                open,
+                error,
+            } => {
+                active.llm_status.insert(channel, (open, error));
+            }
+            Event::LoggedOut => {
+                let _ = ctx
+                    .secure_storage()
+                    .remove_value(&token_key(&active.account_id));
+                log::info!("logged out of background account {}", active.account_id);
+                let notice = (!active.logging_out)
+                    .then(|| "The session ended (it expired or was revoked).".to_owned());
+                let generation = active.generation;
+                self.end(
+                    generation,
+                    SignedOut {
+                        notice,
+                        ..SignedOut::default()
+                    },
+                    ctx,
+                );
+            }
+            Event::Error(message) => {
+                log::warn!(
+                    "engine of background account {}: {message}",
+                    active.account_id
+                );
+                active.last_error = Some(message);
+            }
+            Event::Stopped => {
+                let generation = active.generation;
+                self.on_engine_gone(generation, ctx);
+            }
+            _ => {}
         }
     }
 
@@ -1050,14 +1238,14 @@ impl Session {
             return;
         }
         active.typing_timer = true;
-        let generation = self.generation;
+        let generation = active.generation;
         let _ = ctx.spawn(
             async { warpui::r#async::Timer::after(TYPING_CHECK).await },
             move |me, _, ctx| {
-                if generation != me.generation {
-                    return;
-                }
-                let Some(active) = me.active_mut() else {
+                let Some(active) = me
+                    .active_mut()
+                    .filter(|active| active.generation == generation)
+                else {
                     return;
                 };
                 active.typing_timer = false;
@@ -1076,12 +1264,13 @@ impl Session {
         );
     }
 
-    /// The engine stopped without a logout (a fatal error).
+    /// An engine stopped without a logout (a fatal error).
     fn on_engine_gone(&mut self, generation: u64, ctx: &mut ModelContext<Self>) {
-        if generation != self.generation {
-            return;
-        }
-        let Some(active) = self.active() else {
+        let Some(active) = self
+            .running
+            .iter()
+            .find(|active| active.generation == generation)
+        else {
             // After a logout: the engine has now deleted the data if asked.
             self.refresh_accounts(ctx);
             return;
@@ -1096,10 +1285,16 @@ impl Session {
             server: Some(active.server.as_str().to_owned()),
             login_id: Some(active.user.username.clone()),
         };
-        // A later engine must not be confused with this one.
-        self.generation += 1;
-        self.end(signed_out, ctx);
+        self.end(generation, signed_out, ctx);
     }
+}
+
+/// Stops an account's engine without waiting on the UI thread.
+fn stop(active: Active) {
+    let engine = active.engine;
+    let _ = std::thread::Builder::new()
+        .name("engine shutdown".into())
+        .spawn(move || engine.shutdown());
 }
 
 /// How often typing entries are checked for expiry.

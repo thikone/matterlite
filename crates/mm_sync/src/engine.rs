@@ -382,7 +382,6 @@ impl Engine {
         self.use_cache(cache);
         if let Some(writer) = &self.writer {
             let mut ops: Vec<Op> = expired.into_iter().map(Op::PurgeChannel).collect();
-            ops.push(Op::Kv(kv::LAST_USED.into(), Some(now_ms().to_string())));
             ops.push(Op::Kv(
                 kv::LOGIN.into(),
                 self.config
@@ -567,7 +566,8 @@ impl Engine {
                 | Command::SenseReanalyse(_)
                 | Command::SenseCorrect { .. }
                 | Command::SenseLabels { .. }
-                | Command::SetUiState { .. }) => self.on_command(command).await,
+                | Command::SetUiState { .. }
+                | Command::MarkShown) => self.on_command(command).await,
                 // Downloaded files open; the others are refused.
                 Command::OpenFile(info) => self.open_file(*info).await,
                 _ => log::debug!("offline: a command for the server was dropped"),
@@ -1236,6 +1236,14 @@ impl Engine {
             Command::SenseLabels { channel, labels } => {
                 if let Some(sense) = &self.sense {
                     sense.send(sense::Request::Labels { channel, labels });
+                }
+            }
+            Command::MarkShown => {
+                if let Some(writer) = &self.writer {
+                    let _ = writer.send(vec![Op::Kv(
+                        kv::LAST_USED.into(),
+                        Some(now_ms().to_string()),
+                    )]);
                 }
             }
             Command::SetFocused(focused) => {

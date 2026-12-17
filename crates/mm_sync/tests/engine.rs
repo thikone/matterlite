@@ -1105,3 +1105,23 @@ async fn channel_bookmarks_are_loaded_and_changed() {
     drop(store);
     engine.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_a_shown_account_counts_as_used() {
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    engine.shutdown();
+    assert_eq!(
+        mm_cache::stored_accounts(dir.path())[0].last_used,
+        None,
+        "opened in the background: not used"
+    );
+
+    let engine = start(&server, dir.path(), true);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    engine.send(Command::MarkShown);
+    engine.shutdown();
+    assert!(mm_cache::stored_accounts(dir.path())[0].last_used.is_some());
+}

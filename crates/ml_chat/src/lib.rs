@@ -108,5 +108,5 @@ pub fn notification_clicked(
 /// The window became active or inactive: chats are marked read only while it is active.
 pub fn set_window_active(app: &mut warpui::AppContext, active: bool) {
     use warpui::SingletonEntity as _;
-    Session::as_ref(app).send(mm_sync::Command::SetFocused(active));
+    Session::handle(app).update(app, |session, _| session.set_window_focused(active));
 }

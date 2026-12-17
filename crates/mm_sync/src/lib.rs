@@ -177,6 +177,9 @@ pub enum Command {
     /// The window gained or lost focus; posts in the open channel mark it read only while
     /// focused.
     SetFocused(bool),
+    /// The account is shown (M8 step 2): its `last_used` time becomes now, which orders the
+    /// stored accounts and picks the one shown at the next start.
+    MarkShown,
     /// Marks the channel read now, also after it was marked unread by hand (`Esc`).
     MarkRead(ChannelId),
     /// Downloads a profile picture or custom emoji image into the account's folder unless it

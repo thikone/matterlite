@@ -141,3 +141,157 @@ fn an_expired_session_returns_to_the_login_with_the_account_filled_in() {
     });
     drop(server);
 }
+
+fn user(id: char, username: &str) -> User {
+    serde_json::from_value(json!({
+        "id": id.to_string().repeat(26),
+        "username": username,
+    }))
+    .unwrap()
+}
+
+/// A server that is down (503: its accounts keep retrying) and one that refuses every session
+/// after `refuse_after`.
+fn two_servers(refuse_after: Duration) -> (tokio::runtime::Runtime, MockServer, MockServer) {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let (down, refusing) = runtime.block_on(async {
+        let down = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(ResponseTemplate::new(503))
+            .mount(&down)
+            .await;
+        let refusing = MockServer::start().await;
+        Mock::given(wiremock::matchers::any())
+            .respond_with(
+                ResponseTemplate::new(401)
+                    .set_delay(refuse_after)
+                    .set_body_json(json!({
+                        "id": "api.context.session_expired.app_error",
+                        "message": "Invalid or expired session, please login again.",
+                        "status_code": 401,
+                    })),
+            )
+            .mount(&refusing)
+            .await;
+        (down, refusing)
+    });
+    (runtime, down, refusing)
+}
+
+fn sign_in(
+    session: &warpui::ModelHandle<Session>,
+    app: &mut App,
+    server: &MockServer,
+    user: User,
+) -> String {
+    let url = ServerUrl::parse(&server.uri()).unwrap();
+    let id = mm_cache::account_id(url.as_str(), &user.id);
+    session.update(app, |session, ctx| {
+        session.sign_in(
+            url,
+            LoginResponse {
+                user,
+                token: SessionToken::new("token"),
+            },
+            false,
+            ctx,
+        )
+    });
+    id
+}
+
+fn shown(session: &Session) -> Vec<String> {
+    session
+        .running()
+        .map(|active| active.user.username.clone())
+        .collect()
+}
+
+#[test]
+fn accounts_run_side_by_side_and_one_is_shown() {
+    let (_runtime, down, other) = two_servers(Duration::from_secs(5));
+    let servers_dir = tempfile::tempdir().unwrap();
+    App::test((), |mut app| async move {
+        app.add_singleton_model(|_| -> secure_storage::Model {
+            Box::new(MemoryStorage::default())
+        });
+        let dir = servers_dir.path().to_owned();
+        let session = app.add_singleton_model(move |_| Session::new(dir));
+        let alice = sign_in(&session, &mut app, &down, user('a', "alice"));
+        let bob = sign_in(&session, &mut app, &other, user('b', "bob"));
+        app.read(|ctx| {
+            let session = Session::as_ref(ctx);
+            assert_eq!(
+                shown(session),
+                ["bob", "alice"],
+                "the newest shown, alice still runs"
+            );
+            assert_eq!(session.active().unwrap().account_id, bob);
+        });
+
+        let shown_alice = session.update(&mut app, |session, ctx| session.show(&alice, ctx));
+        assert!(shown_alice);
+        app.read(|ctx| assert_eq!(shown(Session::as_ref(ctx)), ["alice", "bob"]));
+        assert!(!session.update(&mut app, |session, ctx| session.show("unknown", ctx)));
+
+        // Signing in again to a running account replaces it instead of adding one.
+        sign_in(&session, &mut app, &other, user('b', "bob"));
+        app.read(|ctx| assert_eq!(shown(Session::as_ref(ctx)), ["bob", "alice"]));
+    });
+}
+
+#[test]
+fn an_ended_session_shows_the_next_account_with_a_notice() {
+    let (_runtime, down, refusing) = two_servers(Duration::from_millis(200));
+    let servers_dir = tempfile::tempdir().unwrap();
+    App::test((), |mut app| async move {
+        app.add_singleton_model(|_| -> secure_storage::Model {
+            Box::new(MemoryStorage::default())
+        });
+        let dir = servers_dir.path().to_owned();
+        let session = app.add_singleton_model(move |_| Session::new(dir));
+        sign_in(&session, &mut app, &down, user('a', "alice"));
+        let bob = sign_in(&session, &mut app, &refusing, user('b', "bob"));
+
+        // Bob's (shown) session is refused: alice is shown, with the reason.
+        until(&app, |session| shown(session) == ["alice"]).await;
+        app.read(|ctx| {
+            let active = Session::as_ref(ctx).active().unwrap();
+            assert_eq!(active.notices.len(), 1);
+            assert!(
+                active.notices[0].starts_with("@bob on "),
+                "{}",
+                active.notices[0]
+            );
+            assert!(active.notices[0].contains("session ended"));
+        });
+        assert_eq!(stored_token(&app, &token_key(&bob)), None);
+    });
+}
+
+#[test]
+fn an_ended_background_session_leaves_the_shown_account_alone() {
+    let (_runtime, down, refusing) = two_servers(Duration::from_millis(200));
+    let servers_dir = tempfile::tempdir().unwrap();
+    App::test((), |mut app| async move {
+        app.add_singleton_model(|_| -> secure_storage::Model {
+            Box::new(MemoryStorage::default())
+        });
+        let dir = servers_dir.path().to_owned();
+        let session = app.add_singleton_model(move |_| Session::new(dir));
+        // Bob signs in, then carol: bob is in the background when his session is refused.
+        let bob = sign_in(&session, &mut app, &refusing, user('b', "bob"));
+        sign_in(&session, &mut app, &down, user('c', "carol"));
+
+        until(&app, |session| shown(session) == ["carol"]).await;
+        app.read(|ctx| {
+            let active = Session::as_ref(ctx).active().unwrap();
+            assert_eq!(active.user.username, "carol");
+            assert!(active.notices[0].starts_with("@bob on "));
+        });
+        assert_eq!(stored_token(&app, &token_key(&bob)), None);
+    });
+}
