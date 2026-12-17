@@ -260,6 +260,9 @@ pub enum SessionEvent {
     ),
     /// A chat's topic focus changed ([`Session::focus`]).
     FocusChanged(mm_model::ChannelId),
+    /// An `mmauth://` link arrived from the OS (M8 step 3a). It carries a session token:
+    /// never logged.
+    Link(ml_links::Link),
     Error(String),
 }
 
@@ -478,6 +481,12 @@ impl Session {
             self.on_shown(ctx);
         }
         true
+    }
+
+    /// An `mmauth://` link from the OS: passed on to whoever waits for one (the SSO login,
+    /// step 3b).
+    pub fn on_link(&mut self, link: ml_links::Link, ctx: &mut ModelContext<Self>) {
+        ctx.emit(SessionEvent::Link(link));
     }
 
     /// The window gained or lost the focus: the shown account's engine is told.

@@ -18,6 +18,7 @@ fuzzy_match.workspace = true
 log.workspace = true
 ml_editor.workspace = true
 ml_file_views.workspace = true
+ml_links.workspace = true
 ml_themes.workspace = true
 ml_workspace.workspace = true
 mm_api.workspace = true

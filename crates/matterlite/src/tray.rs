@@ -155,6 +155,11 @@ pub fn init(ctx: &mut AppContext) {
     tray.update(ctx, |tray, ctx| tray.sync(ctx));
 }
 
+/// Shows the window (also when it was closed to the tray) and brings the app to the front.
+pub fn bring_to_front(ctx: &mut AppContext) {
+    Tray::handle(ctx).update(ctx, |tray, ctx| tray.open_window(ctx));
+}
+
 /// Removes the icon before the app quits.
 pub fn shutdown(ctx: &mut AppContext) {
     Tray::handle(ctx).update(ctx, |tray, _| tray.icon = None);

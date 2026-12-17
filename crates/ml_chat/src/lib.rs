@@ -103,6 +103,12 @@ pub fn notification_clicked(
     });
 }
 
+/// An `mmauth://` link came from the OS (M8 step 3a); the session decides what it is for.
+pub fn link_received(link: ml_links::Link, app: &mut warpui::AppContext) {
+    use warpui::SingletonEntity as _;
+    Session::handle(app).update(app, |session, ctx| session.on_link(link, ctx));
+}
+
 /// The window became active or inactive: chats are marked read only while it is active.
 pub fn set_window_active(app: &mut warpui::AppContext, active: bool) {
     use warpui::SingletonEntity as _;

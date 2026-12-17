@@ -182,8 +182,10 @@ few `util/` files are extracted, as listed in §3.2).
   (`crates/matterlite/src/tray.rs`, `M7.md`).
 - **Taskbar / dock unread badge** — no API found. Windows: `ITaskbarList3::SetOverlayIcon`;
   macOS: `NSApp.dockTile.badgeLabel`; Linux: Unity LauncherEntry D-Bus (optional).
-- **Custom URL scheme** (later, for SSO) — Warp registers `warposs://` on Windows
-  (`app/src/app_services/windows/mod.rs`); copy and rename.
+- **Custom URL scheme** — built in M8 step 3a (`crates/ml_links`, `M8.md`): `mmauth://`
+  registered for the user (Windows registry, a Linux `.desktop` file with `xdg-mime`), and
+  a later process hands its link to the running one over a loopback port with two secrets
+  (own code, not Warp's `ipc` crate). macOS needs an app bundle for it.
 - **Animated GIF/WebP emoji and images** — check `warpui` `animated_images` example; may be
   sufficient.
 

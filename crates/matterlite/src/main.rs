@@ -5,6 +5,7 @@
 
 mod assets;
 mod config_watcher;
+mod links;
 mod settings_init;
 mod tray;
 
@@ -29,6 +30,18 @@ fn main() -> anyhow::Result<()> {
     if let Some(worker) = ml_extract::Worker::current_exe() {
         ml_extract::set_worker(worker);
     }
+    // `--register-links`: make this executable the handler of `mmauth://` links (done anyway
+    // when an SSO login starts), then stop.
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--register-links")) {
+        let exe = std::env::current_exe()?;
+        return ml_links::register(&exe).map_err(anyhow::Error::msg);
+    }
+    // A link from the OS (`mmauth://`, M8 step 3a): the running instance takes it, and this
+    // process stops before it logs anything.
+    let startup_link = match links::forward_from_args() {
+        Ok(()) => return Ok(()),
+        Err(link) => link,
+    };
     let log_dir = warp_core::paths::logs_dir();
     if let Err(err) = ml_logging::init(&log_dir) {
         // Without a log file, still log to stderr.
@@ -52,13 +65,17 @@ fn main() -> anyhow::Result<()> {
         on_resigned_active: Some(Box::new(|ctx| ml_chat::set_window_active(ctx, false))),
         // A desktop notification opens its chat or thread.
         on_notification_clicked: Some(Box::new(ml_chat::notification_clicked)),
+        // macOS hands a bundle's links here.
+        on_open_urls: Some(Box::new(links::open_urls)),
         // The maximize/restore button follows the window's state.
         on_window_resized: Some(Box::new(ml_workspace::window_resized)),
         // Saves the WebSocket resume state and flushes the cache; removes the tray icon (a
-        // process that exits with it leaves a dead icon behind on Windows).
+        // process that exits with it leaves a dead icon behind on Windows) and the file that
+        // tells later processes where to send links.
         on_will_terminate: Some(Box::new(|ctx| {
             ml_chat::shutdown(ctx);
             tray::shutdown(ctx);
+            ml_links::unpublish(&links::file());
         })),
         // Closing the window hides it in the tray when `window.close_to_tray` is on.
         on_should_close_window: Some(Box::new(tray::should_close_window)),
@@ -96,6 +113,7 @@ fn main() -> anyhow::Result<()> {
             ml_chat::RootView::new,
         );
         ml_chat::restore_session(ctx);
+        links::init(startup_link, ctx);
     })?;
     Ok(())
 }

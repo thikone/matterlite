@@ -4774,6 +4774,7 @@ dependencies = [
  "ml_chat",
  "ml_editor",
  "ml_extract",
+ "ml_links",
  "ml_logging",
  "ml_themes",
  "ml_workspace",
@@ -4959,6 +4960,7 @@ dependencies = [
  "log",
  "ml_editor",
  "ml_file_views",
+ "ml_links",
  "ml_themes",
  "ml_workspace",
  "mm_api",
@@ -5066,6 +5068,16 @@ dependencies = [
  "warp_util",
  "warpui",
  "warpui_extras",
+]
+
+[[package]]
+name = "ml_links"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rand 0.8.6",
+ "tempfile",
+ "winreg",
 ]
 
 [[package]]
