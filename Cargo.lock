@@ -5074,6 +5074,7 @@ dependencies = [
 name = "ml_links"
 version = "0.1.0"
 dependencies = [
+ "command",
  "log",
  "rand 0.8.6",
  "tempfile",

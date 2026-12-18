@@ -4,7 +4,8 @@
 //! for `x-scheme-handler/mmauth` with `xdg-mime` (freedesktop.org MIME applications).
 
 use std::path::{Path, PathBuf};
-use std::process::Command;
+
+use command::blocking::Command;
 
 const DESKTOP_FILE: &str = "matterlite-mmauth.desktop";
 

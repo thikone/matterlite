@@ -11,6 +11,9 @@ publish.workspace = true
 log.workspace = true
 rand.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+command.workspace = true
+
 [target.'cfg(windows)'.dependencies]
 winreg.workspace = true
 
