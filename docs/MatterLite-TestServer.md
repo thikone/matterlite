@@ -398,6 +398,44 @@ ssh andrew@ubuntu 'mmctl --local config set ServiceSettings.AllowedUntrustedInte
   kill $(pgrep -f "^python3 /tmp/mlt-dialog.py"); rm -f /tmp/mlt-dialog.py /tmp/mlt-dialog.log'
 ```
 
+**SSO login (M8 step 3b).** `script/test-server/gitlab-oauth-mock.py` is a mock GitLab OAuth
+provider: it approves every login at once as a throwaway user `ssotest`. Use it with the
+**Entry** server: a server offers GitLab only with the licence's OpenID feature, so the Team
+server never shows the button.
+- Log in at `http://ubuntu:8066`, the Entry server's Site URL. Through `https://ubuntu:8443`
+  the OAuth state cookie is set over HTTPS and isn't sent back to the Site URL over HTTP
+  ("Invalid state").
+- The browser reaches the mock at `ubuntu:8098`; the Entry container reaches it through the
+  Docker gateway, `172.18.0.1` (`docker inspect mm-entry`), which the server must be allowed
+  to call.
+
+```sh
+scp script/test-server/gitlab-oauth-mock.py andrew@ubuntu:/tmp/mlt-gitlab.py
+ssh andrew@ubuntu 'nohup python3 /tmp/mlt-gitlab.py > /tmp/mlt-gitlab.log 2>&1 &
+  E="sudo docker exec mm-entry mmctl --local"
+  $E config set GitLabSettings.Enable true; $E config set GitLabSettings.Id matterlite-test
+  $E config set GitLabSettings.Secret mock-secret
+  $E config set GitLabSettings.AuthEndpoint http://ubuntu:8098/oauth/authorize
+  $E config set GitLabSettings.TokenEndpoint http://172.18.0.1:8098/oauth/token
+  $E config set GitLabSettings.UserAPIEndpoint http://172.18.0.1:8098/api/v4/user
+  $E config set ServiceSettings.AllowedUntrustedInternalConnections 172.18.0.1'
+```
+
+Undo (the settings were all empty and `Enable` false):
+
+```sh
+ssh andrew@ubuntu 'E="sudo docker exec mm-entry mmctl --local"; $E user delete ssotest --confirm
+  for k in Id Secret AuthEndpoint TokenEndpoint UserAPIEndpoint; do $E config set GitLabSettings.$k ""; done
+  $E config set GitLabSettings.Enable false; $E config set ServiceSettings.AllowedUntrustedInternalConnections ""
+  kill $(pgrep -f "^python3 /tmp/mlt-gitlab.py"); rm -f /tmp/mlt-gitlab.py /tmp/mlt-gitlab.log'
+```
+
+Without a browser: start MatterLite with `MATTERLITE_NO_BROWSER=1` (it logs the page instead
+of opening it), then play the browser with `curl.exe -c jar -b jar` from that page through
+the redirects. The last page ("Authentication complete") holds the `mmauth://` link in its
+`meta refresh`; `Start-Process` hands it to Windows as a browser would. Don't print the link:
+it holds a session token.
+
 ## 9. Server configuration
 
 `setup.sh` changes these from the defaults (patched into `config.json`, so they stay editable
@@ -569,8 +607,9 @@ Neither is set up permanently.
 - **Team Edition, unlicensed.** No guest accounts, LDAP, SAML, announcement banners,
   compliance export, read-only channels, data retention, shared channels or other licensed
   features. The Entry server (§16) has most of them; the licensed tests that were open are recorded in §15.
-- **No SSO.** GitLab, Google, Office 365 and OpenID aren't configured; only e-mail/username
-  login works (`WebApp §3.4` can't be tested here).
+- **No SSO by default.** GitLab, Google, Office 365 and OpenID aren't configured. A mock GitLab
+  provider can be set up on the Entry server for a while (§8); Google, Office 365, OpenID and
+  SAML need a real identity provider.
 - **No e-mail.** Password reset and e-mail invites don't arrive (no SMTP). `RequireEmailVerification`
   is off.
 - **No push notifications** (no push proxy).

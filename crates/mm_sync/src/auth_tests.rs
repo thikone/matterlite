@@ -43,7 +43,8 @@ fn placeholder_names_the_enabled_methods() {
     assert_eq!(three.login_placeholder(), "Email, Username or Corp ID");
     let sso_only = SignInOptions::from_config(&config(&[("EnableSignUpWithGitLab", "true")]));
     assert!(!sso_only.password());
-    assert_eq!(sso_only.sso, ["GitLab"]);
+    let labels: Vec<_> = sso_only.sso.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels, ["GitLab"]);
 }
 
 #[test]
@@ -102,7 +103,8 @@ fn probe_reads_the_sign_in_options() {
         Some("12.2.0 (build 12.2.0)")
     );
     assert_eq!(info.sign_in.login_placeholder(), "Username");
-    assert_eq!(info.sign_in.sso, ["SAML"]);
+    let labels: Vec<_> = info.sign_in.sso.iter().map(|p| p.label.as_str()).collect();
+    assert_eq!(labels, ["SAML"]);
 }
 
 #[test]

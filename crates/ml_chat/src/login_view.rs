@@ -13,7 +13,7 @@ use ml_editor::{
 use mm_api::LoginRequest;
 use mm_cache::StoredAccount;
 use mm_model::SessionToken;
-use mm_sync::{AuthError, ServerInfo};
+use mm_sync::{AuthError, ServerInfo, SsoProvider};
 use ui_components::{Component as _, Options as _, button};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::Fill;
@@ -44,6 +44,10 @@ pub enum LoginAction {
     LogIn,
     /// From the credentials step to the access token's.
     UseToken,
+    /// Log in with this SSO provider (index in the server's list) in the browser.
+    Sso(usize),
+    /// Open the SSO page in the browser again.
+    OpenBrowser,
     OpenAccount(usize),
     AskDeleteAccount(usize),
     ConfirmDelete,
@@ -59,6 +63,18 @@ enum Stage {
     Mfa(ServerInfo),
     /// A personal access token instead of a login and password.
     Token(ServerInfo),
+    /// Waiting for the browser to hand back an SSO login (M8 step 3b).
+    Sso(Box<SsoWait>),
+}
+
+/// An SSO login going on in the browser.
+struct SsoWait {
+    info: ServerInfo,
+    provider: SsoProvider,
+    /// The page opened in the browser.
+    url: String,
+    /// Why the browser can't hand the login back by itself (the link must be pasted).
+    unregistered: Option<String>,
 }
 
 struct AccountRow {
@@ -74,6 +90,8 @@ pub struct LoginView {
     password_field: ViewHandle<EditorView>,
     mfa_field: ViewHandle<EditorView>,
     token_field: ViewHandle<EditorView>,
+    /// The `mmauth://` link from the browser's last page, pasted.
+    link_field: ViewHandle<EditorView>,
     /// After the server check, go to the access token's step (a stored account that used one).
     want_token: bool,
     busy: bool,
@@ -92,6 +110,8 @@ pub struct LoginView {
     back_button: button::Button,
     login_button: button::Button,
     token_button: button::Button,
+    sso_buttons: Vec<button::Button>,
+    browser_button: button::Button,
     cancel_adding_button: button::Button,
     confirm_delete_button: button::Button,
     cancel_delete_button: button::Button,
@@ -103,6 +123,7 @@ impl LoginView {
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
             SessionEvent::StateChanged => me.reset(ctx),
+            SessionEvent::Link(link) => me.finish_sso(link.expose().to_owned(), ctx),
             SessionEvent::StatusChanged => {
                 me.sync_accounts(ctx);
                 ctx.notify();
@@ -116,12 +137,14 @@ impl LoginView {
         let password_field = field("Password", true, ctx);
         let mfa_field = field("MFA code", false, ctx);
         let token_field = field("Access token", true, ctx);
+        let link_field = field("mmauth://callback?…", false, ctx);
         for (handle, action) in [
             (&server_field, LoginAction::Continue),
             (&login_field, LoginAction::LogIn),
             (&password_field, LoginAction::LogIn),
             (&mfa_field, LoginAction::LogIn),
             (&token_field, LoginAction::LogIn),
+            (&link_field, LoginAction::LogIn),
         ] {
             ctx.subscribe_to_view(handle, move |me, _, event, ctx| match event {
                 EditorEvent::Enter => me.handle_action(&action, ctx),
@@ -144,6 +167,7 @@ impl LoginView {
             password_field,
             mfa_field,
             token_field,
+            link_field,
             want_token: false,
             busy: false,
             error: None,
@@ -156,6 +180,8 @@ impl LoginView {
             back_button: Default::default(),
             login_button: Default::default(),
             token_button: Default::default(),
+            sso_buttons: Vec::new(),
+            browser_button: Default::default(),
             cancel_adding_button: Default::default(),
             confirm_delete_button: Default::default(),
             cancel_delete_button: Default::default(),
@@ -178,15 +204,21 @@ impl LoginView {
             SessionState::SignedOut(signed_out) => signed_out.clone(),
             SessionState::Active(_) => Default::default(),
         };
-        if let Some(server) = prefill.server {
-            set_text(&self.server_field, &server, ctx);
-        }
-        if let Some(login_id) = prefill.login_id {
-            set_text(&self.login_field, &login_id, ctx);
-        }
+        // An account being added starts empty, not with the last server typed.
+        set_text(
+            &self.server_field,
+            prefill.server.as_deref().unwrap_or(""),
+            ctx,
+        );
+        set_text(
+            &self.login_field,
+            prefill.login_id.as_deref().unwrap_or(""),
+            ctx,
+        );
         clear(&self.password_field, ctx);
         clear(&self.mfa_field, ctx);
         clear(&self.token_field, ctx);
+        clear(&self.link_field, ctx);
         ctx.focus(&self.server_field);
         ctx.notify();
     }
@@ -231,6 +263,7 @@ impl LoginView {
             Stage::Credentials(_) => &self.password_field,
             Stage::Mfa(_) => &self.mfa_field,
             Stage::Token(_) => &self.token_field,
+            Stage::Sso(_) => &self.link_field,
         };
         ctx.focus(field);
     }
@@ -264,11 +297,19 @@ impl LoginView {
                     me.login_field.update(ctx, |editor, ctx| {
                         editor.set_placeholder_text(placeholder, ctx)
                     });
+                    me.sso_buttons = info
+                        .sign_in
+                        .sso
+                        .iter()
+                        .map(|_| Default::default())
+                        .collect();
                     if std::mem::take(&mut me.want_token) {
                         me.stage = Stage::Token(info);
                     } else {
-                        if !info.sign_in.password() {
-                            me.error = Some(no_password_login(&info));
+                        if !info.sign_in.password() && info.sign_in.sso.is_empty() {
+                            me.error = Some(
+                                "This server doesn't allow logging in with a password.".into(),
+                            );
                         }
                         me.stage = Stage::Credentials(info);
                     }
@@ -287,6 +328,15 @@ impl LoginView {
             Stage::Token(info) => {
                 let server = info.url.clone();
                 return self.log_in_with_token(server, ctx);
+            }
+            Stage::Sso(_) => {
+                let link = text(&self.link_field, ctx);
+                if link.trim().is_empty() {
+                    self.error = Some("Paste the link from the browser's last page.".to_owned());
+                    ctx.notify();
+                    return;
+                }
+                return self.finish_sso(link, ctx);
             }
             Stage::Server => return,
         };
@@ -378,6 +428,95 @@ impl LoginView {
                     me.error = Some(error.message);
                     me.focus(ctx);
                 }
+            }
+            ctx.notify();
+        });
+        ctx.notify();
+    }
+
+    /// Starts an SSO login: makes this executable the handler of `mmauth://` links, opens the
+    /// server's page in the browser and waits for the link (or for it to be pasted).
+    fn start_sso(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        let Stage::Credentials(info) = &self.stage else {
+            return;
+        };
+        let Some(provider) = info.sign_in.sso.get(index).cloned() else {
+            return;
+        };
+        let info = info.clone();
+        let url = provider.login_url(&info.url);
+        let unregistered = std::env::current_exe()
+            .map_err(|error| error.to_string())
+            .and_then(|exe| ml_links::register(&exe))
+            .err();
+        if let Some(reason) = &unregistered {
+            log::warn!("sso: links can't come back by themselves ({reason})");
+        }
+        self.error = None;
+        clear(&self.link_field, ctx);
+        self.stage = Stage::Sso(Box::new(SsoWait {
+            info,
+            provider,
+            url,
+            unregistered,
+        }));
+        self.open_browser(ctx);
+        self.focus(ctx);
+        ctx.notify();
+    }
+
+    /// Opens the waiting SSO login's page. `MATTERLITE_NO_BROWSER=1` logs it instead (the page
+    /// holds no secret), for testing without a browser.
+    fn open_browser(&mut self, ctx: &mut ViewContext<Self>) {
+        let Stage::Sso(wait) = &self.stage else {
+            return;
+        };
+        if std::env::var("MATTERLITE_NO_BROWSER").is_ok_and(|value| value == "1") {
+            log::info!("sso: open {}", wait.url);
+        } else {
+            ctx.open_url(&wait.url);
+        }
+    }
+
+    /// The link the browser handed back (or that was pasted) for the waiting SSO login: its
+    /// session is checked and signed in. Links while no SSO login waits are ignored.
+    fn finish_sso(&mut self, link: String, ctx: &mut ViewContext<Self>) {
+        let Stage::Sso(wait) = &self.stage else {
+            log::info!("sso: a login link arrived, but no SSO login waits for one");
+            return;
+        };
+        if self.busy {
+            return;
+        }
+        let server = wait.info.url.clone();
+        let token = match mm_sync::sso::callback_token(&link, &server) {
+            Ok(token) => token,
+            Err(error) => {
+                // The link is no use, and it may hold a token.
+                clear(&self.link_field, ctx);
+                self.error = Some(error.message);
+                ctx.notify();
+                return;
+            }
+        };
+        self.busy = true;
+        self.error = None;
+        self.request += 1;
+        let id = self.request;
+        let future = Session::as_ref(ctx)
+            .auth()
+            .log_in_with_sso(server.clone(), token);
+        ctx.spawn(future, move |me, result, ctx| {
+            if me.request != id {
+                return;
+            }
+            me.busy = false;
+            clear(&me.link_field, ctx);
+            match result {
+                Ok(response) => Session::handle(ctx).update(ctx, |session, ctx| {
+                    session.sign_in(server, response, false, ctx)
+                }),
+                Err(error) => me.error = Some(error.message),
             }
             ctx.notify();
         });
@@ -497,6 +636,24 @@ impl LoginView {
             children.push(self.render_field(None, &self.login_field, appearance));
             children.push(self.render_field(None, &self.password_field, appearance));
         }
+        for (index, (provider, button)) in
+            info.sign_in.sso.iter().zip(&self.sso_buttons).enumerate()
+        {
+            children.push(button.render(
+                appearance,
+                button::Params {
+                    content: button::Content::Label(provider.label.clone().into()),
+                    theme: &button::themes::Secondary,
+                    options: button::Options {
+                        disabled: self.busy,
+                        on_click: Some(Box::new(move |ctx, _, _| {
+                            ctx.dispatch_typed_action(LoginAction::Sso(index))
+                        })),
+                        ..button::Options::default(appearance)
+                    },
+                },
+            ));
+        }
         children.push(
             Flex::row()
                 .with_child(self.token_button.render(
@@ -569,6 +726,59 @@ impl LoginView {
                 appearance,
             ),
         ]
+    }
+
+    fn render_sso_stage(&self, wait: &SsoWait, appearance: &Appearance) -> Vec<Box<dyn Element>> {
+        let mut children = vec![
+            self.render_server_line(&wait.info, appearance),
+            self.render_text(
+                format!(
+                    "Log in with {} in your browser. When it's done, the browser hands the login back to MatterLite.",
+                    wait.provider.label
+                ),
+                false,
+                appearance,
+            ),
+        ];
+        if let Some(reason) = &wait.unregistered {
+            children.push(self.render_text(
+                format!("This system can't send the login back by itself ({reason})."),
+                true,
+                appearance,
+            ));
+        }
+        children.push(self.render_field(
+            Some("Or paste the link of the browser's last page (\"click here\")"),
+            &self.link_field,
+            appearance,
+        ));
+        children.push(self.render_actions(
+            vec![
+                self.render_button(
+                    &self.back_button,
+                    "Back",
+                    false,
+                    LoginAction::Back,
+                    appearance,
+                ),
+                self.render_button(
+                    &self.browser_button,
+                    "Open the browser again",
+                    false,
+                    LoginAction::OpenBrowser,
+                    appearance,
+                ),
+                self.render_button(
+                    &self.login_button,
+                    "Log in",
+                    true,
+                    LoginAction::LogIn,
+                    appearance,
+                ),
+            ],
+            appearance,
+        ));
+        children
     }
 
     fn render_token_stage(
@@ -873,18 +1083,6 @@ fn clear(field: &ViewHandle<EditorView>, ctx: &mut ViewContext<LoginView>) {
     field.update(ctx, |editor, ctx| editor.system_clear_buffer(false, ctx));
 }
 
-fn no_password_login(info: &ServerInfo) -> String {
-    if info.sign_in.sso.is_empty() {
-        "This server doesn't allow logging in with a password.".to_owned()
-    } else {
-        format!(
-            "This server only offers single sign-on ({}), which MatterLite doesn't support yet. \
-             A personal access token works if the server allows them.",
-            info.sign_in.sso.join(", ")
-        )
-    }
-}
-
 fn strip_scheme(url: &str) -> &str {
     url.split_once("://").map_or(url, |(_, rest)| rest)
 }
@@ -933,6 +1131,7 @@ impl View for LoginView {
             Stage::Credentials(info) => self.render_credentials_stage(info, appearance),
             Stage::Mfa(info) => self.render_mfa_stage(info, appearance),
             Stage::Token(info) => self.render_token_stage(info, appearance),
+            Stage::Sso(wait) => self.render_sso_stage(wait, appearance),
         };
         // The error goes right above the buttons.
         let actions_at = stage.len().min(match self.stage {
@@ -991,14 +1190,18 @@ impl TypedActionView for LoginView {
                 self.error = None;
                 self.stage = match std::mem::replace(&mut self.stage, Stage::Server) {
                     Stage::Mfa(info) | Stage::Token(info) => Stage::Credentials(info),
+                    Stage::Sso(wait) => Stage::Credentials(wait.info),
                     Stage::Credentials(_) | Stage::Server => Stage::Server,
                 };
                 clear(&self.mfa_field, ctx);
                 clear(&self.token_field, ctx);
+                clear(&self.link_field, ctx);
                 self.focus(ctx);
                 ctx.notify();
             }
             LoginAction::LogIn => self.log_in(ctx),
+            LoginAction::Sso(index) => self.start_sso(*index, ctx),
+            LoginAction::OpenBrowser => self.open_browser(ctx),
             LoginAction::UseToken => {
                 if let Stage::Credentials(info) = &self.stage {
                     self.stage = Stage::Token(info.clone());

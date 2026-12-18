@@ -32,23 +32,13 @@ pub struct SignInOptions {
     pub ldap: bool,
     /// What the server calls the LDAP login field (`LdapLoginFieldName`), if set.
     pub ldap_field_name: Option<String>,
-    /// SSO providers, which MatterLite supports from M8 on.
-    pub sso: Vec<&'static str>,
+    /// The SSO buttons (M8 step 3b).
+    pub sso: Vec<crate::sso::SsoProvider>,
 }
 
 impl SignInOptions {
     pub fn from_config(config: &ClientConfig) -> Self {
-        let sso = [
-            ("EnableSaml", "SAML"),
-            ("EnableSignUpWithGitLab", "GitLab"),
-            ("EnableSignUpWithGoogle", "Google"),
-            ("EnableSignUpWithOffice365", "Office 365"),
-            ("EnableSignUpWithOpenId", "OpenID"),
-        ]
-        .into_iter()
-        .filter(|(key, _)| config.bool(key))
-        .map(|(_, name)| name)
-        .collect();
+        let sso = crate::sso::SsoProvider::from_config(config);
         Self {
             email: config.bool("EnableSignInWithEmail"),
             username: config.bool("EnableSignInWithUsername"),
@@ -185,6 +175,35 @@ impl Auth {
         server: ServerUrl,
         token: SessionToken,
     ) -> impl Future<Output = Result<LoginResponse, AuthError>> + Send + use<> {
+        self.log_in_with(server, token, token_error)
+    }
+
+    /// Checks the session an SSO login in the browser made (M8 step 3b), like an access token.
+    pub fn log_in_with_sso(
+        &self,
+        server: ServerUrl,
+        token: SessionToken,
+    ) -> impl Future<Output = Result<LoginResponse, AuthError>> + Send + use<> {
+        self.log_in_with(server, token, |error| {
+            if error.is_session_expired() {
+                AuthError {
+                    message: "The server doesn't accept the login from the browser. Try again."
+                        .to_owned(),
+                    needs_mfa: false,
+                }
+            } else {
+                AuthError::from_api(error)
+            }
+        })
+    }
+
+    /// `GET /users/me` with `token`: its user, or why not.
+    fn log_in_with(
+        &self,
+        server: ServerUrl,
+        token: SessionToken,
+        refused: fn(&ApiError) -> AuthError,
+    ) -> impl Future<Output = Result<LoginResponse, AuthError>> + Send + use<> {
         let options = self.options();
         let task = self.runtime.spawn(async move {
             let client = Client::new(server, options)
@@ -192,7 +211,7 @@ impl Auth {
                 .with_token(token.clone());
             match client.me().await {
                 Ok(user) => Ok(LoginResponse { user, token }),
-                Err(error) => Err(token_error(&error)),
+                Err(error) => Err(refused(&error)),
             }
         });
         async move { task.await.expect("token login task") }

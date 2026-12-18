@@ -22,6 +22,7 @@ mod limiter;
 mod scheduler;
 mod sense;
 mod sense_llm;
+pub mod sso;
 mod texts;
 
 use std::path::PathBuf;
@@ -43,6 +44,7 @@ pub use images::ImageKey;
 pub use limiter::{Limiter, Rate};
 pub use scheduler::Priority;
 pub use sense::{EmbedderLoader, LlmSetup, LlmTasks, SenseChange, SharedSense};
+pub use sso::{SsoProvider, SsoService};
 
 /// The state the UI reads. The engine holds the write lock only while applying one change.
 pub type SharedStore = Arc<RwLock<Store>>;
