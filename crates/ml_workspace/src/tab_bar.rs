@@ -224,10 +224,11 @@ pub enum SettingsMenuItem {
     Themes,
 }
 
-/// The open settings menu.
+/// The open settings menu: its two items, then the zoom row's −, level and +.
 #[derive(Default)]
 pub(crate) struct SettingsMenu {
     pub states: [MouseStateHandle; 2],
+    pub zoom_states: [MouseStateHandle; 3],
 }
 
 /// Where a tab's clicks go: a chat tab by its index, or the Settings tab.
@@ -273,6 +274,8 @@ pub(crate) struct TabBar<'a> {
     pub settings_mouse_state: &'a MouseStateHandle,
     /// The settings menu, open under the ⚙ button.
     pub settings_menu: Option<&'a SettingsMenu>,
+    /// The zoom level in percent, for the settings menu.
+    pub zoom: u16,
     pub account: Option<(&'a AccountBadge, &'a MouseStateHandle)>,
     /// The account menu, open under the account button.
     pub account_menu: Option<&'a AccountMenu>,
@@ -342,6 +345,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         settings_tab,
         settings_mouse_state,
         settings_menu,
+        zoom,
         account,
         account_menu,
         window_buttons,
@@ -476,7 +480,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
     if let Some(menu) = settings_menu {
         let mut stack = Stack::new().with_child(settings_button);
         stack.add_positioned_overlay_child(
-            render_settings_menu(menu, appearance),
+            render_settings_menu(menu, zoom, appearance),
             OffsetPositioning::offset_from_parent(
                 vec2f(0., 6.),
                 ParentOffsetBounds::WindowByPosition,
@@ -882,7 +886,11 @@ fn render_tab_menu(menu: &TabMenu, pinned: bool, appearance: &Appearance) -> Box
 
 /// The settings menu under the ⚙ button: the Settings tab and the theme chooser, with their
 /// shortcuts.
-fn render_settings_menu(menu: &SettingsMenu, appearance: &Appearance) -> Box<dyn Element> {
+fn render_settings_menu(
+    menu: &SettingsMenu,
+    zoom: u16,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
     let theme = appearance.theme();
     let background = theme.surface_1();
     let main = theme.main_text_color(background).into_solid();
@@ -931,6 +939,20 @@ fn render_settings_menu(menu: &SettingsMenu, appearance: &Appearance) -> Box<dyn
             .finish(),
         );
     }
+    column.add_child(
+        Container::new(
+            ConstrainedBox::new(
+                Container::new(Empty::new().finish())
+                    .with_background(theme.surface_3())
+                    .finish(),
+            )
+            .with_height(1.)
+            .finish(),
+        )
+        .with_vertical_margin(4.)
+        .finish(),
+    );
+    column.add_child(render_zoom_row(menu, zoom, appearance));
     let menu = Container::new(
         ConstrainedBox::new(column.finish())
             .with_width(220.)
@@ -943,6 +965,72 @@ fn render_settings_menu(menu: &SettingsMenu, appearance: &Appearance) -> Box<dyn
     .finish();
     warpui::elements::Dismiss::new(menu)
         .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseSettingsMenu))
+        .finish()
+}
+
+/// "Zoom  − 100 % +" in the settings menu; the level resets to 100 %. The menu stays open, so
+/// the buttons can be clicked again.
+fn render_zoom_row(menu: &SettingsMenu, zoom: u16, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme().clone();
+    let background = theme.surface_1();
+    let main = theme.main_text_color(background).into_solid();
+    let font = appearance.ui_font_family();
+    let size = appearance.ui_font_size();
+    let button = |label: String, width: f32, state: &MouseStateHandle, change: Option<bool>| {
+        let theme = theme.clone();
+        Hoverable::new(state.clone(), move |mouse| {
+            let mut container = Container::new(
+                ConstrainedBox::new(
+                    Align::new(
+                        Text::new_inline(label.clone(), font, size)
+                            .with_color(main)
+                            .finish(),
+                    )
+                    .finish(),
+                )
+                .with_width(width)
+                .with_height(22.)
+                .finish(),
+            )
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+            if mouse.is_hovered() {
+                container = container.with_background(theme.surface_2());
+            }
+            container.finish()
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(move |ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::Zoom(change)))
+        .finish()
+    };
+    let row = Flex::row()
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_child(
+            Expanded::new(
+                1.,
+                Text::new_inline("Zoom".to_owned(), font, size)
+                    .with_color(main)
+                    .finish(),
+            )
+            .finish(),
+        )
+        .with_child(button(
+            "−".to_owned(),
+            24.,
+            &menu.zoom_states[0],
+            Some(false),
+        ))
+        .with_child(button(format!("{zoom}%"), 52., &menu.zoom_states[1], None))
+        .with_child(button(
+            "+".to_owned(),
+            24.,
+            &menu.zoom_states[2],
+            Some(true),
+        ))
+        .finish();
+    Container::new(row)
+        .with_padding_left(12.)
+        .with_padding_right(8.)
+        .with_vertical_padding(3.)
         .finish()
 }
 

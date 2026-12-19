@@ -36,4 +36,5 @@ pub fn init(ctx: &mut AppContext) {
     ctx.add_singleton_model(|_| SettingsManager::default());
 
     ThemeSettings::register(ctx);
+    ml_themes::display::DisplaySettings::register(ctx);
 }

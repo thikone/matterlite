@@ -79,6 +79,8 @@ pub enum WorkspaceAction {
     CloseSettingsMenu,
     /// Ctrl/Cmd+, : open the Settings tab, or show it.
     OpenSettings,
+    /// The settings menu's zoom row: in (`Some(true)`), out, or back to 100 %.
+    Zoom(Option<bool>),
     /// The Settings tab was clicked.
     ShowSettingsTab,
     /// The Settings tab's close button, a middle click, or Ctrl/Cmd+W while it is shown.
@@ -778,6 +780,7 @@ impl View for Workspace {
                         .map(|(tab, _)| (tab, self.settings_shown)),
                     settings_mouse_state: &self.settings_mouse_state,
                     settings_menu: self.settings_menu.as_ref(),
+                    zoom: ml_themes::display::zoom_level(app),
                     account: self
                         .account
                         .as_ref()
@@ -887,6 +890,8 @@ impl TypedActionView for Workspace {
                 }
             }
             WorkspaceAction::OpenSettings => ctx.emit(WorkspaceEvent::OpenSettings),
+            WorkspaceAction::Zoom(Some(up)) => ml_themes::display::step_zoom(ctx, up),
+            WorkspaceAction::Zoom(None) => ml_themes::display::reset_zoom(ctx),
             WorkspaceAction::ShowSettingsTab => self.show_settings_tab(ctx),
             WorkspaceAction::CloseSettingsTab => self.close_settings_tab(ctx),
             WorkspaceAction::ReopenClosedTab => ctx.emit(WorkspaceEvent::ReopenClosedTab),

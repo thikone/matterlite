@@ -1138,12 +1138,13 @@ impl Element for MapWrap {
         // Map coordinates: x from the map's left, y from the top of the whole map.
         let local = |position: Vector2F| position - origin.xy() + vec2f(0., offset);
         match event {
+            // Ctrl+Wheel is the window's zoom (M9 step 1b): left to the parents.
             Event::ScrollWheel {
                 position,
                 delta,
                 precise,
-                ..
-            } if bounds.contains_point(*position) => {
+                modifiers,
+            } if bounds.contains_point(*position) && !modifiers.ctrl => {
                 let pixels = if *precise {
                     delta.y()
                 } else {

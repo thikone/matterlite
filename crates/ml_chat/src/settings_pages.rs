@@ -4,11 +4,14 @@
 //! settings as they are now, and the changes a row's control makes. The view
 //! ([`crate::settings_view`]) only draws them.
 
-use std::sync::OnceLock;
+use std::sync::{Mutex, OnceLock};
 
 use enum_iterator::Sequence;
 use ml_editor::vim_registers::VimSettings;
 use ml_editor::{CursorBlink, CursorDisplayType, EditorSettings, SelectionSettings};
+use ml_themes::display::{
+    BUNDLED_MONOSPACE, DEFAULT_ZOOM, DisplaySettings, MONOSPACE_SIZES, ZOOM_LEVELS,
+};
 use ml_themes::{ThemeChooserMode, ThemeKind, ThemeSettings};
 use ml_workspace::settings_page::search_terms_match;
 use settings::Setting as _;
@@ -23,6 +26,45 @@ static APP_VERSION: OnceLock<String> = OnceLock::new();
 /// Tells the About page which release this is.
 pub fn set_app_version(version: &str) {
     let _ = APP_VERSION.set(version.to_owned());
+}
+
+/// The installed monospace fonts, once the Settings view has listed them (it takes a moment);
+/// until then the font dropdown offers the bundled font and the chosen one.
+static SYSTEM_MONOSPACE_FONTS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+pub fn set_system_monospace_fonts(mut fonts: Vec<String>) {
+    fonts.sort_by_key(|name| name.to_lowercase());
+    fonts.dedup();
+    if let Ok(mut list) = SYSTEM_MONOSPACE_FONTS.lock() {
+        *list = fonts;
+    }
+}
+
+/// The fonts the dropdown offers, by name: the bundled font, the installed monospace fonts,
+/// and the chosen one if it is neither (typed into `settings.toml`).
+fn monospace_fonts(current: &str) -> Vec<String> {
+    let mut fonts = vec![BUNDLED_MONOSPACE.to_owned()];
+    if let Ok(list) = SYSTEM_MONOSPACE_FONTS.lock() {
+        fonts.extend(
+            list.iter()
+                .filter(|name| *name != BUNDLED_MONOSPACE)
+                .cloned(),
+        );
+    }
+    if !fonts.iter().any(|name| name == current) {
+        fonts.insert(1, current.to_owned());
+    }
+    fonts
+}
+
+/// The zoom levels the dropdown offers, with the saved one if it isn't a step.
+fn zoom_levels(current: u16) -> Vec<u16> {
+    let mut levels = ZOOM_LEVELS.to_vec();
+    if !levels.contains(&current) {
+        levels.push(current);
+        levels.sort_unstable();
+    }
+    levels
 }
 
 /// A page of the Settings tab, in sidebar order.
@@ -56,6 +98,9 @@ impl SettingsPage {
 pub enum SettingKey {
     Theme,
     SyncWithOs,
+    Zoom,
+    MonospaceFont,
+    MonospaceFontSize,
     LightTheme,
     DarkTheme,
     CursorType,
@@ -339,6 +384,11 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
 fn appearance_page(app: &AppContext) -> Vec<Section> {
     let themes = ThemeSettings::as_ref(app);
     let editor = EditorSettings::as_ref(app);
+    let zoom = ml_themes::display::zoom_level(app);
+    let levels = zoom_levels(zoom);
+    let display = DisplaySettings::as_ref(app);
+    let font = display.monospace_font_name.value().clone();
+    let fonts = monospace_fonts(&font);
     let sync = *themes.use_system_theme.value();
     let mut theme_rows = vec![row(
         SettingKey::SyncWithOs,
@@ -394,6 +444,61 @@ fn appearance_page(app: &AppContext) -> Vec<Section> {
         Section {
             title: "Themes",
             rows: theme_rows,
+        },
+        Section {
+            title: "Window",
+            rows: vec![row(
+                SettingKey::Zoom,
+                "Zoom",
+                "appearance.window.zoom_level",
+                Control::Choice {
+                    options: levels
+                        .iter()
+                        .map(|level| {
+                            if *level == DEFAULT_ZOOM {
+                                format!("{level}% (default)")
+                            } else {
+                                format!("{level}%")
+                            }
+                        })
+                        .collect(),
+                    selected: levels.iter().position(|level| *level == zoom).unwrap_or(0),
+                },
+            )],
+        },
+        Section {
+            title: "Text",
+            rows: vec![
+                row(
+                    SettingKey::MonospaceFont,
+                    "Monospace font",
+                    "appearance.text.font_name",
+                    Control::Choice {
+                        options: fonts
+                            .iter()
+                            .map(|name| {
+                                if name == BUNDLED_MONOSPACE {
+                                    format!("{name} (bundled)")
+                                } else {
+                                    name.clone()
+                                }
+                            })
+                            .collect(),
+                        selected: fonts.iter().position(|name| *name == font).unwrap_or(0),
+                    },
+                ),
+                row(
+                    SettingKey::MonospaceFontSize,
+                    "Monospace font size",
+                    "appearance.text.font_size",
+                    Control::Number {
+                        value: usize::from(*display.monospace_font_size.value()),
+                        min: usize::from(MONOSPACE_SIZES.0),
+                        max: usize::from(MONOSPACE_SIZES.1),
+                        step: 1,
+                    },
+                ),
+            ],
         },
         Section {
             title: "Cursor",
@@ -629,6 +734,31 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
             if let Some((value, _)) = CURSOR_TYPES.get(index) {
                 set!(EditorSettings, cursor_display_type, *value);
             }
+        }
+        (SettingKey::Zoom, Change::Choose(index)) => {
+            let levels = zoom_levels(ml_themes::display::zoom_level(app));
+            if let Some(level) = levels.get(index) {
+                ml_themes::display::set_zoom(app, *level);
+            }
+        }
+        (SettingKey::MonospaceFont, Change::Choose(index)) => {
+            let current = DisplaySettings::as_ref(app)
+                .monospace_font_name
+                .value()
+                .clone();
+            if let Some(name) = monospace_fonts(&current).get(index) {
+                set!(DisplaySettings, monospace_font_name, name.clone());
+            }
+        }
+        (SettingKey::MonospaceFontSize, Change::Step(up)) => {
+            let value = *DisplaySettings::as_ref(app).monospace_font_size.value();
+            let (min, max) = MONOSPACE_SIZES;
+            let value = if up {
+                value.saturating_add(1)
+            } else {
+                value.saturating_sub(1)
+            };
+            set!(DisplaySettings, monospace_font_size, value.clamp(min, max));
         }
         (SettingKey::CursorBlink, Change::Toggle) => {
             let blink = *EditorSettings::as_ref(app).cursor_blink.value();

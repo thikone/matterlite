@@ -16,8 +16,16 @@ use crate::platform::keyboard::KeyCode;
 
 type Handler = Box<dyn FnMut(&mut EventContext, &AppContext, Vector2F) -> DispatchEventResult>;
 type KeyHandler = Box<dyn FnMut(&mut EventContext, &AppContext, &Keystroke) -> DispatchEventResult>;
+/// The wheel's delta, whether it is in pixels (`precise`, a trackpad) or in lines, and the
+/// modifiers.
 type ScrollHandler = Box<
-    dyn FnMut(&mut EventContext, &AppContext, &Vector2F, &ModifiersState) -> DispatchEventResult,
+    dyn FnMut(
+        &mut EventContext,
+        &AppContext,
+        &Vector2F,
+        bool,
+        &ModifiersState,
+    ) -> DispatchEventResult,
 >;
 type ModifierStateChangedHandler =
     Box<dyn FnMut(&mut EventContext, &AppContext, &KeyCode, &KeyState) -> DispatchEventResult>;
@@ -191,7 +199,13 @@ impl EventHandler {
     pub fn on_scroll_wheel<F>(mut self, callback: F) -> Self
     where
         F: 'static
-            + FnMut(&mut EventContext, &AppContext, &Vector2F, &ModifiersState) -> DispatchEventResult,
+            + FnMut(
+                &mut EventContext,
+                &AppContext,
+                &Vector2F,
+                bool,
+                &ModifiersState,
+            ) -> DispatchEventResult,
     {
         self.scroll_wheel = Some(RefCell::new(Box::new(callback)));
         self
@@ -344,14 +358,14 @@ impl Element for EventHandler {
             Some(Event::ScrollWheel {
                 position,
                 delta,
-                precise: _,
+                precise,
                 modifiers,
             }) => {
                 if let Some(callback) = self.scroll_wheel.as_ref()
                     && let Some(rect) = ctx.visible_rect(self.origin.unwrap(), self.size().unwrap())
                     && rect.contains_point(*position)
                 {
-                    return match callback.borrow_mut()(ctx, app, delta, modifiers) {
+                    return match callback.borrow_mut()(ctx, app, delta, *precise, modifiers) {
                         DispatchEventResult::PropagateToParent => false,
                         DispatchEventResult::StopPropagation => true,
                     };

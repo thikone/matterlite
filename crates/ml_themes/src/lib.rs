@@ -8,6 +8,7 @@
 pub mod appearance;
 pub mod custom_themes;
 pub mod default_themes;
+pub mod display;
 pub mod mattermost;
 pub mod preview;
 pub mod settings;

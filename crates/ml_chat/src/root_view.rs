@@ -3,7 +3,9 @@
 //! The window's root: the login screen while signed out, the workspace while signed in, and
 //! the session's dialogs on top (account and logout, server reset, notices).
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use ml_workspace::{AccountBadge, Banner, ConnectionStatus, Workspace, WorkspaceEvent};
@@ -107,6 +109,9 @@ pub enum RootAction {
     ResumeSync,
     /// The window buttons on the login screen.
     Window(ml_workspace::WindowButton),
+    /// Ctrl/Cmd+= or Ctrl+Wheel up zooms in (`Some(true)`), Ctrl/Cmd+- or the wheel down
+    /// out, Ctrl/Cmd+0 back to 100 % (`None`).
+    Zoom(Option<bool>),
 }
 
 pub(crate) fn init(app: &mut AppContext) {
@@ -144,6 +149,15 @@ pub(crate) fn init(app: &mut AppContext) {
             RootAction::OpenSwitcher,
             id!("RootView") & !id!(DIALOG_OPEN),
         ),
+        // The Calendar's own Ctrl+=/-/0 come first while it has the focus.
+        FixedBinding::new("cmdorctrl-=", RootAction::Zoom(Some(true)), id!("RootView")),
+        FixedBinding::new("cmdorctrl-+", RootAction::Zoom(Some(true)), id!("RootView")),
+        FixedBinding::new(
+            "cmdorctrl--",
+            RootAction::Zoom(Some(false)),
+            id!("RootView"),
+        ),
+        FixedBinding::new("cmdorctrl-0", RootAction::Zoom(None), id!("RootView")),
         step("alt-up", -1, false),
         step("alt-down", 1, false),
         step("alt-shift-up", -1, true),
@@ -259,6 +273,8 @@ pub struct RootView {
     window_buttons: ml_workspace::WindowButtonStates,
     /// The mark last put on the taskbar button or dock icon.
     app_badge: warpui::platform::UnreadBadge,
+    /// Trackpad pixels of Ctrl+Wheel not yet a zoom level.
+    zoom_wheel: Rc<Cell<f32>>,
 }
 
 impl RootView {
@@ -394,6 +410,7 @@ impl RootView {
             window: ctx.window_id(),
             window_buttons: Default::default(),
             app_badge: Default::default(),
+            zoom_wheel: Rc::default(),
         };
         ctx.subscribe_to_model(&ml_workspace::WindowFrame::handle(ctx), |_, _, _, ctx| {
             ctx.notify()
@@ -3052,26 +3069,9 @@ impl Entity for RootView {
     type Event = ();
 }
 
-impl View for RootView {
-    fn ui_name() -> &'static str {
-        "RootView"
-    }
-
-    fn keymap_context(&self, app: &AppContext) -> Context {
-        let mut context = Self::default_keymap_context();
-        if self.dialog.is_some()
-            && Session::as_ref(app)
-                .active()
-                .is_some_and(|active| !active.server_changed && active.notices.is_empty())
-        {
-            context.set.insert(DIALOG_OPEN);
-        } else if self.lightbox.is_some() {
-            context.set.insert(LIGHTBOX_OPEN);
-        }
-        context
-    }
-
-    fn render(&self, app: &AppContext) -> Box<dyn Element> {
+impl RootView {
+    /// The login screen, or the workspace with what is open over it.
+    fn render_window(&self, app: &AppContext) -> Box<dyn Element> {
         let session = Session::as_ref(app);
         let (SessionState::Active(active), Some(workspace)) = (session.state(), &self.workspace)
         else {
@@ -3138,6 +3138,61 @@ impl View for RootView {
     }
 }
 
+/// Wheel notches of Ctrl+Wheel zoom one level each; a trackpad's pixels are added up to
+/// this before a level changes (as the Calendar does).
+const ZOOM_WHEEL_STEP: f32 = 50.;
+
+/// Ctrl+Wheel anywhere in the window zooms the UI (M9 step 1b). Children see the wheel first:
+/// the Calendar zooms its own levels with Ctrl+Wheel and keeps it; the lists and editors ignore
+/// it, so it comes here.
+fn with_zoom_wheel(element: Box<dyn Element>, pending: &Rc<Cell<f32>>) -> Box<dyn Element> {
+    let pending = pending.clone();
+    warpui::elements::EventHandler::new(element)
+        .on_scroll_wheel(move |ctx, _, delta, precise, modifiers| {
+            if !modifiers.ctrl || modifiers.alt || modifiers.shift {
+                return warpui::elements::DispatchEventResult::PropagateToParent;
+            }
+            let total = pending.get()
+                + if precise {
+                    delta.y()
+                } else {
+                    delta.y().signum() * ZOOM_WHEEL_STEP
+                };
+            if total.abs() >= ZOOM_WHEEL_STEP {
+                pending.set(0.);
+                ctx.dispatch_typed_action(RootAction::Zoom(Some(total > 0.)));
+            } else {
+                pending.set(total);
+            }
+            warpui::elements::DispatchEventResult::StopPropagation
+        })
+        .finish()
+}
+
+impl View for RootView {
+    fn ui_name() -> &'static str {
+        "RootView"
+    }
+
+    fn keymap_context(&self, app: &AppContext) -> Context {
+        let mut context = Self::default_keymap_context();
+        if self.dialog.is_some()
+            && Session::as_ref(app)
+                .active()
+                .is_some_and(|active| !active.server_changed && active.notices.is_empty())
+        {
+            context.set.insert(DIALOG_OPEN);
+        } else if self.lightbox.is_some() {
+            context.set.insert(LIGHTBOX_OPEN);
+        }
+        context
+    }
+
+    fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        with_zoom_wheel(self.render_window(app), &self.zoom_wheel)
+    }
+}
+
 impl TypedActionView for RootView {
     type Action = RootAction;
 
@@ -3169,6 +3224,8 @@ impl TypedActionView for RootView {
                     session.resolve_server_change(answer, ctx)
                 });
             }
+            RootAction::Zoom(Some(up)) => ml_themes::display::step_zoom(ctx, up),
+            RootAction::Zoom(None) => ml_themes::display::reset_zoom(ctx),
             RootAction::Window(button) => match button {
                 ml_workspace::WindowButton::Minimize => ctx.minimize_window(),
                 ml_workspace::WindowButton::Maximize => ctx.toggle_maximized_window(),

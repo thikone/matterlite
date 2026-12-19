@@ -106,7 +106,7 @@ fn a_dropdown_chooses_an_option_and_closes() {
         let open = view.read(&app, |view, _| {
             view.dropdown
                 .as_ref()
-                .map(|(key, states)| (*key, states.len()))
+                .map(|(key, states, _)| (*key, states.len()))
         });
         assert_eq!(open, Some((SettingKey::CursorType, 3)));
         view.update(&mut app, |view, ctx| {

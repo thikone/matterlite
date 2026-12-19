@@ -1537,7 +1537,8 @@ theme made in the webapp).
 
 `Appearance` also carries the fonts. Bundle a UI font and a monospace font
 (Warp bundles its fonts with `rust-embed`); expose monospace family/size (used by code
-blocks, the composer and the file viewers) in Settings, as Warp does.
+blocks, the composer and the file viewers) in Settings, as Warp does. Done in M9 step 1b,
+with the window's zoom (Ctrl+Wheel, Ctrl+=/-/0; [`M9.md`](M9.md)).
 
 ---
 

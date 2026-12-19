@@ -18,6 +18,7 @@ fn initialize_app(app: &mut App) {
     });
     app.add_singleton_model(|_| settings::SettingsManager::default());
     app.update(ThemeSettings::register);
+    app.update(ml_themes::display::DisplaySettings::register);
     app.add_singleton_model(|_| Appearance::mock());
     app.add_singleton_model(|ctx| AppearanceManager::new(WarpThemeConfig::new(), ctx));
     app.update(ml_editor::init);
@@ -178,5 +179,27 @@ fn ctrl_w_closes_the_settings_tab_while_it_is_shown() {
         open_settings(&mut app, &workspace, false);
         act(&mut app, &workspace, WorkspaceAction::CloseSettingsTab);
         assert_eq!(taken(&mut app, &events), [WorkspaceEvent::SettingsClosed]);
+    });
+}
+
+#[test]
+fn the_settings_menu_zooms_and_stays_open() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (workspace, _) = add_workspace(&mut app);
+        let zoom = |app: &App| app.read(ml_themes::display::zoom_level);
+        act(&mut app, &workspace, WorkspaceAction::OpenSettingsMenu);
+        act(&mut app, &workspace, WorkspaceAction::Zoom(Some(true)));
+        act(&mut app, &workspace, WorkspaceAction::Zoom(Some(true)));
+        assert_eq!(zoom(&app), 125);
+        assert!(workspace.read(&app, |workspace, _| workspace.settings_menu.is_some()));
+        act(&mut app, &workspace, WorkspaceAction::Zoom(Some(false)));
+        assert_eq!(zoom(&app), 110);
+        act(&mut app, &workspace, WorkspaceAction::Zoom(None));
+        assert_eq!(zoom(&app), 100);
+        for _ in 0..20 {
+            act(&mut app, &workspace, WorkspaceAction::Zoom(Some(false)));
+        }
+        assert_eq!(zoom(&app), 50);
     });
 }

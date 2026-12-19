@@ -21,6 +21,7 @@ pub(crate) fn initialize_app(app: &mut App, path: &Path) {
     app.add_singleton_model(|_| PrivatePreferences::new(Box::<InMemoryPreferences>::default()));
     app.add_singleton_model(|_| SettingsManager::default());
     app.update(ThemeSettings::register);
+    app.update(ml_themes::display::DisplaySettings::register);
     app.update(ml_editor::init);
     app.update(ChatSettings::register);
     app.update(SenseSettings::register);
@@ -202,5 +203,75 @@ fn options_that_depend_on_another_setting_are_disabled_without_it() {
         app.update(|app| apply(SettingKey::ShowTrayIcon, Change::Toggle, app));
         assert!(find_row(&app, SettingsPage::TextEditing, SettingKey::VimStatusBar).enabled);
         assert!(!find_row(&app, SettingsPage::Window, SettingKey::CloseToTray).enabled);
+    });
+}
+
+#[test]
+fn zoom_and_the_monospace_font_are_on_the_appearance_page() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        initialize_app(&mut app, &path);
+
+        // Zoom: the steps, 100 % chosen; 150 % is saved.
+        let row = find_row(&app, SettingsPage::Appearance, SettingKey::Zoom);
+        let Control::Choice { options, selected } = row.control else {
+            panic!("{:?}", row.control);
+        };
+        assert_eq!(options.len(), ZOOM_LEVELS.len());
+        assert_eq!(options[selected], "100% (default)");
+        let index = options.iter().position(|option| option == "150%").unwrap();
+        app.update(|app| apply(SettingKey::Zoom, Change::Choose(index), app));
+        assert_eq!(app.read(ml_themes::display::zoom_level), 150);
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(file.contains("zoom_level = 150"), "{file}");
+
+        // The font: the bundled one first, then the installed ones; choosing one saves it.
+        set_system_monospace_fonts(vec!["Consolas".into(), "Cascadia Mono".into()]);
+        let row = find_row(&app, SettingsPage::Appearance, SettingKey::MonospaceFont);
+        assert_eq!(
+            row.control,
+            Control::Choice {
+                options: vec![
+                    "Hack (bundled)".into(),
+                    "Cascadia Mono".into(),
+                    "Consolas".into()
+                ],
+                selected: 0,
+            }
+        );
+        app.update(|app| apply(SettingKey::MonospaceFont, Change::Choose(2), app));
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(file.contains("font_name = \"Consolas\""), "{file}");
+
+        // The size stops at its bounds.
+        for _ in 0..40 {
+            app.update(|app| apply(SettingKey::MonospaceFontSize, Change::Step(true), app));
+        }
+        let row = find_row(
+            &app,
+            SettingsPage::Appearance,
+            SettingKey::MonospaceFontSize,
+        );
+        assert!(
+            matches!(row.control, Control::Number { value, .. } if value == usize::from(MONOSPACE_SIZES.1))
+        );
+    });
+}
+
+#[test]
+fn a_zoom_level_typed_into_settings_toml_is_offered_too() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        fs::write(&path, "[appearance.window]\nzoom_level = 115\n").unwrap();
+        initialize_app(&mut app, &path);
+        let row = find_row(&app, SettingsPage::Appearance, SettingKey::Zoom);
+        let Control::Choice { options, selected } = row.control else {
+            panic!("{:?}", row.control);
+        };
+        assert_eq!(options.len(), ZOOM_LEVELS.len() + 1);
+        assert_eq!(options[selected], "115%");
+        assert_eq!(options[selected + 1], "125%");
     });
 }

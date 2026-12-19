@@ -12,6 +12,7 @@ use std::collections::HashMap;
 use ml_editor::NavigationKey;
 use ml_editor::vim_registers::VimSettings;
 use ml_editor::{EditorSettings, SelectionSettings};
+use ml_themes::display::DisplaySettings;
 use ml_themes::{ThemeChooserMode, ThemeSettings};
 use ml_workspace::settings_page::{
     MAX_PAGE_WIDTH, PAGE_PADDING, SIDEBAR_WIDTH, dropdown_button, dropdown_menu, nav_item,
@@ -76,8 +77,8 @@ pub struct SettingsView {
     switch_states: HashMap<SettingKey, SwitchStateHandle>,
     button_states: HashMap<SettingKey, MouseStateHandle>,
     stepper_states: HashMap<SettingKey, [MouseStateHandle; 2]>,
-    /// The open dropdown and its options' mouse states.
-    dropdown: Option<(SettingKey, Vec<MouseStateHandle>)>,
+    /// The open dropdown, its options' mouse states and its list's scroll.
+    dropdown: Option<(SettingKey, Vec<MouseStateHandle>, ClippedScrollStateHandle)>,
     scroll_state: ClippedScrollStateHandle,
 }
 
@@ -96,6 +97,20 @@ impl SettingsView {
         ctx.subscribe_to_model(&EditorSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&VimSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&SelectionSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&DisplaySettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        // The font dropdown lists the installed monospace fonts; listing them takes a moment.
+        let fonts =
+            warpui::fonts::Cache::handle(ctx).update(ctx, |cache, ctx| cache.all_system_fonts(ctx));
+        ctx.spawn(fonts, |_, fonts, ctx| {
+            settings_pages::set_system_monospace_fonts(
+                fonts
+                    .into_iter()
+                    .filter(|(_, info)| info.is_monospace)
+                    .map(|(_, info)| info.family_name)
+                    .collect(),
+            );
+            ctx.notify();
+        });
         let search = ctx.add_typed_action_view(|ctx| {
             SearchBarView::new(
                 SearchBarOptions {
@@ -198,7 +213,7 @@ impl SettingsView {
                 SettingsViewAction::Change(key, Change::Toggle),
             ),
             Control::Choice { options, selected } => {
-                let open = self.dropdown.as_ref().filter(|(open, _)| *open == key);
+                let open = self.dropdown.as_ref().filter(|(open, ..)| *open == key);
                 let button = dropdown_button(
                     appearance,
                     &self.button_states[&key],
@@ -208,13 +223,14 @@ impl SettingsView {
                     SettingsViewAction::OpenDropdown(key),
                 );
                 match open {
-                    Some((_, states)) => with_dropdown_menu(
+                    Some((_, states, scroll)) => with_dropdown_menu(
                         button,
                         dropdown_menu(
                             appearance,
                             options,
                             *selected,
                             states,
+                            scroll,
                             move |index| SettingsViewAction::Change(key, Change::Choose(index)),
                             SettingsViewAction::CloseDropdown,
                         ),
@@ -393,7 +409,7 @@ impl TypedActionView for SettingsView {
                     });
                 // Each option its own state: `vec![state; n]` would share one.
                 let states = (0..options).map(|_| MouseStateHandle::default()).collect();
-                self.dropdown = Some((key, states));
+                self.dropdown = Some((key, states, ClippedScrollStateHandle::default()));
                 ctx.notify();
             }
             SettingsViewAction::CloseDropdown => {

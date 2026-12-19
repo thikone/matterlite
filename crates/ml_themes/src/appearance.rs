@@ -123,7 +123,9 @@ impl Entity for AppearanceManager {
 impl SingletonEntity for AppearanceManager {}
 
 /// Loads the bundled fonts and registers the [`Appearance`] and [`AppearanceManager`]
-/// singletons. [`ThemeSettings`] must be registered first.
+/// singletons, and the model that applies the zoom and the monospace font
+/// ([`crate::display`]). [`ThemeSettings`] and [`crate::display::DisplaySettings`] must be
+/// registered first.
 pub fn register(assets: &dyn AssetProvider, ctx: &mut AppContext) -> Result<()> {
     let monospace = load_font_family(
         assets,
@@ -158,6 +160,7 @@ pub fn register(assets: &dyn AssetProvider, ctx: &mut AppContext) -> Result<()> 
     );
     ctx.add_singleton_model(move |_| appearance);
     ctx.add_singleton_model(move |ctx| AppearanceManager::new(themes, ctx));
+    ctx.add_singleton_model(crate::display::Display::new);
     Ok(())
 }
 

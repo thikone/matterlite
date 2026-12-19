@@ -179,6 +179,7 @@ fn main() -> anyhow::Result<()> {
         });
         ctx.add_singleton_model(|_| settings::SettingsManager::default());
         ThemeSettings::register(ctx);
+        ml_themes::display::DisplaySettings::register(ctx);
         if let Ok(name) = std::env::var("MATTERLITE_THEME") {
             // "dracula", "solarized_dark", …: the theme's name in snake_case.
             let theme = WarpThemeConfig::new()

@@ -12,9 +12,10 @@ use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::Fill as ThemeFill;
 use warpui::elements::{
-    Align, Border, ChildAnchor, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Empty,
-    Expanded, Flex, Hoverable, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
-    ParentElement, ParentOffsetBounds, Radius, Shrinkable, Stack, Text,
+    Align, Border, ChildAnchor, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox,
+    Container, CornerRadius, CrossAxisAlignment, Empty, Expanded, Flex, Hoverable, MainAxisSize,
+    MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius,
+    ScrollbarWidth, Shrinkable, Stack, Text,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
@@ -34,6 +35,9 @@ const ROW_SPACING: f32 = 18.;
 const DESCRIPTION_SIZE_DELTA: f32 = 1.;
 /// A dropdown's width, and its open list's.
 const DROPDOWN_WIDTH: f32 = 200.;
+/// Longer lists scroll, this high.
+const DROPDOWN_MAX_ROWS: usize = 12;
+const DROPDOWN_MAX_HEIGHT: f32 = 320.;
 
 /// The page's title at its top.
 pub fn page_title(appearance: &Appearance, title: &str) -> Box<dyn Element> {
@@ -267,12 +271,13 @@ pub fn dropdown_button<A: Action + Clone>(
 }
 
 /// The open list of a dropdown, the chosen option checked; a click outside reports
-/// `dismiss`.
+/// `dismiss`. A long list (the installed fonts) scrolls.
 pub fn dropdown_menu<A: Action + Clone>(
     appearance: &Appearance,
     options: &[String],
     selected: usize,
     states: &[MouseStateHandle],
+    scroll: &ClippedScrollStateHandle,
     choose: impl Fn(usize) -> A,
     dismiss: A,
 ) -> Box<dyn Element> {
@@ -327,8 +332,25 @@ pub fn dropdown_menu<A: Action + Clone>(
             .finish(),
         );
     }
+    let list = if options.len() > DROPDOWN_MAX_ROWS {
+        ConstrainedBox::new(
+            ClippedScrollable::vertical(
+                scroll.clone(),
+                column.finish(),
+                ScrollbarWidth::Auto,
+                theme.nonactive_ui_detail().into(),
+                theme.active_ui_detail().into(),
+                warpui::elements::Fill::None,
+            )
+            .finish(),
+        )
+        .with_height(DROPDOWN_MAX_HEIGHT)
+        .finish()
+    } else {
+        column.finish()
+    };
     let menu = Container::new(
-        ConstrainedBox::new(column.finish())
+        ConstrainedBox::new(list)
             // A set width: an overlay is otherwise as wide as the window.
             .with_width(DROPDOWN_WIDTH)
             .finish(),
