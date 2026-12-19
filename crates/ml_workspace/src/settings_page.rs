@@ -34,7 +34,7 @@ const SUB_HEADER_SIZE: f32 = 15.;
 const ROW_SPACING: f32 = 18.;
 const DESCRIPTION_SIZE_DELTA: f32 = 1.;
 /// A dropdown's width, and its open list's.
-const DROPDOWN_WIDTH: f32 = 200.;
+const DROPDOWN_WIDTH: f32 = 240.;
 /// Longer lists scroll, this high.
 const DROPDOWN_MAX_ROWS: usize = 12;
 const DROPDOWN_MAX_HEIGHT: f32 = 320.;
