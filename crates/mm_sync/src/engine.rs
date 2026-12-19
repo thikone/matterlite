@@ -1805,6 +1805,17 @@ impl Engine {
                 }
             }
             Command::SavePreferences(preferences) => self.save_preferences(preferences).await,
+            Command::SetNotifyProps(props) => self.set_notify_props(props).await,
+            Command::SetChannelNotifyProps { channel, props } => {
+                self.set_channel_notify_props(channel, props).await
+            }
+            Command::SendTestNotification => {
+                self.limiter.acquire().await;
+                if let Err(error) = self.client.send_test_notification().await {
+                    self.request_failed("Sending a test notification", &error)
+                        .await;
+                }
+            }
             Command::SetUiState { key, value } => {
                 if let Some(writer) = &self.writer
                     && let Err(error) =
@@ -2179,6 +2190,108 @@ impl Engine {
             };
             self.emit_changes(deltas).await;
             self.request_failed("Saving your settings", &error).await;
+        }
+    }
+
+    /// My notification settings, shown at once and saved (the server replaces the whole set,
+    /// so all of them go); put back as they were if the server refuses.
+    async fn set_notify_props(&mut self, props: Vec<(String, String)>) {
+        let before = {
+            let store = self.store.read().expect("store lock");
+            let Some(me) = store.users.get(&store.me) else {
+                return;
+            };
+            me.notify_props.clone()
+        };
+        let deltas = self
+            .store
+            .write()
+            .expect("store lock")
+            .set_my_notify_props(&props);
+        self.emit_changes(deltas).await;
+        let all = {
+            let store = self.store.read().expect("store lock");
+            store
+                .users
+                .get(&store.me)
+                .map(|me| me.notify_props.clone())
+                .unwrap_or_default()
+        };
+        self.limiter.acquire().await;
+        match self
+            .client
+            .patch_me(&serde_json::json!({ "notify_props": all }))
+            .await
+        {
+            Ok(user) => {
+                let deltas = self
+                    .store
+                    .write()
+                    .expect("store lock")
+                    .set_my_notify_props(&user.notify_props.into_iter().collect::<Vec<_>>());
+                self.emit_changes(deltas).await;
+            }
+            Err(error) => {
+                let restore: Vec<(String, String)> = props
+                    .iter()
+                    .map(|(key, _)| (key.clone(), before.get(key).cloned().unwrap_or_default()))
+                    .collect();
+                let deltas = self
+                    .store
+                    .write()
+                    .expect("store lock")
+                    .set_my_notify_props(&restore);
+                self.emit_changes(deltas).await;
+                self.request_failed("Saving your notification settings", &error)
+                    .await;
+            }
+        }
+    }
+
+    /// My notification settings for a channel, shown at once and saved; put back if the
+    /// server refuses.
+    async fn set_channel_notify_props(&mut self, channel: ChannelId, props: Vec<(String, String)>) {
+        let (me, before) = {
+            let store = self.store.read().expect("store lock");
+            let before: Vec<(String, String)> = store
+                .channel_members
+                .get(&channel)
+                .map(|member| {
+                    props
+                        .iter()
+                        .map(|(key, _)| {
+                            let old = member.notify_props.get(key).cloned().unwrap_or_default();
+                            (key.clone(), old)
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            (store.me.clone(), before)
+        };
+        let deltas = self
+            .store
+            .write()
+            .expect("store lock")
+            .set_channel_notify_props(&channel, &props);
+        self.emit_changes(deltas).await;
+        self.limiter.acquire().await;
+        let pairs: Vec<(&str, &str)> = props
+            .iter()
+            .map(|(key, value)| (key.as_str(), value.as_str()))
+            .collect();
+        if let Err(error) = self
+            .client
+            .update_channel_notify_props(&channel, &me, &pairs)
+            .await
+        {
+            let deltas = self
+                .store
+                .write()
+                .expect("store lock")
+                .set_channel_notify_props(&channel, &before);
+            self.emit_changes(deltas).await;
+            self.request_failed("Saving the channel's notification settings", &error)
+                .await;
         }
     }
 

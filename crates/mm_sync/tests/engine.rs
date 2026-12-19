@@ -1291,3 +1291,79 @@ async fn turning_threads_on_or_off_loads_the_timelines_again() {
     assert!(pages().await > before);
     engine.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn notification_settings_are_saved_whole_and_per_channel() {
+    let server = server().await;
+    let me: Value = serde_json::from_str(captured!("user_me.json")).unwrap();
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/users/me/patch"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&me))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path_regex(
+            r"^/api/v4/channels/[a-z0-9]+/members/[a-z0-9]+/notify_props$",
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "OK"})))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/notifications/test"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "OK"})))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let before = engine.store().read().unwrap().users[ALICE]
+        .notify_props
+        .clone();
+
+    engine.send(Command::SetNotifyProps(vec![(
+        "mention_keys".into(),
+        "release,outage".into(),
+    )]));
+    let dev = ChannelId::new(dev_channel());
+    engine.send(Command::SetChannelNotifyProps {
+        channel: dev.clone(),
+        props: vec![("ignore_channel_mentions".into(), "on".into())],
+    });
+    engine.send(Command::SendTestNotification);
+    let requests = loop {
+        let requests = server.received_requests().await.unwrap();
+        if requests
+            .iter()
+            .any(|r| r.url.path() == "/api/v4/notifications/test")
+        {
+            break requests;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    // The whole set goes, the change in it: the server replaces notify_props.
+    let patch = requests
+        .iter()
+        .find(|r| r.url.path() == "/api/v4/users/me/patch")
+        .unwrap();
+    let body: Value = serde_json::from_slice(&patch.body).unwrap();
+    assert_eq!(body["notify_props"]["mention_keys"], "release,outage");
+    for key in before.keys() {
+        assert!(body["notify_props"].get(key).is_some(), "{key} not sent");
+    }
+    let channel = requests
+        .iter()
+        .find(|r| r.url.path().ends_with("/notify_props"))
+        .unwrap();
+    let body: Value = serde_json::from_slice(&channel.body).unwrap();
+    assert_eq!(body["ignore_channel_mentions"], "on");
+    assert_eq!(body["channel_id"], dev_channel());
+    // The channel's change shows at once (and stays: the server took it).
+    assert_eq!(
+        engine.store().read().unwrap().channel_members[&dev]
+            .notify_props
+            .get("ignore_channel_mentions")
+            .map(String::as_str),
+        Some("on")
+    );
+    engine.shutdown();
+}

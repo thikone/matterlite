@@ -14,7 +14,10 @@ use mm_store::StoreDelta;
 
 use ml_editor::NavigationKey;
 use ml_editor::vim_registers::VimSettings;
-use ml_editor::{EditorSettings, SelectionSettings};
+use ml_editor::{
+    EditorSettings, EditorView, Event as EditorEvent, SelectionSettings, SingleLineEditorOptions,
+    TextOptions,
+};
 use ml_themes::display::DisplaySettings;
 use ml_themes::{ThemeChooserMode, ThemeSettings};
 use ml_workspace::settings_page::{
@@ -76,6 +79,9 @@ pub(crate) fn init(app: &mut AppContext) {
     ]);
 }
 
+/// A text setting's field.
+const TEXT_FIELD_WIDTH: f32 = 320.;
+
 pub struct SettingsView {
     page: SettingsPage,
     search: ViewHandle<SearchBarView>,
@@ -92,6 +98,8 @@ pub struct SettingsView {
     confirm_states: [MouseStateHandle; 2],
     /// The language model's setup, in place of the page.
     llm_editor: Option<ViewHandle<LlmEditor>>,
+    /// The text settings' fields (`settings_account::TEXT_KEYS`).
+    text_fields: HashMap<SettingKey, ViewHandle<EditorView>>,
 }
 
 /// An open dropdown.
@@ -127,22 +135,32 @@ impl SettingsView {
                 {
                     ctx.notify()
                 }
-                // The account pages show the account's preferences and whether it is online.
+                // The account pages show the account's preferences, my notification settings
+                // and whether the account is online.
                 SessionEvent::Changed(deltas)
                     if me.page.is_account()
-                        && deltas.iter().any(|delta| {
-                            matches!(
-                                delta,
-                                StoreDelta::PreferencesChanged
-                                    | StoreDelta::ConfigChanged
-                                    | StoreDelta::LicenseChanged
-                            )
+                        && deltas.iter().any(|delta| match delta {
+                            StoreDelta::PreferencesChanged
+                            | StoreDelta::ConfigChanged
+                            | StoreDelta::LicenseChanged => true,
+                            StoreDelta::UserChanged(user) => Session::as_ref(ctx)
+                                .store()
+                                .and_then(|store| store.read().ok())
+                                .is_some_and(|store| store.me == *user),
+                            _ => false,
                         }) =>
                 {
+                    me.sync_text_fields(false, ctx);
                     ctx.notify()
                 }
-                SessionEvent::StatusChanged if me.page.is_account() => ctx.notify(),
-                SessionEvent::StateChanged | SessionEvent::Reloaded => ctx.notify(),
+                SessionEvent::StatusChanged if me.page.is_account() => {
+                    me.sync_text_fields(false, ctx);
+                    ctx.notify()
+                }
+                SessionEvent::StateChanged | SessionEvent::Reloaded => {
+                    me.sync_text_fields(false, ctx);
+                    ctx.notify()
+                }
                 _ => {}
             });
         }
@@ -180,6 +198,10 @@ impl SettingsView {
             SearchBarEvent::Navigate(NavigationKey::Down) => me.step_page(true, ctx),
             _ => {}
         });
+        let text_fields = crate::settings_account::TEXT_KEYS
+            .into_iter()
+            .map(|key| (key, Self::text_field(key, ctx)))
+            .collect();
         Self {
             page: SettingsPage::Appearance,
             search,
@@ -201,6 +223,62 @@ impl SettingsView {
             confirm_apply: false,
             confirm_states: Default::default(),
             llm_editor: None,
+            text_fields,
+        }
+    }
+
+    /// A text setting's field: saved on Enter and when it loses the focus; Escape puts the
+    /// saved text back.
+    fn text_field(key: SettingKey, ctx: &mut ViewContext<Self>) -> ViewHandle<EditorView> {
+        let options = SingleLineEditorOptions {
+            text: TextOptions::ui_text(None, Appearance::as_ref(ctx)),
+            ..Default::default()
+        };
+        let editor = ctx.add_typed_action_view(|ctx| {
+            let mut editor = EditorView::single_line(options, ctx);
+            editor.set_placeholder_text(crate::settings_account::placeholder(key), ctx);
+            editor
+        });
+        ctx.subscribe_to_view(&editor, move |me, editor, event, ctx| match event {
+            EditorEvent::Enter | EditorEvent::Blurred => {
+                let text = editor.as_ref(ctx).buffer_text(ctx);
+                crate::settings_account::set_text(key, &text, ctx);
+                if matches!(event, EditorEvent::Enter) {
+                    ctx.focus_self();
+                }
+            }
+            EditorEvent::Escape => {
+                ctx.focus_self();
+                me.sync_text_fields(true, ctx);
+            }
+            _ => {}
+        });
+        editor
+    }
+
+    /// Puts the saved texts in the text fields (not in one being typed in, unless `all`).
+    fn sync_text_fields(&mut self, all: bool, ctx: &mut ViewContext<Self>) {
+        let rows: Vec<Row> = page_sections(SettingsPage::AccountNotifications, "", ctx)
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .collect();
+        for (key, editor) in &self.text_fields {
+            let Some(Control::Text { value, .. }) = rows
+                .iter()
+                .find(|row| row.key == *key)
+                .map(|row| row.control.clone())
+            else {
+                continue;
+            };
+            let (focused, text) = {
+                let field = editor.as_ref(ctx);
+                (field.is_focused(), field.buffer_text(ctx))
+            };
+            if (all || !focused) && text != value {
+                editor.update(ctx, |editor, ctx| {
+                    editor.system_reset_buffer_text(&value, ctx)
+                });
+            }
         }
     }
 
@@ -237,6 +315,9 @@ impl SettingsView {
             self.confirm_apply = false;
             self.llm_editor = None;
             self.scroll_state = ClippedScrollStateHandle::default();
+            if page == SettingsPage::AccountNotifications {
+                self.sync_text_fields(true, ctx);
+            }
             ctx.notify();
         }
     }
@@ -369,6 +450,25 @@ impl SettingsView {
                         SettingsViewAction::Change(key, Change::Press),
                     ))
                     .finish()
+            }
+            Control::Text { .. } => {
+                let theme = appearance.theme();
+                let field = match self.text_fields.get(&key) {
+                    Some(editor) => ChildView::new(editor).finish(),
+                    None => warpui::elements::Empty::new().finish(),
+                };
+                ConstrainedBox::new(
+                    Container::new(field)
+                        .with_horizontal_padding(8.)
+                        .with_vertical_padding(6.)
+                        .with_border(Border::all(1.).with_border_fill(theme.outline()))
+                        .with_corner_radius(warpui::elements::CornerRadius::with_all(
+                            warpui::elements::Radius::Pixels(4.),
+                        ))
+                        .finish(),
+                )
+                .with_width(TEXT_FIELD_WIDTH)
+                .finish()
             }
             Control::Info(text) => {
                 let theme = appearance.theme();

@@ -201,3 +201,157 @@ fn a_locked_name_format_is_shown_but_not_offered() {
     };
     assert_eq!(selected, 2, "the server's");
 }
+
+/// The store with my notify props set.
+fn with_notify_props(mut store: Store, props: &[(&str, &str)]) -> Store {
+    let me = store.me.clone();
+    let user = std::sync::Arc::make_mut(store.users.get_mut(&me).unwrap());
+    user.first_name = "Alice".into();
+    user.username = "alice".into();
+    user.notify_props = props
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect();
+    store
+}
+
+fn notify(key: SettingKey, change: Change, store: &Store) -> AccountChange {
+    changes_for(key, change, store).unwrap()
+}
+
+fn props(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
+    pairs
+        .iter()
+        .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+        .collect()
+}
+
+#[test]
+fn the_notifications_page_follows_the_server() {
+    // CRT always on, no email, no automatic replies, no licence.
+    let threads = with_notify_props(
+        store(json!({"CollapsedThreads": "always_on"}), &[]),
+        &[
+            ("desktop", "mention"),
+            ("mention_keys", "alice,release, outage"),
+        ],
+    );
+    let sections = notifications_sections(&threads);
+    assert_eq!(
+        keys(&sections),
+        [
+            SettingKey::DesktopLevel,
+            SettingKey::ThreadReplies,
+            SettingKey::NotificationSound,
+            SettingKey::FirstNameMention,
+            SettingKey::UsernameMention,
+            SettingKey::ChannelMentions,
+            SettingKey::MentionKeywords,
+            SettingKey::AutoFollowChannelMentions,
+            SettingKey::TestNotification,
+        ]
+    );
+    assert_eq!(
+        control(&sections, SettingKey::UsernameMention),
+        Control::Toggle(true)
+    );
+    assert_eq!(
+        control(&sections, SettingKey::MentionKeywords),
+        Control::Text {
+            value: "release, outage".into(),
+            placeholder: "e.g. release, outage",
+        },
+        "without the username"
+    );
+    // Without CRT: replies instead of thread settings; email and automatic replies where the
+    // server has them; highlights with a licence.
+    let mut store = with_notify_props(
+        store(
+            json!({"SendEmailNotifications": "true", "EnableEmailBatching": "true",
+                   "ExperimentalEnableAutomaticReplies": "true",
+                   "BuildEnterpriseReady": "true"}),
+            &[],
+        ),
+        &[("desktop", "all")],
+    );
+    store.set_license(
+        serde_json::from_value(json!({"IsLicensed": "true", "SkuShortName": "professional"}))
+            .unwrap(),
+    );
+    let sections = notifications_sections(&store);
+    let keys = keys(&sections);
+    for key in [
+        SettingKey::EmailNotifications,
+        SettingKey::HighlightKeywords,
+        SettingKey::ReplyNotifications,
+        SettingKey::AutoReply,
+        SettingKey::AutoReplyMessage,
+    ] {
+        assert!(keys.contains(&key), "{key:?} missing");
+    }
+    assert!(!keys.contains(&SettingKey::ThreadReplies));
+    let Control::Choice { options, selected } = control(&sections, SettingKey::EmailNotifications)
+    else {
+        panic!("a choice");
+    };
+    assert_eq!(options.len(), 4);
+    assert_eq!(options[selected], "Every 15 minutes", "batching's default");
+}
+
+#[test]
+fn notification_changes_save_the_webapps_notify_props() {
+    let store = with_notify_props(
+        store(json!({"SendEmailNotifications": "true"}), &[]),
+        &[("desktop", "all"), ("mention_keys", "release")],
+    );
+    assert_eq!(
+        notify(SettingKey::DesktopLevel, Change::Choose(1), &store).notify_props,
+        props(&[("desktop", "mention")])
+    );
+    assert_eq!(
+        notify(SettingKey::NotificationSound, Change::Toggle, &store).notify_props,
+        props(&[("desktop_sound", "false")])
+    );
+    assert_eq!(
+        notify(SettingKey::ChannelMentions, Change::Toggle, &store).notify_props,
+        props(&[("channel", "false")])
+    );
+    // The username switch adds the username to the keywords, first.
+    assert_eq!(
+        notify(SettingKey::UsernameMention, Change::Toggle, &store).notify_props,
+        props(&[("mention_keys", "alice,release")])
+    );
+    // Without batching: immediately or never; never turns email off.
+    let never = notify(SettingKey::EmailNotifications, Change::Choose(1), &store);
+    assert_eq!(never.notify_props, props(&[("email", "false")]));
+    assert_eq!(never.preferences[0].name, "email_interval");
+    assert_eq!(never.preferences[0].value, "0");
+    // Automatic replies get the webapp's message when there is none.
+    assert_eq!(
+        notify(SettingKey::AutoReply, Change::Toggle, &store).notify_props,
+        props(&[
+            ("auto_responder_active", "true"),
+            ("auto_responder_message", DEFAULT_AUTO_REPLY)
+        ])
+    );
+    assert!(notify(SettingKey::TestNotification, Change::Press, &store).test_notification);
+}
+
+#[test]
+fn keywords_are_saved_trimmed_once_each_and_the_username_kept() {
+    let store = with_notify_props(store(json!({}), &[]), &[("mention_keys", "alice,release")]);
+    assert_eq!(
+        text_props(
+            SettingKey::MentionKeywords,
+            " release , Outage,outage,, ALICE ",
+            &store
+        ),
+        props(&[("mention_keys", "alice,release,Outage")])
+    );
+    // Unchanged: nothing to save.
+    assert!(text_props(SettingKey::MentionKeywords, "release", &store).is_empty());
+    assert_eq!(
+        text_props(SettingKey::AutoReplyMessage, "  ", &store),
+        props(&[("auto_responder_message", DEFAULT_AUTO_REPLY)])
+    );
+}

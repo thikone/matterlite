@@ -402,6 +402,16 @@ pub enum Command {
         channel: ChannelId,
         category: CategoryId,
     },
+    /// Changes some of my notification settings (M9 step 3b): shown at once, saved with
+    /// `PUT /users/me/patch`, put back if the server refuses.
+    SetNotifyProps(Vec<(String, String)>),
+    /// Changes some of my notification settings for a channel, the same way.
+    SetChannelNotifyProps {
+        channel: ChannelId,
+        props: Vec<(String, String)>,
+    },
+    /// Asks the server for a test notification (`POST /notifications/test`).
+    SendTestNotification,
     /// Mutes or unmutes a channel for me (`mark_unread`).
     SetMuted {
         channel: ChannelId,

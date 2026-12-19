@@ -279,33 +279,101 @@ pub(crate) fn advanced_sections(store: &Store) -> Vec<Section> {
     }
 }
 
+/// What an account setting's change saves.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct AccountChange {
+    pub preferences: Vec<Preference>,
+    /// My notification settings (`notify_props`).
+    pub notify_props: Vec<(String, String)>,
+    pub test_notification: bool,
+}
+
+/// The settings on the account pages (greyed out while offline).
+fn is_account_key(key: SettingKey) -> bool {
+    matches!(
+        key,
+        SettingKey::ThreadedDiscussions
+            | SettingKey::Clock
+            | SettingKey::TeammateNames
+            | SettingKey::LinkPreviews
+            | SettingKey::ImagePreviews
+            | SettingKey::GroupUnreads
+            | SettingKey::DirectMessages
+            | SettingKey::CtrlEnter
+            | SettingKey::JoinLeave
+            | SettingKey::DesktopLevel
+            | SettingKey::ThreadReplies
+            | SettingKey::NotificationSound
+            | SettingKey::EmailNotifications
+            | SettingKey::FirstNameMention
+            | SettingKey::UsernameMention
+            | SettingKey::ChannelMentions
+            | SettingKey::MentionKeywords
+            | SettingKey::HighlightKeywords
+            | SettingKey::AutoFollowChannelMentions
+            | SettingKey::ReplyNotifications
+            | SettingKey::AutoReply
+            | SettingKey::AutoReplyMessage
+            | SettingKey::TestNotification
+    )
+}
+
 /// Makes `change` to an account setting; false if `key` isn't one.
 pub(crate) fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> bool {
     let Some((session, true)) = account(app) else {
-        return matches!(
-            key,
-            SettingKey::ThreadedDiscussions
-                | SettingKey::Clock
-                | SettingKey::TeammateNames
-                | SettingKey::LinkPreviews
-                | SettingKey::ImagePreviews
-                | SettingKey::GroupUnreads
-                | SettingKey::DirectMessages
-                | SettingKey::CtrlEnter
-                | SettingKey::JoinLeave
-        );
+        return is_account_key(key);
     };
     let Some(store) = session.store().and_then(|store| store.read().ok()) else {
         return false;
     };
-    let Some(values) = preferences_for(key, change, &store) else {
+    let Some(change) = changes_for(key, change, &store) else {
         return false;
     };
     drop(store);
-    if !values.is_empty() {
-        session.send(Command::SavePreferences(values));
-    }
+    send(session, change);
     true
+}
+
+/// Saves a text setting's new text (on Enter, or when it loses the focus).
+pub(crate) fn set_text(key: SettingKey, text: &str, app: &mut AppContext) {
+    let Some((session, true)) = account(app) else {
+        return;
+    };
+    let Some(store) = session.store().and_then(|store| store.read().ok()) else {
+        return;
+    };
+    let props = text_props(key, text, &store);
+    drop(store);
+    send(
+        session,
+        AccountChange {
+            notify_props: props,
+            ..AccountChange::default()
+        },
+    );
+}
+
+fn send(session: &Session, change: AccountChange) {
+    if !change.preferences.is_empty() {
+        session.send(Command::SavePreferences(change.preferences));
+    }
+    if !change.notify_props.is_empty() {
+        session.send(Command::SetNotifyProps(change.notify_props));
+    }
+    if change.test_notification {
+        session.send(Command::SendTestNotification);
+    }
+}
+
+/// What a change saves; `None` if `key` isn't an account setting.
+pub(crate) fn changes_for(key: SettingKey, change: Change, store: &Store) -> Option<AccountChange> {
+    if let Some(preferences) = preferences_for(key, change, store) {
+        return Some(AccountChange {
+            preferences,
+            ..AccountChange::default()
+        });
+    }
+    notify_changes_for(key, change, store)
 }
 
 /// The preferences a change saves (none if it saves nothing); `None` if `key` isn't an
@@ -385,6 +453,466 @@ pub(crate) fn preferences_for(
             })
             .collect(),
     )
+}
+
+/// My notification settings with the webapp's defaults (`getDefaultStateFromProps`).
+struct NotifyProps<'a> {
+    store: &'a Store,
+}
+
+impl NotifyProps<'_> {
+    fn get(&self, key: &str) -> Option<&str> {
+        self.store
+            .users
+            .get(&self.store.me)
+            .and_then(|me| me.notify_props.get(key))
+            .map(String::as_str)
+            .filter(|value| !value.is_empty())
+    }
+
+    fn or<'b>(&'b self, key: &str, default: &'b str) -> &'b str {
+        self.get(key).unwrap_or(default)
+    }
+
+    /// My username, and whether `mention_keys` holds it (the webapp's "non case-sensitive
+    /// username" switch).
+    fn username(&self) -> (String, bool) {
+        let username = self
+            .store
+            .users
+            .get(&self.store.me)
+            .map(|me| me.username.clone())
+            .unwrap_or_default();
+        let on = self
+            .keywords("mention_keys")
+            .iter()
+            .any(|key| key.eq_ignore_ascii_case(&username));
+        (username, on)
+    }
+
+    fn keywords(&self, key: &str) -> Vec<String> {
+        self.get(key)
+            .unwrap_or_default()
+            .split(',')
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+            .map(str::to_owned)
+            .collect()
+    }
+
+    /// The custom mention keywords: `mention_keys` without the username.
+    fn custom_keywords(&self) -> Vec<String> {
+        let (username, _) = self.username();
+        self.keywords("mention_keys")
+            .into_iter()
+            .filter(|key| !key.eq_ignore_ascii_case(&username))
+            .collect()
+    }
+}
+
+const DESKTOP_LEVELS: [(&str, &str); 3] = [
+    ("all", "All new messages"),
+    ("mention", "Mentions, DMs and keywords"),
+    ("none", "Nothing"),
+];
+const REPLY_LEVELS: [(&str, &str); 3] = [
+    ("any", "Threads I start or take part in"),
+    ("root", "Threads I start"),
+    ("never", "Only mentions"),
+];
+/// Email intervals in seconds (`Preferences.INTERVAL_*`).
+const EMAIL_INTERVALS: [(u32, &str); 4] = [
+    (30, "Immediately"),
+    (900, "Every 15 minutes"),
+    (3600, "Every hour"),
+    (0, "Never"),
+];
+/// The webapp's automatic reply when the message is left empty.
+const DEFAULT_AUTO_REPLY: &str = "Hello, I am out of office and unable to respond to messages.";
+
+/// A text setting's placeholder.
+pub(crate) fn placeholder(key: SettingKey) -> &'static str {
+    match key {
+        SettingKey::MentionKeywords => "e.g. release, outage",
+        SettingKey::HighlightKeywords => "e.g. invoice, deploy",
+        SettingKey::AutoReplyMessage => DEFAULT_AUTO_REPLY,
+        _ => "",
+    }
+}
+
+/// The text settings: each has a text field in the view.
+pub(crate) const TEXT_KEYS: [SettingKey; 3] = [
+    SettingKey::MentionKeywords,
+    SettingKey::HighlightKeywords,
+    SettingKey::AutoReplyMessage,
+];
+
+/// The email intervals offered: all with batching, else immediately or never.
+fn email_intervals(store: &Store) -> Vec<(u32, &'static str)> {
+    if store.config.get("EnableEmailBatching") == Some("true") {
+        EMAIL_INTERVALS.to_vec()
+    } else {
+        vec![EMAIL_INTERVALS[0], EMAIL_INTERVALS[3]]
+    }
+}
+
+/// The email interval shown (`getEmailInterval`).
+fn email_interval(store: &Store) -> u32 {
+    let enabled = NotifyProps { store }.or("email", "true") == "true";
+    let batching = store.config.get("EnableEmailBatching") == Some("true");
+    let preference: Option<u32> = store
+        .preference("notifications", "email_interval")
+        .and_then(|value| value.parse().ok());
+    let valid = |value: u32| {
+        if batching {
+            [30, 0, 900, 3600].contains(&value)
+        } else {
+            [30, 0].contains(&value)
+        }
+    };
+    match preference {
+        _ if !enabled => 0,
+        Some(value) if valid(value) && value != 0 => value,
+        Some(0) => 30,
+        _ if batching => 900,
+        _ => 30,
+    }
+}
+
+/// Highlight keywords are a Professional feature (`isEnterpriseOrSKUStarterFree`).
+fn highlights_licensed(store: &Store) -> bool {
+    store.config.get("BuildEnterpriseReady") == Some("true")
+        && store.license.get("IsLicensed") == Some("true")
+        && !matches!(store.license.get("SkuShortName"), Some("starter") | None)
+}
+
+fn select<T: PartialEq>(options: &[(T, &str)], value: &T) -> Control {
+    Control::Choice {
+        options: options
+            .iter()
+            .map(|(_, label)| (*label).to_owned())
+            .collect(),
+        selected: options
+            .iter()
+            .position(|(option, _)| option == value)
+            .unwrap_or(0),
+    }
+}
+
+pub(crate) fn notifications_page(app: &AppContext) -> Vec<Section> {
+    let mut sections = page(
+        SettingsPage::AccountNotifications,
+        app,
+        notifications_sections,
+    );
+    // The test works whatever is saved; it needs the connection only.
+    let ready = account(app).is_some_and(|(_, ready)| ready);
+    for row in sections
+        .iter_mut()
+        .flat_map(|section| section.rows.iter_mut())
+    {
+        if row.key == SettingKey::TestNotification {
+            row.enabled = ready;
+        }
+    }
+    sections
+}
+
+pub(crate) fn notifications_sections(store: &Store) -> Vec<Section> {
+    let props = NotifyProps { store };
+    let crt = store.crt_enabled();
+    let desktop = props.or("desktop", "mention");
+
+    let mut desktop_rows = vec![row(
+        SettingKey::DesktopLevel,
+        "Desktop notifications",
+        "What sends a desktop notification. A channel can have its own (Channel › Info).",
+        select(&DESKTOP_LEVELS, &desktop),
+    )];
+    if crt && desktop == "mention" {
+        desktop_rows.push(row(
+            SettingKey::ThreadReplies,
+            "Replies to threads I follow",
+            "Also notify about replies in the threads you follow.",
+            Control::Toggle(props.or("desktop_threads", "all") == "all"),
+        ));
+    }
+    let mut sound = row(
+        SettingKey::NotificationSound,
+        "Notification sound",
+        "Play the system's notification sound with a desktop notification.",
+        Control::Toggle(props.or("desktop_sound", "true") == "true"),
+    );
+    sound.enabled = desktop != "none";
+    desktop_rows.push(sound);
+    let mut sections = vec![Section {
+        title: "Desktop",
+        rows: desktop_rows,
+    }];
+
+    if store.config.get("SendEmailNotifications") == Some("true") {
+        let intervals = email_intervals(store);
+        sections.push(Section {
+            title: "Email",
+            rows: vec![row(
+                SettingKey::EmailNotifications,
+                "Email notifications",
+                "Emails about mentions and direct messages while you are away or offline.",
+                select(&intervals, &email_interval(store)),
+            )],
+        });
+    }
+
+    let mut keywords = Vec::new();
+    let first_name = store
+        .users
+        .get(&store.me)
+        .map(|me| me.first_name.clone())
+        .unwrap_or_default();
+    if !first_name.is_empty() {
+        keywords.push(Row {
+            label: format!("Your first name \"{first_name}\"").into(),
+            ..row(
+                SettingKey::FirstNameMention,
+                "",
+                "Notifies when someone writes it, with the same capitals.",
+                Control::Toggle(props.or("first_name", "false") == "true"),
+            )
+        });
+    }
+    let (username, username_on) = props.username();
+    keywords.push(Row {
+        label: format!("Your username \"{username}\"").into(),
+        ..row(
+            SettingKey::UsernameMention,
+            "",
+            "Notifies when someone writes it without the @, in any capitals. @username always \
+             notifies.",
+            Control::Toggle(username_on),
+        )
+    });
+    keywords.push(row(
+        SettingKey::ChannelMentions,
+        "Channel-wide mentions",
+        "@channel, @all and @here notify you. A channel can ignore them (Channel › Info).",
+        Control::Toggle(props.or("channel", "true") == "true"),
+    ));
+    keywords.push(row(
+        SettingKey::MentionKeywords,
+        "Other keywords",
+        "Words that notify you, in any capitals, separated by commas. Press Enter to save.",
+        Control::Text {
+            value: props.custom_keywords().join(", "),
+            placeholder: placeholder(SettingKey::MentionKeywords),
+        },
+    ));
+    if highlights_licensed(store) {
+        keywords.push(row(
+            SettingKey::HighlightKeywords,
+            "Highlighted keywords",
+            "Words shown highlighted in messages, without a notification. Separated by \
+             commas.",
+            Control::Text {
+                value: props.keywords("highlight_keys").join(", "),
+                placeholder: placeholder(SettingKey::HighlightKeywords),
+            },
+        ));
+    }
+    if crt {
+        keywords.push(row(
+            SettingKey::AutoFollowChannelMentions,
+            "Follow threads on channel-wide mentions",
+            "A thread where @channel, @all or @here mentions you is followed, so its replies \
+             reach you.",
+            Control::Toggle(props.or("channel_mention_auto_follow_threads", "false") == "true"),
+        ));
+    }
+    sections.push(Section {
+        title: "Mentions and keywords",
+        rows: keywords,
+    });
+
+    if !crt {
+        sections.push(Section {
+            title: "Replies",
+            rows: vec![row(
+                SettingKey::ReplyNotifications,
+                "Reply notifications",
+                "Replies that count as mentions, besides those that mention you.",
+                select(&REPLY_LEVELS, &props.or("comments", "never")),
+            )],
+        });
+    }
+
+    if store.config.get("ExperimentalEnableAutomaticReplies") == Some("true") {
+        let active = props.or("auto_responder_active", "false") == "true";
+        let mut message = row(
+            SettingKey::AutoReplyMessage,
+            "Message",
+            "Sent once a day to each person who writes to you directly. Press Enter to save.",
+            Control::Text {
+                value: props
+                    .get("auto_responder_message")
+                    .unwrap_or(DEFAULT_AUTO_REPLY)
+                    .to_owned(),
+                placeholder: placeholder(SettingKey::AutoReplyMessage),
+            },
+        );
+        message.enabled = active;
+        sections.push(Section {
+            title: "Automatic replies",
+            rows: vec![
+                row(
+                    SettingKey::AutoReply,
+                    "Automatic direct message replies",
+                    "While on, your status is Out of office, and direct messages get the reply \
+                     below.",
+                    Control::Toggle(active),
+                ),
+                message,
+            ],
+        });
+    }
+
+    sections.push(Section {
+        title: "Test",
+        rows: vec![row(
+            SettingKey::TestNotification,
+            "Test notification",
+            "The system bot sends you a direct message that notifies as your settings say.",
+            Control::Button {
+                value: String::new(),
+                label: "Send",
+            },
+        )],
+    });
+    sections
+}
+
+/// The notification settings a change saves; `None` if `key` isn't one.
+fn notify_changes_for(key: SettingKey, change: Change, store: &Store) -> Option<AccountChange> {
+    let props = NotifyProps { store };
+    let flip = |key: &str, default: &str, on: &str, off: &str| {
+        let value = if props.or(key, default) == on {
+            off
+        } else {
+            on
+        };
+        vec![(key.to_owned(), value.to_owned())]
+    };
+    let notify_props = match (key, change) {
+        (SettingKey::DesktopLevel, Change::Choose(index)) => DESKTOP_LEVELS
+            .get(index)
+            .map(|(value, _)| vec![("desktop".to_owned(), (*value).to_owned())])
+            .unwrap_or_default(),
+        (SettingKey::ThreadReplies, Change::Toggle) => {
+            flip("desktop_threads", "all", "all", "mention")
+        }
+        (SettingKey::NotificationSound, Change::Toggle) => {
+            flip("desktop_sound", "true", "true", "false")
+        }
+        (SettingKey::FirstNameMention, Change::Toggle) => {
+            flip("first_name", "false", "true", "false")
+        }
+        (SettingKey::ChannelMentions, Change::Toggle) => flip("channel", "true", "true", "false"),
+        (SettingKey::AutoFollowChannelMentions, Change::Toggle) => flip(
+            "channel_mention_auto_follow_threads",
+            "false",
+            "true",
+            "false",
+        ),
+        (SettingKey::AutoReply, Change::Toggle) => {
+            let mut changes = flip("auto_responder_active", "false", "true", "false");
+            if props.get("auto_responder_message").is_none() {
+                changes.push((
+                    "auto_responder_message".to_owned(),
+                    DEFAULT_AUTO_REPLY.to_owned(),
+                ));
+            }
+            changes
+        }
+        (SettingKey::UsernameMention, Change::Toggle) => {
+            let (username, on) = props.username();
+            let mut keys = props.custom_keywords();
+            if !on {
+                keys.insert(0, username);
+            }
+            vec![("mention_keys".to_owned(), keys.join(","))]
+        }
+        (SettingKey::ReplyNotifications, Change::Choose(index)) => REPLY_LEVELS
+            .get(index)
+            .map(|(value, _)| vec![("comments".to_owned(), (*value).to_owned())])
+            .unwrap_or_default(),
+        (SettingKey::EmailNotifications, Change::Choose(index)) => {
+            let Some((interval, _)) = email_intervals(store).get(index).copied() else {
+                return Some(AccountChange::default());
+            };
+            return Some(AccountChange {
+                notify_props: vec![("email".to_owned(), (interval != 0).to_string())],
+                preferences: vec![Preference {
+                    user_id: Default::default(),
+                    category: "notifications".to_owned(),
+                    name: "email_interval".to_owned(),
+                    value: interval.to_string(),
+                }],
+                test_notification: false,
+            });
+        }
+        (SettingKey::TestNotification, Change::Press) => {
+            return Some(AccountChange {
+                test_notification: true,
+                ..AccountChange::default()
+            });
+        }
+        _ => return None,
+    };
+    Some(AccountChange {
+        notify_props,
+        ..AccountChange::default()
+    })
+}
+
+/// The notification settings a text setting's new text saves (none if it didn't change).
+pub(crate) fn text_props(key: SettingKey, text: &str, store: &Store) -> Vec<(String, String)> {
+    let props = NotifyProps { store };
+    let mut words: Vec<String> = Vec::new();
+    for word in text
+        .split(',')
+        .map(str::trim)
+        .filter(|word| !word.is_empty())
+    {
+        if !words.iter().any(|known| known.eq_ignore_ascii_case(word)) {
+            words.push(word.to_owned());
+        }
+    }
+    let (name, value) = match key {
+        SettingKey::MentionKeywords => {
+            let (username, on) = props.username();
+            words.retain(|word| !word.eq_ignore_ascii_case(&username));
+            if on {
+                words.insert(0, username);
+            }
+            ("mention_keys", words.join(","))
+        }
+        SettingKey::HighlightKeywords => ("highlight_keys", words.join(",")),
+        SettingKey::AutoReplyMessage => {
+            let message = text.trim();
+            (
+                "auto_responder_message",
+                if message.is_empty() {
+                    DEFAULT_AUTO_REPLY
+                } else {
+                    message
+                }
+                .to_owned(),
+            )
+        }
+        _ => return Vec::new(),
+    };
+    if props.get(name).unwrap_or_default() == value {
+        return Vec::new();
+    }
+    vec![(name.to_owned(), value)]
 }
 
 #[cfg(test)]

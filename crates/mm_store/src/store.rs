@@ -515,6 +515,34 @@ impl Store {
         posts
     }
 
+    /// Sets some of my notification settings (`notify_props`); the others stay.
+    pub fn set_my_notify_props(&mut self, props: &[(String, String)]) -> Vec<StoreDelta> {
+        let me = self.me.clone();
+        let Some(user) = self.users.get_mut(&me) else {
+            return Vec::new();
+        };
+        let user = Arc::make_mut(user);
+        for (key, value) in props {
+            user.notify_props.insert(key.clone(), value.clone());
+        }
+        vec![StoreDelta::UserChanged(me)]
+    }
+
+    /// Sets some of my notification settings for a channel; the others stay.
+    pub fn set_channel_notify_props(
+        &mut self,
+        channel: &ChannelId,
+        props: &[(String, String)],
+    ) -> Vec<StoreDelta> {
+        let Some(member) = self.channel_members.get_mut(channel) else {
+            return Vec::new();
+        };
+        for (key, value) in props {
+            member.notify_props.insert(key.clone(), value.clone());
+        }
+        vec![StoreDelta::MemberChanged(channel.clone())]
+    }
+
     /// Mutes or unmutes a channel for me (`mark_unread`: `mention` or `all`).
     pub fn set_muted(&mut self, channel: &ChannelId, muted: bool) -> Vec<StoreDelta> {
         let Some(member) = self.channel_members.get_mut(channel) else {

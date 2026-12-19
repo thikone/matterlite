@@ -308,6 +308,19 @@ impl Client {
         self.json(self.get(&["users", "me"])).await
     }
 
+    /// `PUT /users/me/patch`: changes the fields given (M9 step 3b: `notify_props`, which the
+    /// server replaces whole). Answers with the user as saved.
+    pub async fn patch_me(&self, patch: &serde_json::Value) -> Result<User, ApiError> {
+        self.json(self.put(&["users", "me", "patch"]).json(patch))
+            .await
+    }
+
+    /// `POST /notifications/test`: the server's system bot sends me a direct message that
+    /// notifies whatever my settings say.
+    pub async fn send_test_notification(&self) -> Result<(), ApiError> {
+        self.empty(self.post(&["notifications", "test"])).await
+    }
+
     /// `GET /users/me/preferences`.
     pub async fn my_preferences(&self) -> Result<Vec<Preference>, ApiError> {
         self.json(self.get(&["users", "me", "preferences"])).await

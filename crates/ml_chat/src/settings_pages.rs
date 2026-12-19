@@ -85,6 +85,7 @@ pub enum SettingsPage {
     /// The Mattermost account's settings (M9 step 3), saved to the server.
     Display,
     Sidebar,
+    AccountNotifications,
     Advanced,
 }
 
@@ -93,20 +94,24 @@ impl SettingsPage {
         match self {
             Self::Appearance => "Appearance",
             Self::Chats => "Chats",
-            Self::Notifications => "Notifications",
+            Self::Notifications => "Alerts",
             Self::Window => "Window",
             Self::TextEditing => "Text editing",
             Self::Sense => "Sense",
             Self::About => "About",
             Self::Display => "Display",
             Self::Sidebar => "Sidebar",
+            Self::AccountNotifications => "Notifications",
             Self::Advanced => "Advanced",
         }
     }
 
     /// A page of the Mattermost account's settings (under their own heading in the sidebar).
     pub fn is_account(self) -> bool {
-        matches!(self, Self::Display | Self::Sidebar | Self::Advanced)
+        matches!(
+            self,
+            Self::Display | Self::Sidebar | Self::AccountNotifications | Self::Advanced
+        )
     }
 }
 
@@ -161,6 +166,20 @@ pub enum SettingKey {
     DirectMessages,
     CtrlEnter,
     JoinLeave,
+    DesktopLevel,
+    ThreadReplies,
+    NotificationSound,
+    EmailNotifications,
+    FirstNameMention,
+    UsernameMention,
+    ChannelMentions,
+    MentionKeywords,
+    HighlightKeywords,
+    AutoFollowChannelMentions,
+    ReplyNotifications,
+    AutoReply,
+    AutoReplyMessage,
+    TestNotification,
 }
 
 /// The control at a row's right.
@@ -183,6 +202,11 @@ pub enum Control {
     Button {
         value: String,
         label: &'static str,
+    },
+    /// A text field, saved on Enter or when it loses the focus.
+    Text {
+        value: String,
+        placeholder: &'static str,
     },
     /// Text only.
     Info(String),
@@ -280,7 +304,7 @@ fn search_terms(page: SettingsPage, section: &str, row: &Row) -> String {
                 terms.push_str(option);
             }
         }
-        Control::Button { value, .. } | Control::Info(value) => {
+        Control::Button { value, .. } | Control::Info(value) | Control::Text { value, .. } => {
             terms.push(' ');
             terms.push_str(value);
         }
@@ -424,6 +448,7 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
         SettingsPage::Sense => sense_page(app),
         SettingsPage::Display => crate::settings_account::display_page(app),
         SettingsPage::Sidebar => crate::settings_account::sidebar_page(app),
+        SettingsPage::AccountNotifications => crate::settings_account::notifications_page(app),
         SettingsPage::Advanced => crate::settings_account::advanced_page(app),
         SettingsPage::About => vec![Section {
             title: "MatterLite",

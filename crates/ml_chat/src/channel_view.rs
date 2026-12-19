@@ -1180,6 +1180,11 @@ impl ChannelView {
                         if !self.lookup.knows_user(&store, user) {
                             self.lookup_dirty = true;
                         }
+                        // My mention and highlight keywords are in the lookup.
+                        if *user == store.me {
+                            self.lookup_dirty = true;
+                            rows = true;
+                        }
                     }
                     StoreDelta::NamesChanged
                     | StoreDelta::PreferencesChanged

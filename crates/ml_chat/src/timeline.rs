@@ -826,6 +826,17 @@ impl ChatLookup {
                         .filter(|key| !key.is_empty()),
                 );
             }
+            // Highlighted keywords (M9 step 3b), a Professional feature: shown as mentions are.
+            let licensed = store.config.get("BuildEnterpriseReady") == Some("true")
+                && store.license.get("IsLicensed") == Some("true")
+                && !matches!(store.license.get("SkuShortName"), Some("starter") | None);
+            if licensed && let Some(keys) = props.get("highlight_keys") {
+                lookup.mention_keys.extend(
+                    keys.split(',')
+                        .map(|key| key.trim().to_lowercase())
+                        .filter(|key| !key.is_empty()),
+                );
+            }
             lookup.channel_mentions_notify = channel_mentions_notify(store, me, channel);
         }
         if let Some(schemes) = store.config.get("CustomUrlSchemes") {

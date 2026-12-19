@@ -15,7 +15,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use ml_editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
-use ml_workspace::settings_page::{dropdown_button, dropdown_menu, with_dropdown_menu};
+use ml_workspace::settings_page::{dropdown_button, dropdown_menu, switch, with_dropdown_menu};
 use mm_model::{ChannelId, FileInfo, PostId, TeamId};
 use mm_store::{BookmarkAction, StoreDelta};
 use mm_sync::{ChatMode, Command};
@@ -26,10 +26,11 @@ use warpui::r#async::Timer;
 use warpui::clipboard::ClipboardContent;
 use warpui::elements::{
     Border, ClippedScrollStateHandle, ClippedScrollable, Container, CrossAxisAlignment, Empty,
-    Flex, Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Shrinkable, Text,
+    Expanded, Flex, Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Shrinkable, Text,
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
+use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{
     AppContext, Element, Entity, SingletonEntity as _, TypedActionView, View, ViewContext,
     ViewHandle,
@@ -70,6 +71,10 @@ pub enum ChannelPaneAction {
     OpenSenseMenu,
     CloseSenseMenu,
     SetSenseMode(ChatMode),
+    /// The chat's notification settings (M9 step 3b).
+    OpenNotifyMenu,
+    CloseNotifyMenu,
+    SetNotify(channel_info::ChannelNotifyChange),
     ToggleFavorite,
     ToggleMute,
     CopyLink,
@@ -144,6 +149,10 @@ pub struct ChannelPane {
     sense_button: MouseStateHandle,
     /// The Sense mode dropdown, while open: its options' states and scroll.
     sense_menu: Option<(Vec<MouseStateHandle>, ClippedScrollStateHandle)>,
+    notify_button: MouseStateHandle,
+    /// The "Notify me about" dropdown, while open.
+    notify_menu: Option<(Vec<MouseStateHandle>, ClippedScrollStateHandle)>,
+    notify_switches: [SwitchStateHandle; 4],
     section_mouse_states: Vec<MouseStateHandle>,
     pinned_mouse_states: Vec<MouseStateHandle>,
     scroll_state: ClippedScrollStateHandle,
@@ -217,6 +226,9 @@ impl ChannelPane {
             buttons: Buttons::default(),
             sense_button: MouseStateHandle::default(),
             sense_menu: None,
+            notify_button: MouseStateHandle::default(),
+            notify_menu: None,
+            notify_switches: Default::default(),
             section_mouse_states: (0..4).map(|_| MouseStateHandle::default()).collect(),
             pinned_mouse_states: (0..MAX_PINNED)
                 .map(|_| MouseStateHandle::default())
@@ -230,6 +242,7 @@ impl ChannelPane {
             self.channel = channel;
             self.confirm_leave = false;
             self.sense_menu = None;
+            self.notify_menu = None;
             self.copied = false;
             self.bookmark_form = None;
             self.confirm_delete = None;
@@ -262,6 +275,8 @@ impl ChannelPane {
             }
             StoreDelta::BookmarksChanged(changed) => changed == channel,
             StoreDelta::LicenseChanged | StoreDelta::RolesChanged => true,
+            // The notification settings depend on threaded discussions.
+            StoreDelta::PreferencesChanged | StoreDelta::CrtChanged => true,
             _ => false,
         }
     }
@@ -530,6 +545,10 @@ impl ChannelPane {
                 .finish(),
         );
 
+        if let Some(notify) = channel_info::channel_notify(&store, channel) {
+            column.add_child(self.render_notify(&notify, store.crt_enabled(), appearance));
+        }
+
         let mut actions = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Start)
             .with_spacing(8.);
@@ -607,6 +626,140 @@ impl ChannelPane {
         }
         column.add_child(actions.finish());
         column.finish()
+    }
+
+    /// The chat's notification settings, as the webapp's channel notification dialog has
+    /// them: what notifies, thread replies, channel-wide mentions, the sound and following
+    /// every thread. Muted, only the mentions setting applies.
+    fn render_notify(
+        &self,
+        notify: &channel_info::ChannelNotify,
+        crt: bool,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        use channel_info::{ChannelNotifyChange, DESKTOP_LEVELS};
+        let palette = Palette::of(appearance);
+        let options: Vec<String> = DESKTOP_LEVELS
+            .iter()
+            .map(|(value, label)| {
+                if *value == notify.my_desktop {
+                    format!("{label} (default)")
+                } else {
+                    (*label).to_owned()
+                }
+            })
+            .collect();
+        let selected = DESKTOP_LEVELS
+            .iter()
+            .position(|(value, _)| *value == notify.desktop)
+            .unwrap_or(1);
+        let enabled = !notify.muted;
+        // The button names the level; the list marks my own with "(default)".
+        let button = dropdown_button(
+            appearance,
+            &self.notify_button,
+            DESKTOP_LEVELS[selected].1,
+            self.notify_menu.is_some(),
+            enabled,
+            ChannelPaneAction::OpenNotifyMenu,
+        );
+        let control = match &self.notify_menu {
+            Some((states, scroll)) => with_dropdown_menu(
+                button,
+                dropdown_menu(
+                    appearance,
+                    &options,
+                    selected,
+                    states,
+                    scroll,
+                    |index| {
+                        ChannelPaneAction::SetNotify(ChannelNotifyChange::Desktop(
+                            DESKTOP_LEVELS[index].0,
+                        ))
+                    },
+                    ChannelPaneAction::CloseNotifyMenu,
+                ),
+            ),
+            None => button,
+        };
+        let small = |text: &str| {
+            Text::new(text.to_owned(), palette.font, palette.size - 2.)
+                .with_color(palette.muted)
+                .finish()
+        };
+        let toggle = |index: usize, label: &str, on: bool, enabled: bool, change| {
+            Flex::row()
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_spacing(8.)
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_child(
+                    Expanded::new(
+                        1.,
+                        Text::new(label.to_owned(), palette.font, palette.size - 1.)
+                            .with_color(if enabled { palette.text } else { palette.muted })
+                            .finish(),
+                    )
+                    .finish(),
+                )
+                .with_child(switch(
+                    appearance,
+                    &self.notify_switches[index],
+                    on,
+                    enabled,
+                    ChannelPaneAction::SetNotify(change),
+                ))
+                .finish()
+        };
+        let mut block = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(6.)
+            .with_child(
+                Text::new_inline("NOTIFICATIONS".to_owned(), palette.font, palette.size - 2.)
+                    .with_color(palette.muted)
+                    .with_style(Properties::default().weight(Weight::Bold))
+                    .finish(),
+            )
+            .with_child(small("Notify me about"))
+            // In a row: the button keeps its own width.
+            .with_child(Flex::row().with_child(control).finish());
+        if crt && notify.desktop == "mention" {
+            block.add_child(toggle(
+                0,
+                "Replies to threads I follow",
+                notify.thread_replies,
+                enabled,
+                ChannelNotifyChange::ThreadReplies,
+            ));
+        }
+        block.add_child(toggle(
+            1,
+            "Ignore @channel, @here and @all",
+            notify.ignore_channel_mentions,
+            true,
+            ChannelNotifyChange::IgnoreChannelMentions,
+        ));
+        block.add_child(toggle(
+            2,
+            "Notification sound",
+            notify.sound,
+            enabled && notify.desktop != "none",
+            ChannelNotifyChange::Sound,
+        ));
+        if crt {
+            block.add_child(toggle(
+                3,
+                "Follow all threads in this channel",
+                notify.follow_all_threads,
+                enabled,
+                ChannelNotifyChange::FollowAllThreads,
+            ));
+        }
+        if notify.muted {
+            block.add_child(small(
+                "This channel is muted: only mentions show a badge, and nothing notifies.",
+            ));
+        }
+        block.finish()
     }
 
     fn render_members(&self, channel: &ChannelId, app: &AppContext) -> Box<dyn Element> {
@@ -1404,6 +1557,33 @@ impl TypedActionView for ChannelPane {
         };
         let session = Session::as_ref(ctx);
         match action {
+            ChannelPaneAction::OpenNotifyMenu => {
+                let states = channel_info::DESKTOP_LEVELS
+                    .iter()
+                    .map(|_| MouseStateHandle::default())
+                    .collect();
+                self.notify_menu = Some((states, ClippedScrollStateHandle::default()));
+                ctx.notify();
+            }
+            ChannelPaneAction::CloseNotifyMenu => {
+                self.notify_menu = None;
+                ctx.notify();
+            }
+            ChannelPaneAction::SetNotify(change) => {
+                self.notify_menu = None;
+                let props = session
+                    .store()
+                    .and_then(|store| store.read().ok())
+                    .and_then(|store| channel_info::channel_notify(&store, &channel))
+                    .map(|current| channel_info::channel_notify_props(&current, *change));
+                if let Some(props) = props {
+                    session.send(Command::SetChannelNotifyProps {
+                        channel: channel.clone(),
+                        props,
+                    });
+                }
+                ctx.notify();
+            }
             ChannelPaneAction::OpenSenseMenu => {
                 let states = crate::settings_pages::CHAT_MODES
                     .iter()

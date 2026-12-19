@@ -150,3 +150,60 @@ fn members_online_first_then_by_name() {
         .collect();
     assert_eq!(names, ["bea", "zed", "carl", "amy"]);
 }
+
+#[test]
+fn a_chats_notification_settings_default_to_mine() {
+    let mut store = store();
+    let me = store.me.clone();
+    let channel: ChannelId = "town".into();
+    let user = std::sync::Arc::make_mut(store.users.get_mut(&me).unwrap());
+    user.notify_props = [
+        ("desktop", "all"),
+        ("channel", "false"),
+        ("desktop_sound", "false"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let member = store.channel_members.get_mut(&channel).unwrap();
+    member.notify_props = [
+        ("desktop", "default"),
+        ("ignore_channel_mentions", "default"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    let notify = channel_notify(&store, &channel).unwrap();
+    assert_eq!(notify.desktop, "all");
+    assert_eq!(notify.my_desktop, "all");
+    assert!(notify.thread_replies, "all by default");
+    assert!(
+        notify.ignore_channel_mentions,
+        "my channel-wide mentions are off"
+    );
+    assert!(!notify.sound);
+    assert!(!notify.follow_all_threads);
+    // Changes are saved as the channel's own values, as the webapp does.
+    assert_eq!(
+        channel_notify_props(&notify, ChannelNotifyChange::Sound),
+        [("desktop_sound".to_owned(), "on".to_owned())]
+    );
+    assert_eq!(
+        channel_notify_props(&notify, ChannelNotifyChange::IgnoreChannelMentions),
+        [("ignore_channel_mentions".to_owned(), "off".to_owned())]
+    );
+    assert_eq!(
+        channel_notify_props(&notify, ChannelNotifyChange::ThreadReplies),
+        [("desktop_threads".to_owned(), "mention".to_owned())]
+    );
+    assert_eq!(
+        channel_notify_props(&notify, ChannelNotifyChange::Desktop("none")),
+        [("desktop".to_owned(), "none".to_owned())]
+    );
+    // The channel's own value wins.
+    let member = store.channel_members.get_mut(&channel).unwrap();
+    member
+        .notify_props
+        .insert("desktop".to_owned(), "mention".to_owned());
+    assert_eq!(channel_notify(&store, &channel).unwrap().desktop, "mention");
+}
