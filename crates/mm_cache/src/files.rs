@@ -353,12 +353,16 @@ pub(crate) fn files_in(
 pub(crate) fn done_by_access(
     conn: &mut SqliteConnection,
     limit: i64,
+    with_text: bool,
 ) -> Result<Vec<StoredFile>, CacheError> {
+    let text = if with_text {
+        "EXISTS (SELECT 1 FROM file_texts t WHERE t.file_id = files.id)"
+    } else {
+        "1"
+    };
     let rows: Vec<Row> = files::table
         .filter(files::dl_state.eq(DlState::Done.as_str()))
-        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(
-            "EXISTS (SELECT 1 FROM file_texts t WHERE t.file_id = files.id)",
-        ))
+        .filter(diesel::dsl::sql::<diesel::sql_types::Bool>(text))
         .order((
             diesel::dsl::sql::<BigInt>("COALESCE(last_access, create_at)").asc(),
             files::id,

@@ -238,12 +238,16 @@ fn eviction_takes_the_least_recently_opened_and_the_sweep_keeps_live_ids() {
     cache.apply(&[Op::DeletePost("p22".into())]).unwrap();
     drop(cache);
     let mut reader = mm_cache::open_reader(&path).unwrap();
-    let order: Vec<_> = mm_cache::files_by_access(&mut reader, 10)
-        .unwrap()
-        .into_iter()
-        .map(|file| file.info.id.to_string())
-        .collect();
-    assert_eq!(order, ["f2", "f1"]);
+    let order = |with_text| -> Vec<String> {
+        mm_cache::files_by_access(&mut mm_cache::open_reader(&path).unwrap(), 10, with_text)
+            .unwrap()
+            .into_iter()
+            .map(|file| file.info.id.to_string())
+            .collect()
+    };
+    assert_eq!(order(true), ["f2", "f1"]);
+    // Without text extraction, f4 can go too.
+    assert_eq!(order(false), ["f2", "f4", "f1"]);
     let mut live: Vec<_> = mm_cache::live_file_ids(&mut reader)
         .unwrap()
         .into_iter()

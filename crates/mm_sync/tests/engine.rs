@@ -1459,7 +1459,15 @@ async fn a_smaller_attachment_quota_evicts_files_at_once() {
     let Some(Event::FileReady { path, .. }) = events.last() else {
         panic!("{events:#?}");
     };
-    while state(&main_rs) != Some(mm_cache::DlState::Done) {
+    // Evictable once downloaded and its text extracted (on a worker: may take a moment).
+    let evictable = |id: &mm_model::FileId| {
+        let mut reader = mm_cache::open_reader(&cache).unwrap();
+        mm_cache::files_by_access(&mut reader, 100, true)
+            .unwrap()
+            .iter()
+            .any(|stored| stored.info.id == *id)
+    };
+    while !evictable(&main_rs) {
         assert!(
             std::time::Instant::now() < deadline,
             "the download wasn't recorded"

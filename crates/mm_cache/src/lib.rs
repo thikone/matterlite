@@ -233,12 +233,15 @@ pub fn files_in(
     files::files_in(reader, states, limit)
 }
 
-/// Downloaded files, least recently opened first, through a reader connection.
+/// Downloaded files, least recently opened first, through a reader connection. With
+/// `with_text`, only those whose text extraction ran (eviction keeps the others until it has,
+/// so search still covers them); without, all (text extraction is off).
 pub fn files_by_access(
     reader: &mut SqliteConnection,
     limit: i64,
+    with_text: bool,
 ) -> Result<Vec<StoredFile>, CacheError> {
-    files::done_by_access(reader, limit)
+    files::done_by_access(reader, limit, with_text)
 }
 
 /// The ids of the files that aren't `gone`, through a reader connection.

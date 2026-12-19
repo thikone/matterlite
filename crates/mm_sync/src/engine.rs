@@ -3331,7 +3331,9 @@ impl Engine {
         if (used.max(0) as u64) <= quota {
             return;
         }
-        let candidates = mm_cache::files_by_access(reader, 1000).unwrap_or_default();
+        // Without text extraction no file gets text: all are candidates.
+        let with_text = self.config.sync.extract_text;
+        let candidates = mm_cache::files_by_access(reader, 1000, with_text).unwrap_or_default();
         let keep = HashSet::from([keep.clone()]);
         let evict = files::to_evict(used.max(0) as u64, quota, &candidates, &keep);
         let mut ops = Vec::new();
