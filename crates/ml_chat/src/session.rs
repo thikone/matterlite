@@ -18,8 +18,8 @@ use mm_cache::StoredAccount;
 use mm_model::{ChannelId, PostId, User, UserId};
 use mm_store::StoreDelta;
 use mm_sync::{
-    Auth, Command, ConnectionState, EngineConfig, EngineHandle, Event, ServerChange, SharedStore,
-    SyncStatus,
+    Auth, ChatMode, Command, ConnectionState, EngineConfig, EngineHandle, Event, SenseModes,
+    ServerChange, SharedStore, SyncStatus,
 };
 use warpui::{Entity, ModelContext, SingletonEntity};
 
@@ -81,6 +81,9 @@ pub struct Active {
     llm: Option<mm_sync::LlmSetup>,
     /// Per chat: questions to the model still open, and why it was paused.
     llm_status: HashMap<ChannelId, (usize, Option<String>)>,
+    /// Each chat's Sense mode, fixed when the chat is first seen (M9 step 2); kept in the UI
+    /// state as `sense_mode.<channel>`.
+    sense_modes: HashMap<ChannelId, ChatMode>,
 }
 
 impl Active {
@@ -104,6 +107,54 @@ impl Active {
     /// The account's folder (cache, images).
     pub fn account_dir(&self) -> &Path {
         &self.account_dir
+    }
+
+    /// Saves a piece of UI state in the account's cache (`None` removes it).
+    fn put_ui_state(&mut self, key: &str, value: Option<String>) {
+        if self.ui_state.get(key) == value.as_ref() {
+            return;
+        }
+        match &value {
+            Some(value) => self.ui_state.insert(key.to_owned(), value.clone()),
+            None => self.ui_state.remove(key),
+        };
+        self.engine.send(Command::SetUiState {
+            key: key.to_owned(),
+            value,
+        });
+    }
+
+    /// Gives the chats not seen before the mode for new chats, and saves it; true if any
+    /// were new. A chat kept from the language model before modes existed ("Not here") gets
+    /// the embedding alone.
+    fn note_chats(
+        &mut self,
+        channels: impl IntoIterator<Item = ChannelId>,
+        default: ChatMode,
+    ) -> bool {
+        let new = first_modes(&self.sense_modes, &self.ui_state, channels, default);
+        for (channel, mode) in &new {
+            self.put_ui_state(&format!("{LLM_EXCLUDED}{channel}"), None);
+            self.put_ui_state(
+                &format!("{SENSE_MODE}{channel}"),
+                Some(mode.as_str().to_owned()),
+            );
+            self.sense_modes.insert(channel.clone(), *mode);
+        }
+        !new.is_empty()
+    }
+
+    /// A chat's Sense mode (the mode for new chats until it is first seen).
+    pub fn sense_mode(&self, channel: &ChannelId, app: &warpui::AppContext) -> ChatMode {
+        self.sense_modes
+            .get(channel)
+            .copied()
+            .unwrap_or_else(|| sense_settings(app).1)
+    }
+
+    /// Every chat's Sense mode, as fixed so far.
+    pub fn sense_modes(&self) -> &HashMap<ChannelId, ChatMode> {
+        &self.sense_modes
     }
 
     pub fn ui_state(&self, key: &str) -> Option<&str> {
@@ -251,6 +302,8 @@ pub enum SessionEvent {
     SenseUpdated(mm_model::ChannelId),
     /// A chat's messages are being embedded: done, total (equal when finished).
     SenseProgress(mm_model::ChannelId, usize, usize),
+    /// Chats' Sense modes changed, or `sense.enabled` or the mode for new chats.
+    SenseModes,
     /// The language model's state changed for a chat ([`Session::llm_status`]) or in all.
     SenseLlm(Option<mm_model::ChannelId>),
     /// Labels the language model proposes for a chat's catch-all, or why there are none.
@@ -270,8 +323,70 @@ pub enum SessionEvent {
 const LLM_KEY: &str = "sense-llm-key";
 /// UI state: the endpoint the user allowed chat text to go to (`Endpoint::consent_id`).
 const LLM_CONSENT: &str = "sense_llm_consent";
-/// UI state: `sense_llm_excluded.<channel>` keeps a chat from the model.
+/// UI state before M9: `sense_llm_excluded.<channel>` kept a chat from the model ("Not
+/// here"). Read once, when the chat gets its mode.
 const LLM_EXCLUDED: &str = "sense_llm_excluded.";
+/// UI state: `sense_mode.<channel>` is the chat's Sense mode ([`ChatMode::as_str`]).
+const SENSE_MODE: &str = "sense_mode.";
+
+/// `sense.enabled` and the mode for new chats (on and the embedding without settings, in
+/// tests).
+fn sense_settings(ctx: &warpui::AppContext) -> (bool, ChatMode) {
+    use crate::settings::SenseSettings;
+    use settings::Setting as _;
+    if !ctx.has_singleton_model::<SenseSettings>() {
+        return (true, ChatMode::default());
+    }
+    let settings = SenseSettings::as_ref(ctx);
+    (
+        *settings.enabled.value(),
+        settings.new_chats.value().chat_mode(),
+    )
+}
+
+/// The chats' modes saved in an account's UI state.
+fn saved_modes(ui_state: &HashMap<String, String>) -> HashMap<ChannelId, ChatMode> {
+    ui_state
+        .iter()
+        .filter_map(|(key, value)| {
+            let channel = key.strip_prefix(SENSE_MODE)?;
+            Some((ChannelId::from(channel), ChatMode::parse(value)?))
+        })
+        .collect()
+}
+
+/// The modes of the chats in `channels` not seen before: the mode for new chats, but the
+/// embedding alone for a chat kept from the language model before modes existed.
+fn first_modes(
+    modes: &HashMap<ChannelId, ChatMode>,
+    ui_state: &HashMap<String, String>,
+    channels: impl IntoIterator<Item = ChannelId>,
+    default: ChatMode,
+) -> Vec<(ChannelId, ChatMode)> {
+    let mut new: Vec<(ChannelId, ChatMode)> = Vec::new();
+    for channel in channels {
+        if modes.contains_key(&channel) || new.iter().any(|(seen, _)| *seen == channel) {
+            continue;
+        }
+        let excluded = ui_state.contains_key(&format!("{LLM_EXCLUDED}{channel}"));
+        let mode = match default {
+            ChatMode::Llm if excluded => ChatMode::Embedding,
+            mode => mode,
+        };
+        new.push((channel, mode));
+    }
+    new
+}
+
+/// What the engine needs of an account's modes.
+fn engine_modes(active: &Active, ctx: &warpui::AppContext) -> SenseModes {
+    let (enabled, default) = sense_settings(ctx);
+    SenseModes {
+        enabled,
+        default,
+        chats: active.sense_modes.clone(),
+    }
+}
 
 /// The language model as the settings, the stored key and the account's UI state set it up;
 /// none without one (or without settings, in tests).
@@ -304,11 +419,6 @@ fn llm_setup(
     let tasks = settings.llm_tasks.value();
     Some(mm_sync::LlmSetup {
         consented: ui_state.get(LLM_CONSENT) == Some(&endpoint.consent_id()),
-        excluded: ui_state
-            .iter()
-            .filter(|(key, value)| key.starts_with(LLM_EXCLUDED) && value.as_str() == "1")
-            .map(|(key, _)| ChannelId::from(&key[LLM_EXCLUDED.len()..]))
-            .collect(),
         tasks: mm_sync::LlmTasks {
             titles: tasks.contains(&LlmTask::Titles),
             labels: tasks.contains(&LlmTask::Labels),
@@ -557,27 +667,134 @@ impl Session {
         self.change_llm(|setup| setup.consented = allowed, ctx);
     }
 
-    /// Keeps a chat from the language model, or lets it go there again.
-    pub fn exclude_from_llm(
+    /// A chat's Sense mode in the shown account (the mode for new chats until it is first
+    /// seen).
+    pub fn sense_mode(&self, channel: &ChannelId, app: &warpui::AppContext) -> ChatMode {
+        match self.active() {
+            Some(active) => active.sense_mode(channel, app),
+            None => sense_settings(app).1,
+        }
+    }
+
+    /// Whether Sense is on (`sense.enabled`).
+    pub fn sense_enabled(app: &warpui::AppContext) -> bool {
+        sense_settings(app).0
+    }
+
+    /// Whether `channel`'s text may go to the language model: one is set up and allowed,
+    /// Sense is on, and the chat's mode includes it.
+    pub fn llm_allowed(&self, channel: &ChannelId, app: &warpui::AppContext) -> bool {
+        self.llm().is_some_and(|setup| setup.consented)
+            && sense_settings(app).0
+            && self.sense_mode(channel, app) == ChatMode::Llm
+    }
+
+    /// Sets a chat's Sense mode in the shown account.
+    pub fn set_sense_mode(
         &mut self,
         channel: &ChannelId,
-        excluded: bool,
+        mode: ChatMode,
         ctx: &mut ModelContext<Self>,
     ) {
-        self.set_ui_state(
-            &format!("{LLM_EXCLUDED}{channel}"),
-            excluded.then(|| "1".to_owned()),
+        let Some(active) = self.active_mut() else {
+            return;
+        };
+        if active.sense_modes.get(channel) == Some(&mode) {
+            return;
+        }
+        log::info!("sense of {channel}: set to {}", mode.as_str());
+        active.sense_modes.insert(channel.clone(), mode);
+        active.put_ui_state(
+            &format!("{SENSE_MODE}{channel}"),
+            Some(mode.as_str().to_owned()),
         );
-        self.change_llm(
-            |setup| {
-                if excluded {
-                    setup.excluded.insert(channel.clone());
-                } else {
-                    setup.excluded.remove(channel);
-                }
-            },
-            ctx,
+        let modes = engine_modes(active, ctx);
+        active.engine.send(Command::SenseModes(modes));
+        ctx.emit(SessionEvent::SenseModes);
+    }
+
+    /// Gives every chat of the shown account the mode for new chats ("Apply to all chats").
+    pub fn apply_sense_default(&mut self, ctx: &mut ModelContext<Self>) {
+        let default = sense_settings(ctx).1;
+        let Some(active) = self.active_mut() else {
+            return;
+        };
+        let channels: Vec<ChannelId> = active
+            .engine
+            .store()
+            .read()
+            .map(|store| store.channels.keys().cloned().collect())
+            .unwrap_or_default();
+        log::info!(
+            "sense: {} chats set to {}",
+            channels.len(),
+            default.as_str()
         );
+        for channel in channels {
+            active.put_ui_state(
+                &format!("{SENSE_MODE}{channel}"),
+                Some(default.as_str().to_owned()),
+            );
+            active.sense_modes.insert(channel, default);
+        }
+        let modes = engine_modes(active, ctx);
+        active.engine.send(Command::SenseModes(modes));
+        ctx.emit(SessionEvent::SenseModes);
+    }
+
+    /// `sense.enabled` or the mode for new chats changed: every engine hears of it.
+    fn sense_settings_changed(&mut self, ctx: &mut ModelContext<Self>) {
+        for active in &self.running {
+            active
+                .engine
+                .send(Command::SenseModes(engine_modes(active, ctx)));
+        }
+        ctx.emit(SessionEvent::SenseModes);
+    }
+
+    /// Follows the Sense settings (call once, from the singleton's constructor).
+    pub fn watch_settings(&mut self, ctx: &mut ModelContext<Self>) {
+        use crate::settings::SenseSettings;
+        if !ctx.has_singleton_model::<SenseSettings>() {
+            return;
+        }
+        let mut last = sense_settings(ctx);
+        ctx.subscribe_to_model(&SenseSettings::handle(ctx), move |me, _, _, ctx| {
+            let now = sense_settings(ctx);
+            if now != last {
+                last = now;
+                me.sense_settings_changed(ctx);
+            }
+        });
+    }
+
+    /// The chats an engine event shows were seen: new ones get their mode.
+    fn note_seen(&mut self, index: usize, event: &Event, ctx: &mut ModelContext<Self>) {
+        let channels: Vec<ChannelId> = match event {
+            Event::Hydrated | Event::Ready { .. } | Event::Resynced => self.running[index]
+                .engine
+                .store()
+                .read()
+                .map(|store| store.channels.keys().cloned().collect())
+                .unwrap_or_default(),
+            Event::Changed(deltas) => deltas
+                .iter()
+                .filter_map(|delta| match delta {
+                    StoreDelta::ChannelChanged(channel)
+                    | StoreDelta::MemberChanged(channel)
+                    | StoreDelta::TimelineChanged(channel) => Some(channel.clone()),
+                    _ => None,
+                })
+                .collect(),
+            _ => return,
+        };
+        let default = sense_settings(ctx).1;
+        let active = &mut self.running[index];
+        if active.note_chats(channels, default) {
+            let modes = engine_modes(active, ctx);
+            active.engine.send(Command::SenseModes(modes));
+            ctx.emit(SessionEvent::SenseModes);
+        }
     }
 
     /// Sets up the language model (none: off): the settings, and the API key in secure
@@ -668,17 +885,7 @@ impl Session {
     /// Saves a piece of UI state in the account's cache (`None` removes it).
     pub fn set_ui_state(&mut self, key: &str, value: Option<String>) {
         if let Some(active) = self.active_mut() {
-            if active.ui_state.get(key) == value.as_ref() {
-                return;
-            }
-            match &value {
-                Some(value) => active.ui_state.insert(key.to_owned(), value.clone()),
-                None => active.ui_state.remove(key),
-            };
-            active.engine.send(Command::SetUiState {
-                key: key.to_owned(),
-                value,
-            });
+            active.put_ui_state(key, value);
         }
     }
 
@@ -927,24 +1134,20 @@ impl Session {
         let mut config = EngineConfig::new(server.clone(), token, self.servers_dir.clone());
         config.offline = offline();
         config.access_token = access_token;
-        // Settings aren't registered in every app (tests): the default then.
-        let method = if ctx.has_singleton_model::<crate::settings::SenseSettings>() {
-            *settings::Setting::value(&crate::settings::SenseSettings::as_ref(ctx).method)
-        } else {
-            crate::settings::SenseMethod::default()
-        };
-        config.sense_models = match method {
-            crate::settings::SenseMethod::Embedding => {
-                let dir = models_dir();
-                if dir.is_none() {
-                    log::info!("sense: no models folder (script/fetch-models); words only");
-                }
-                dir
-            }
-            crate::settings::SenseMethod::Words => None,
-        };
+        // Loaded only when a chat's mode first needs it.
+        config.sense_models = models_dir();
+        if config.sense_models.is_none() {
+            log::info!("sense: no models folder (script/fetch-models); words only");
+        }
         let account_dir = self.servers_dir.join(&account_id);
         let ui_state = mm_cache::ui_state(&account_dir);
+        let sense_modes = saved_modes(&ui_state);
+        let (enabled, default) = sense_settings(ctx);
+        config.sense_modes = SenseModes {
+            enabled,
+            default,
+            chats: sense_modes.clone(),
+        };
         // Offline sends nothing anywhere, chat text to a model included.
         let llm = (!config.offline)
             .then(|| llm_setup(ctx, &ui_state))
@@ -989,6 +1192,7 @@ impl Session {
             ui_state,
             llm,
             llm_status: HashMap::new(),
+            sense_modes,
         };
         if show {
             self.hide_shown();
@@ -1048,6 +1252,7 @@ impl Session {
             }
             return;
         };
+        self.note_seen(index, &event, ctx);
         if index > 0 || self.adding {
             self.on_background_event(index, event, ctx);
             return;

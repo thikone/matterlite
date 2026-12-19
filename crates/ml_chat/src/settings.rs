@@ -56,7 +56,7 @@ pub mod sense {
     use settings::SupportedPlatforms;
     use settings::macros::define_settings_group;
 
-    /// How chats are analysed (`sense.method`, MatterLite-Sense.md §8).
+    /// How a chat is analysed (`sense.new_chats`, M9 step 2; MatterLite-Sense.md §8).
     #[derive(
         Clone,
         Copy,
@@ -70,13 +70,28 @@ pub mod sense {
         settings_value::SettingsValue,
     )]
     #[serde(rename_all = "snake_case")]
-    #[schemars(description = "How chats are analysed.", rename_all = "snake_case")]
-    pub enum SenseMethod {
-        /// The bundled embedding model (the words method while it is missing).
-        #[default]
-        Embedding,
+    #[schemars(description = "How a chat is analysed.", rename_all = "snake_case")]
+    pub enum SenseMode {
+        /// Not analysed.
+        Off,
         /// No model: TF-IDF over the chat's words.
         Words,
+        /// The bundled embedding model (words while it is missing).
+        #[default]
+        Embedding,
+        /// The embedding model, and the language model once its endpoint is allowed.
+        EmbeddingLlm,
+    }
+
+    impl SenseMode {
+        pub fn chat_mode(self) -> mm_sync::ChatMode {
+            match self {
+                SenseMode::Off => mm_sync::ChatMode::Off,
+                SenseMode::Words => mm_sync::ChatMode::Words,
+                SenseMode::Embedding => mm_sync::ChatMode::Embedding,
+                SenseMode::EmbeddingLlm => mm_sync::ChatMode::Llm,
+            }
+        }
     }
 
     /// The language model's protocol (`sense.llm_protocol`, MatterLite-Sense.md §10.1).
@@ -131,13 +146,21 @@ pub mod sense {
     }
 
     define_settings_group!(SenseSettings, settings: [
-        method: Method {
-            type: SenseMethod,
-            default: SenseMethod::Embedding,
+        enabled: SenseEnabled {
+            type: bool,
+            default: true,
             supported_platforms: SupportedPlatforms::ALL,
             private: false,
-            toml_path: "sense.method",
-            description: "How chats are analysed: embedding (the bundled model; words while it is missing) or words (no model). Takes effect at the next start.",
+            toml_path: "sense.enabled",
+            description: "Analyse chats into topics. Off: no topics, map strips or topic dividers in any chat; each chat keeps its mode for when it is on again.",
+        },
+        new_chats: SenseNewChats {
+            type: SenseMode,
+            default: SenseMode::Embedding,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sense.new_chats",
+            description: "The mode a chat gets when MatterLite first sees it: off, words (no model), embedding (the bundled model) or embedding_llm (also the language model). Chats already seen keep theirs.",
         },
         llm_protocol: SenseLlmProtocol {
             type: LlmProtocol,
@@ -206,7 +229,7 @@ pub mod sense {
     ]);
 }
 
-pub use sense::{LlmProtocol, LlmTask, SenseMethod, SenseSettings};
+pub use sense::{LlmProtocol, LlmTask, SenseMode, SenseSettings};
 
 /// History settings (`[history]`, MatterLite-Calendar.md §14).
 pub mod history {

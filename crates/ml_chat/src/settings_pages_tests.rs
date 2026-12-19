@@ -275,3 +275,90 @@ fn a_zoom_level_typed_into_settings_toml_is_offered_too() {
         assert_eq!(options[selected + 1], "125%");
     });
 }
+
+#[test]
+fn the_sense_switch_and_the_mode_for_new_chats_are_written() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        initialize_app(&mut app, &path);
+        let row = find_row(&app, SettingsPage::Sense, SettingKey::NewChats);
+        assert_eq!(
+            row.control,
+            Control::Choice {
+                options: chat_mode_options(),
+                selected: 2,
+            },
+            "the embedding by default"
+        );
+        app.update(|app| apply(SettingKey::NewChats, Change::Choose(3), app));
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(file.contains("new_chats = \"embedding_llm\""), "{file}");
+        // Off: the mode for new chats and "Apply to all chats" are greyed out.
+        app.update(|app| apply(SettingKey::SenseEnabled, Change::Toggle, app));
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(file.contains("enabled = false"), "{file}");
+        assert!(!find_row(&app, SettingsPage::Sense, SettingKey::NewChats).enabled);
+        assert!(!find_row(&app, SettingsPage::Sense, SettingKey::ApplyToAll).enabled);
+        // The language model's setup and "Apply…" are for the view to do.
+        assert_eq!(
+            app.update(|app| apply(SettingKey::LanguageModel, Change::Press, app)),
+            Some(Effect::SetUpLlm)
+        );
+        assert_eq!(
+            app.update(|app| apply(SettingKey::ApplyToAll, Change::Press, app)),
+            Some(Effect::ConfirmApplyToAll)
+        );
+    });
+}
+
+#[test]
+fn chats_set_on_their_own_are_listed_and_any_chat_is_found_by_name() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        let chat = |name: &str, mode: usize| Row {
+            key: SettingKey::ChatMode(0),
+            label: name.to_owned().into(),
+            description: String::new(),
+            control: Control::Choice {
+                options: chat_mode_options(),
+                selected: mode,
+            },
+            enabled: true,
+            chat: Some(ChannelId::from(name)),
+        };
+        let hint = row(
+            SettingKey::ChatsHint,
+            "Each chat's mode",
+            "",
+            Control::Info(String::new()),
+        );
+        let mut rows = vec![hint, chat("town-square", 2), chat("design", 0)];
+        rows.extend((0..60).map(|n| chat(&format!("team-{n}"), 1)));
+        // Without a query: the chats not in the default mode (the embedding), numbered.
+        let listed = app.read(|app| number_chat_rows(rows.clone(), false, app));
+        let keys: Vec<SettingKey> = listed.iter().map(|row| row.key).collect();
+        assert_eq!(
+            keys[..3],
+            [
+                SettingKey::ChatsHint,
+                SettingKey::ChatMode(0),
+                SettingKey::ChatMode(1),
+            ]
+        );
+        assert_eq!(listed[1].label, "design");
+        assert_eq!(
+            listed.len(),
+            1 + MAX_CHAT_ROWS,
+            "at most {MAX_CHAT_ROWS} chats"
+        );
+        // A chat is found by its name or mode, whatever its mode.
+        let terms = |row: &Row| search_terms(SettingsPage::Sense, "Chats", row);
+        assert!(search_terms_match("town", &terms(&rows[1])));
+        assert!(search_terms_match("off", &terms(&rows[2])));
+        assert!(!search_terms_match("sense", &terms(&rows[1])));
+        let found = app.read(|app| number_chat_rows(vec![rows[1].clone()], true, app));
+        assert_eq!(found[0].key, SettingKey::ChatMode(0));
+    });
+}

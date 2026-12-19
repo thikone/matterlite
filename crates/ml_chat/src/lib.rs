@@ -64,7 +64,11 @@ pub fn init(app: &mut warpui::AppContext) {
     settings::ChatSettings::register(app);
     settings::SenseSettings::register(app);
     settings::HistorySettings::register(app);
-    app.add_singleton_model(|_| Session::new(warp_core::paths::servers_dir()));
+    app.add_singleton_model(|ctx| {
+        let mut session = Session::new(warp_core::paths::servers_dir());
+        session.watch_settings(ctx);
+        session
+    });
     app.add_singleton_model(account_theme::AccountThemeFollower::new);
     app.add_singleton_model(|_| unread_mark::UnreadMark::default());
     root_view::init(app);

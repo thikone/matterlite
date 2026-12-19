@@ -47,7 +47,7 @@ use ml_workspace::{
 use mm_model::{ChannelId, PostId, UserId};
 use mm_sense::ChatSense;
 use mm_store::StoreDelta;
-use mm_sync::Command;
+use mm_sync::{ChatMode, Command};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warpui::color::ColorU;
@@ -183,10 +183,11 @@ pub enum HistoryAction {
     /// Opens the label set editor of the chat (MatterLite-Sense.md §7).
     Labels,
     /// The language model (MatterLite-Sense.md §10): its setup, the consent to send chat
-    /// text, keeping this chat from it.
+    /// text.
     LlmSetup,
     LlmAllow(bool),
-    LlmExclude(bool),
+    /// The chat's Sense mode (M9 step 2): "Use it", "Not here", "Turn on".
+    SenseMode(mm_sync::ChatMode),
     SetMode(Mode),
     SetLevel(Level),
     Calendar(CalendarAction),
@@ -473,7 +474,7 @@ impl HistoryPane {
                     me.refresh(ctx);
                 }
             }
-            SessionEvent::Reloaded => me.refresh(ctx),
+            SessionEvent::Reloaded | SessionEvent::SenseModes => me.refresh(ctx),
             SessionEvent::SenseUpdated(channel) | SessionEvent::FocusChanged(channel)
                 if me.channel.as_ref() == Some(channel) =>
             {
@@ -908,7 +909,7 @@ impl HistoryPane {
         // Suggestions where the model may read this chat.
         let model = Session::as_ref(ctx)
             .llm()
-            .filter(|setup| setup.allowed(&channel))
+            .filter(|_| session.llm_allowed(&channel, ctx))
             .map(|setup| setup.endpoint.model_name());
         let editor = ctx.add_typed_action_view(|ctx| {
             LabelEditor::new(channel.clone(), title, set, others, model, ctx)
@@ -974,6 +975,20 @@ impl HistoryPane {
             )
             .finish()
         };
+        let mode = session.sense_mode(channel, app);
+        // The line above says Sense is off.
+        if !Session::sense_enabled(app) {
+            return None;
+        }
+        if mode == ChatMode::Off {
+            row.add_child(text(String::new()));
+            row.add_child(action_link(
+                &self.bar_states[7],
+                "Turn on",
+                HistoryAction::SenseMode(ChatMode::Embedding),
+            ));
+            return Some(row.finish());
+        }
         match session.llm() {
             None => {
                 row.add_child(text(String::new()));
@@ -981,6 +996,14 @@ impl HistoryPane {
                     &self.bar_states[5],
                     "Language model…",
                     HistoryAction::LlmSetup,
+                ));
+            }
+            Some(_) if mode != ChatMode::Llm => {
+                row.add_child(text("Language model: not used in this chat".to_owned()));
+                row.add_child(action_link(
+                    &self.bar_states[7],
+                    "Use it",
+                    HistoryAction::SenseMode(ChatMode::Llm),
                 ));
             }
             Some(setup) if !setup.consented => {
@@ -1000,14 +1023,6 @@ impl HistoryPane {
                     HistoryAction::LlmSetup,
                 ));
             }
-            Some(setup) if setup.excluded.contains(channel) => {
-                row.add_child(text("Language model: off for this chat".to_owned()));
-                row.add_child(action_link(
-                    &self.bar_states[7],
-                    "Use it",
-                    HistoryAction::LlmExclude(false),
-                ));
-            }
             Some(setup) => {
                 let (open, error) = session.llm_status(channel);
                 let mut state = format!("Language model: {}", setup.endpoint.model_name());
@@ -1020,7 +1035,7 @@ impl HistoryPane {
                 row.add_child(action_link(
                     &self.bar_states[7],
                     "Not here",
-                    HistoryAction::LlmExclude(true),
+                    HistoryAction::SenseMode(ChatMode::Embedding),
                 ));
                 row.add_child(action_link(
                     &self.bar_states[5],
@@ -1649,6 +1664,8 @@ impl HistoryPane {
             )),
         }
         drop(store);
+        let enabled = Session::sense_enabled(ctx);
+        let chat_off = Session::as_ref(ctx).sense_mode(&channel, ctx) == ChatMode::Off;
         self.sense_footer = match &sense {
             Some(sense) => format!(
                 "Sense: {} · {} segment{}",
@@ -1656,6 +1673,8 @@ impl HistoryPane {
                 sense.segments.len(),
                 if sense.segments.len() == 1 { "" } else { "s" }
             ),
+            None if !enabled => "Sense: off (Settings › Sense)".to_owned(),
+            None if chat_off => "Sense: off for this chat".to_owned(),
             None if self.total > 0 => "Sense: not analysed yet".to_owned(),
             None => String::new(),
         };
@@ -3177,9 +3196,9 @@ impl TypedActionView for HistoryPane {
             HistoryAction::LlmAllow(allowed) => {
                 Session::handle(ctx).update(ctx, |session, ctx| session.allow_llm(*allowed, ctx));
             }
-            HistoryAction::LlmExclude(excluded) => {
+            HistoryAction::SenseMode(mode) => {
                 Session::handle(ctx).update(ctx, |session, ctx| {
-                    session.exclude_from_llm(&channel, *excluded, ctx)
+                    session.set_sense_mode(&channel, *mode, ctx)
                 });
             }
             HistoryAction::SetMode(mode) => {

@@ -89,6 +89,7 @@ fn setup_full(
         events_tx,
         export,
         embedder,
+        SenseModes::default(),
     );
     Setup {
         store,
@@ -117,6 +118,27 @@ fn updated(events: &async_channel::Receiver<Event>) {
             Err(_) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
             Err(_) => panic!("no SenseUpdated"),
         }
+    }
+}
+
+/// Every chat in `default` mode.
+fn modes(default: ChatMode) -> SenseModes {
+    SenseModes {
+        default,
+        ..SenseModes::default()
+    }
+}
+
+/// Waits until `check` holds for the results.
+fn until(
+    results: &SharedSense,
+    what: &str,
+    check: impl Fn(&HashMap<ChannelId, Arc<ChatSense>>) -> bool,
+) {
+    let deadline = Instant::now() + WAIT;
+    while !check(&results.read().unwrap()) {
+        assert!(Instant::now() < deadline, "{what}");
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -553,7 +575,6 @@ fn llm_server(
             ..LlmTasks::default()
         },
         consented: false,
-        excluded: HashSet::new(),
     };
     (runtime, server, setup)
 }
@@ -571,6 +592,7 @@ fn titles_come_from_the_language_model_once_it_is_allowed() {
     let (runtime, server, llm) = llm_server(200, answer);
     let s = setup(6);
     s.worker.send(Request::Active(Some("c".into())));
+    s.worker.send(Request::Modes(modes(ChatMode::Llm)));
     load(&s.worker, HashMap::new());
     // Set up but not allowed: nothing is sent.
     s.worker.send(Request::Llm(Some(llm.clone())));
@@ -603,18 +625,14 @@ fn titles_come_from_the_language_model_once_it_is_allowed() {
             .iter()
             .all(|seg| seg.title == "Pumps and valves" && seg.title_source == TitleSource::Llm)
     );
-    // An excluded chat goes back to its own titles and asks nothing more.
-    s.worker.send(Request::Llm(Some(LlmSetup {
-        consented: true,
-        excluded: ["c".into()].into(),
-        ..llm
-    })));
+    // A chat set to the embedding alone goes back to its own titles and asks nothing more.
+    s.worker.send(Request::Modes(modes(ChatMode::Embedding)));
     let deadline = Instant::now() + WAIT;
     while sense(&s.results).segments[0].title_source == TitleSource::Llm {
         assert!(Instant::now() < deadline, "still the model's titles");
         std::thread::sleep(Duration::from_millis(20));
     }
-    // Counted once the exclusion is in: a name asked for just before it may still have
+    // Counted once the mode is in: a name asked for just before it may still have
     // arrived (it did on a loaded Linux run).
     let asked = requests(&runtime, &server);
     std::thread::sleep(Duration::from_millis(300));
@@ -629,6 +647,7 @@ fn a_failing_model_is_paused() {
     let (runtime, server, llm) = llm_server(500, json!({"error": {"type": "server_error"}}));
     let s = setup(6);
     s.worker.send(Request::Active(Some("c".into())));
+    s.worker.send(Request::Modes(modes(ChatMode::Llm)));
     load(&s.worker, HashMap::new());
     s.worker.send(Request::Llm(Some(LlmSetup {
         consented: true,
@@ -678,6 +697,7 @@ fn a_language_model_labels_the_chat_and_suggests_labels() {
     });
     let s = setup(6);
     s.worker.send(Request::Active(Some("c".into())));
+    s.worker.send(Request::Modes(modes(ChatMode::Llm)));
     load(&s.worker, HashMap::new());
     updated(&s.events);
     s.worker.send(Request::Labels {
@@ -698,7 +718,6 @@ fn a_language_model_labels_the_chat_and_suggests_labels() {
             ..LlmTasks::default()
         },
         consented: true,
-        excluded: HashSet::new(),
     })));
     let deadline = Instant::now() + WAIT;
     while sense(&s.results).segments.iter().any(|seg| seg.broad != 1) {
@@ -760,6 +779,7 @@ fn a_language_model_segments_and_groups_the_chat() {
     });
     let s = setup(6);
     s.worker.send(Request::Active(Some("c".into())));
+    s.worker.send(Request::Modes(modes(ChatMode::Llm)));
     load(&s.worker, HashMap::new());
     updated(&s.events);
     assert_eq!(sense(&s.results).segments.len(), 6);
@@ -776,7 +796,6 @@ fn a_language_model_segments_and_groups_the_chat() {
             ..LlmTasks::default()
         },
         consented: true,
-        excluded: HashSet::new(),
     })));
     let deadline = Instant::now() + WAIT;
     let grouped = loop {
@@ -798,4 +817,71 @@ fn a_language_model_segments_and_groups_the_chat() {
     assert_eq!(grouped.broad[grouped.segments[0].broad].name, "Everyday");
     // One window and the grouping; the model's titles and names aren't asked again.
     assert_eq!(asked, 2);
+}
+
+#[test]
+fn a_chat_turned_off_loses_its_analysis_until_it_is_on_again() {
+    let s = setup_full(6, None, hash_embedder());
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    assert_eq!(sense(&s.results).level, Level::Embedding);
+    let off = SenseModes {
+        chats: [("c".into(), ChatMode::Off)].into(),
+        ..SenseModes::default()
+    };
+    s.worker.send(Request::Modes(off));
+    until(&s.results, "still analysed", |results| results.is_empty());
+    // New posts in a chat that is off aren't analysed.
+    add_posts(&mut s.store.write().unwrap(), 6, 7);
+    s.worker.send(Request::Changed(vec!["c".into()]));
+    std::thread::sleep(Duration::from_millis(600));
+    assert!(s.results.read().unwrap().is_empty());
+    // Words: analysed again, without the embedding model.
+    s.worker.send(Request::Modes(SenseModes {
+        chats: [("c".into(), ChatMode::Words)].into(),
+        ..SenseModes::default()
+    }));
+    until(&s.results, "not analysed with words", |results| {
+        results
+            .get(&ChannelId::from("c"))
+            .is_some_and(|sense| sense.level == Level::Words && sense.segments.len() == 7)
+    });
+    // Sense switched off turns every chat off.
+    s.worker.send(Request::Modes(SenseModes {
+        enabled: false,
+        ..SenseModes::default()
+    }));
+    until(&s.results, "still analysed", |results| results.is_empty());
+    s.worker.stop();
+}
+
+#[test]
+fn chats_in_words_mode_never_load_the_embedding_model() {
+    let loaded = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = loaded.clone();
+    let loader: EmbedderLoader = Box::new(move || {
+        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        Ok(Box::new(HashEmbedder) as Box<dyn TextEmbedder>)
+    });
+    let s = setup_full(6, None, Some(loader));
+    s.worker.send(Request::Modes(modes(ChatMode::Words)));
+    s.worker.send(Request::Active(Some("c".into())));
+    load(&s.worker, HashMap::new());
+    updated(&s.events);
+    let words = sense(&s.results);
+    assert_eq!(words.level, Level::Words);
+    assert!(!loaded.load(std::sync::atomic::Ordering::SeqCst));
+    // The chat set to the embedding: the model loads, and the chat is analysed with it.
+    s.worker.send(Request::Modes(SenseModes {
+        chats: [("c".into(), ChatMode::Embedding)].into(),
+        ..modes(ChatMode::Words)
+    }));
+    until(&s.results, "not embedded", |results| {
+        results
+            .get(&ChannelId::from("c"))
+            .is_some_and(|sense| sense.level == Level::Embedding)
+    });
+    s.worker.stop();
+    assert!(loaded.load(std::sync::atomic::Ordering::SeqCst));
 }

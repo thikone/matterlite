@@ -535,6 +535,15 @@ impl ChannelView {
             });
             ctx.notify();
         });
+        // MapWrap, its width and the topic dividers follow `[sense]` at once (Ctrl+Shift+M,
+        // the Settings tab, `settings.toml`).
+        ctx.subscribe_to_model(
+            &crate::settings::SenseSettings::handle(ctx),
+            |me, _, _, ctx| {
+                me.refresh(ctx);
+                ctx.notify();
+            },
+        );
         ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
             SessionEvent::Changed(deltas) => me.on_changes(deltas, ctx),
             SessionEvent::Reloaded => {

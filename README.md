@@ -50,8 +50,8 @@ cargo run -p mm_cli -- https://chat.example.com bootstrap --login alice   # prot
 The topic analysis uses an embedding model and ONNX Runtime (about 135 MB with the
 runtime) in `models/`, which isn't in git. Fetch the pinned, checksummed files once with
 `script/fetch-models.sh` (or `script\fetch-models.ps1`). Without them MatterLite analyses
-chats without a model. `MATTERLITE_MODELS` points at another folder, and `sense.method =
-"words"` in the settings turns the model off.
+chats without a model. `MATTERLITE_MODELS` points at another folder. Settings › Sense sets
+which chats use the model (each chat's mode, and the mode for new chats).
 
 Portable archives (the same as the releases, with `models/`), into `dist/`:
 

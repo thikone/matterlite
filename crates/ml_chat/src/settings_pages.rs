@@ -4,6 +4,8 @@
 //! settings as they are now, and the changes a row's control makes. The view
 //! ([`crate::settings_view`]) only draws them.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 
 use enum_iterator::Sequence;
@@ -14,11 +16,14 @@ use ml_themes::display::{
 };
 use ml_themes::{ThemeChooserMode, ThemeKind, ThemeSettings};
 use ml_workspace::settings_page::search_terms_match;
+use mm_model::ChannelId;
+use mm_sync::ChatMode;
 use settings::Setting as _;
 use warpui::{AppContext, SingletonEntity as _};
 
+use crate::Session;
 use crate::calendar::{WeekStart, Weekends};
-use crate::settings::{ChatSettings, HistorySettings, LlmProtocol, SenseMethod, SenseSettings};
+use crate::settings::{ChatSettings, HistorySettings, LlmProtocol, SenseMode, SenseSettings};
 
 /// The version shown on the About page; the app sets it at start ([`set_app_version`]).
 static APP_VERSION: OnceLock<String> = OnceLock::new();
@@ -117,7 +122,14 @@ pub enum SettingKey {
     AutocompleteSymbols,
     MiddleClickPaste,
     LinuxSelectionClipboard,
-    SenseMethod,
+    SenseEnabled,
+    NewChats,
+    ApplyToAll,
+    LlmConsent,
+    /// The line above the chats' own modes.
+    ChatsHint,
+    /// A chat's own mode: the row's place in the list, below [`MAX_CHAT_ROWS`].
+    ChatMode(u8),
     ShowMap,
     ShowDividers,
     MapWidth,
@@ -156,10 +168,12 @@ pub enum Control {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Row {
     pub key: SettingKey,
-    pub label: &'static str,
+    pub label: Cow<'static, str>,
     pub description: String,
     pub control: Control,
     pub enabled: bool,
+    /// The chat a [`SettingKey::ChatMode`] row sets.
+    pub chat: Option<ChannelId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -183,22 +197,27 @@ pub enum Change {
 pub enum Effect {
     /// Open the theme chooser for this theme.
     ChooseTheme(ThemeChooserMode),
+    /// Open the language model's setup.
+    SetUpLlm,
+    /// Ask before giving every chat the mode for new chats.
+    ConfirmApplyToAll,
 }
 
 /// The settings that match `query` on `page`, by section; all of them for an empty query.
 pub fn page_sections(page: SettingsPage, query: &str, app: &AppContext) -> Vec<Section> {
     let sections = build_page(page, app);
-    if query.trim().is_empty() {
-        return sections;
-    }
+    let searching = !query.trim().is_empty();
     sections
         .into_iter()
         .filter_map(|section| {
             let rows: Vec<Row> = section
                 .rows
                 .into_iter()
-                .filter(|row| search_terms_match(query, &search_terms(page, section.title, row)))
+                .filter(|row| {
+                    !searching || search_terms_match(query, &search_terms(page, section.title, row))
+                })
                 .collect();
+            let rows = number_chat_rows(rows, searching, app);
             (!rows.is_empty()).then_some(Section {
                 title: section.title,
                 rows,
@@ -217,6 +236,13 @@ pub fn match_count(page: SettingsPage, query: &str, app: &AppContext) -> usize {
 
 /// The words a row is found by: its page, section, label, description and options.
 fn search_terms(page: SettingsPage, section: &str, row: &Row) -> String {
+    if row.chat.is_some() {
+        let mode = match &row.control {
+            Control::Choice { options, selected } => options.get(*selected).cloned(),
+            _ => None,
+        };
+        return format!("{} {}", row.label, mode.unwrap_or_default());
+    }
     let mut terms = format!(
         "{} {} {} {}",
         page.title(),
@@ -257,10 +283,11 @@ fn description(toml_path: &str) -> String {
 fn row(key: SettingKey, label: &'static str, toml_path: &str, control: Control) -> Row {
     Row {
         key,
-        label,
+        label: label.into(),
         description: description(toml_path),
         control,
         enabled: true,
+        chat: None,
     }
 }
 
@@ -279,10 +306,21 @@ const CURSOR_TYPES: [(CursorDisplayType, &str); 3] = [
     (CursorDisplayType::Block, "Block"),
     (CursorDisplayType::Underline, "Underline"),
 ];
-const SENSE_METHODS: [(SenseMethod, &str); 2] = [
-    (SenseMethod::Embedding, "Embedding (bundled model)"),
-    (SenseMethod::Words, "Words (no model)"),
+const SENSE_MODES: [(SenseMode, &str); 4] = [
+    (SenseMode::Off, "Off"),
+    (SenseMode::Words, "Words (no model)"),
+    (SenseMode::Embedding, "Embedding (bundled model)"),
+    (SenseMode::EmbeddingLlm, "Embedding + language model"),
 ];
+/// The chat modes in [`SENSE_MODES`]' order.
+pub const CHAT_MODES: [ChatMode; 4] = [
+    ChatMode::Off,
+    ChatMode::Words,
+    ChatMode::Embedding,
+    ChatMode::Llm,
+];
+/// At most this many chats are listed with their modes.
+pub const MAX_CHAT_ROWS: usize = 40;
 const WEEK_STARTS: [(WeekStart, &str); 3] = [
     (WeekStart::Monday, "Monday"),
     (WeekStart::Sunday, "Sunday"),
@@ -365,7 +403,7 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
             title: "MatterLite",
             rows: vec![Row {
                 key: SettingKey::Version,
-                label: "Version",
+                label: "Version".into(),
                 description: "A native Mattermost client built on Warp's UI framework. Its \
                               Warp-derived code and licences are listed in PROVENANCE.md."
                     .to_owned(),
@@ -376,6 +414,7 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
                         .unwrap_or_else(|| concat!("v", env!("CARGO_PKG_VERSION")).to_owned()),
                 ),
                 enabled: true,
+                chat: None,
             }],
         }],
     }
@@ -400,23 +439,25 @@ fn appearance_page(app: &AppContext) -> Vec<Section> {
         let selected = themes.selected_system_themes.value();
         theme_rows.push(Row {
             key: SettingKey::LightTheme,
-            label: "Light theme",
+            label: "Light theme".into(),
             description: "The theme while the system is in light mode.".to_owned(),
             control: Control::Button {
                 value: selected.light.to_string(),
                 label: "Choose…",
             },
             enabled: true,
+            chat: None,
         });
         theme_rows.push(Row {
             key: SettingKey::DarkTheme,
-            label: "Dark theme",
+            label: "Dark theme".into(),
             description: "The theme while the system is in dark mode.".to_owned(),
             control: Control::Button {
                 value: selected.dark.to_string(),
                 label: "Choose…",
             },
             enabled: true,
+            chat: None,
         });
     } else {
         let kind: &ThemeKind = themes.theme_kind.value();
@@ -430,13 +471,14 @@ fn appearance_page(app: &AppContext) -> Vec<Section> {
             0,
             Row {
                 key: SettingKey::Theme,
-                label: "Theme",
+                label: "Theme".into(),
                 description: description.to_owned(),
                 control: Control::Button {
                     value: kind.to_string(),
                     label: "Choose…",
                 },
                 enabled: true,
+                chat: None,
             },
         );
     }
@@ -591,6 +633,62 @@ fn text_editing_page(app: &AppContext) -> Vec<Section> {
 fn sense_page(app: &AppContext) -> Vec<Section> {
     let sense = SenseSettings::as_ref(app);
     let history = HistorySettings::as_ref(app);
+    let session = app
+        .has_singleton_model::<Session>()
+        .then(|| Session::as_ref(app))
+        .and_then(|session| session.active().map(|active| (session, active)));
+    let account = session.map(|(_, active)| {
+        format!(
+            "@{} on {}",
+            active.user.username,
+            crate::bookmarks::host(active.server.as_str())
+        )
+    });
+    let enabled = *sense.enabled.value();
+    let new_chats = *sense.new_chats.value();
+    let mut new_chats_row = row(
+        SettingKey::NewChats,
+        "Mode for new chats",
+        "sense.new_chats",
+        choice(&SENSE_MODES, &new_chats),
+    );
+    new_chats_row.enabled = enabled;
+    let default_label = SENSE_MODES
+        .iter()
+        .find(|(mode, _)| *mode == new_chats)
+        .map_or("", |(_, label)| label);
+    let apply_all = Row {
+        key: SettingKey::ApplyToAll,
+        label: "Apply to all chats".into(),
+        description: match &account {
+            Some(account) => format!(
+                "Sets every chat of {account} to the mode for new chats, also the chats set \
+                 on their own."
+            ),
+            None => "Sets every chat of the shown account to the mode for new chats.".to_owned(),
+        },
+        control: Control::Button {
+            value: default_label.to_owned(),
+            label: "Apply…",
+        },
+        enabled: enabled && account.is_some(),
+        chat: None,
+    };
+    let mut sections = vec![Section {
+        title: "Analysis",
+        rows: vec![
+            row(
+                SettingKey::SenseEnabled,
+                "Topic analysis",
+                "sense.enabled",
+                Control::Toggle(enabled),
+            ),
+            new_chats_row,
+            apply_all,
+        ],
+    }];
+
+    // The language model and the shown account's consent.
     let protocol = match sense.llm_protocol.value() {
         LlmProtocol::None => None,
         LlmProtocol::Openai => Some("OpenAI-compatible"),
@@ -609,6 +707,39 @@ fn sense_page(app: &AppContext) -> Vec<Section> {
             format!("{protocol}: {name}{at}")
         }
     };
+    let mut llm_rows = vec![Row {
+        key: SettingKey::LanguageModel,
+        label: "Language model".into(),
+        description: "For topic titles, labels and segments. Chat text goes to it only from \
+                      chats set to Embedding + language model, and only once you allow it."
+            .to_owned(),
+        control: Control::Button {
+            value: model,
+            label: "Set up…",
+        },
+        enabled: true,
+        chat: None,
+    }];
+    if let Some(setup) = session.and_then(|(session, _)| session.llm()) {
+        let host = crate::bookmarks::host(&setup.endpoint.base());
+        llm_rows.push(Row {
+            key: SettingKey::LlmConsent,
+            label: format!("Send chat text to {host}").into(),
+            description: format!(
+                "Allowed for {} (each account asks once per address). Until then nothing is \
+                 sent, whatever the chats' modes.",
+                account.as_deref().unwrap_or("the shown account")
+            ),
+            control: Control::Toggle(setup.consented),
+            enabled: true,
+            chat: None,
+        });
+    }
+    sections.push(Section {
+        title: "Language model",
+        rows: llm_rows,
+    });
+
     let map = *sense.show_map.value();
     let mut width = row(
         SettingKey::MapWidth,
@@ -629,64 +760,171 @@ fn sense_page(app: &AppContext) -> Vec<Section> {
         Control::Toggle(*sense.show_confidence.value()),
     );
     confidence.enabled = map;
-    vec![
-        Section {
-            title: "Analysis",
-            rows: vec![
-                row(
-                    SettingKey::SenseMethod,
-                    "Method",
-                    "sense.method",
-                    choice(&SENSE_METHODS, sense.method.value()),
-                ),
-                Row {
-                    key: SettingKey::LanguageModel,
-                    label: "Language model",
-                    description: "Set it from the History pane's footer (Language model…). \
-                                  Chat text is sent only after you allow it."
-                        .to_owned(),
-                    control: Control::Info(model),
-                    enabled: true,
-                },
-            ],
+    sections.push(Section {
+        title: "In the chat",
+        rows: vec![
+            row(
+                SettingKey::ShowMap,
+                "MapWrap",
+                "sense.show_map",
+                Control::Toggle(map),
+            ),
+            width,
+            confidence,
+            row(
+                SettingKey::ShowDividers,
+                "Topic dividers",
+                "sense.show_dividers",
+                Control::Toggle(*sense.show_dividers.value()),
+            ),
+        ],
+    });
+    sections.push(Section {
+        title: "Calendar",
+        rows: vec![
+            row(
+                SettingKey::WeekStart,
+                "First day of the week",
+                "history.week_start",
+                choice(&WEEK_STARTS, history.week_start.value()),
+            ),
+            row(
+                SettingKey::CalendarWeekends,
+                "Weekend columns",
+                "history.calendar_weekends",
+                choice(&WEEKENDS, history.calendar_weekends.value()),
+            ),
+        ],
+    });
+    if let Some((session, active)) = session {
+        sections.push(Section {
+            title: "Chats",
+            rows: chat_rows(
+                session,
+                account.as_deref().unwrap_or_default(),
+                enabled,
+                app,
+            ),
+        });
+        let _ = active;
+    }
+    sections
+}
+
+/// The chats' own modes: those set differently from the mode for new chats, by name. Every
+/// chat is a row (the search box finds them by name); [`page_sections`] keeps the matches.
+fn chat_rows(session: &Session, account: &str, enabled: bool, app: &AppContext) -> Vec<Row> {
+    let default = SenseSettings::as_ref(app).new_chats.value().chat_mode();
+    let Some(store) = session.store().and_then(|store| store.read().ok()) else {
+        return Vec::new();
+    };
+    let mut chats: Vec<(String, ChannelId, ChatMode)> = store
+        .channels
+        .keys()
+        .map(|channel| {
+            let name = store
+                .channel_name(channel)
+                .unwrap_or_else(|| channel.to_string());
+            (name, channel.clone(), session.sense_mode(channel, app))
+        })
+        .collect();
+    // A name in more than one team (Town Square) gets its team's.
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    for (name, ..) in &chats {
+        *counts.entry(name.clone()).or_default() += 1;
+    }
+    for (name, channel, _) in &mut chats {
+        if counts[name.as_str()] > 1
+            && let Some(team) = store
+                .channels
+                .get(channel)
+                .and_then(|info| store.teams.get(&info.team_id))
+        {
+            name.push_str(&format!(" ({})", team.display_name));
+        }
+    }
+    drop(store);
+    chats.sort_by(|a, b| {
+        a.0.to_lowercase()
+            .cmp(&b.0.to_lowercase())
+            .then(a.1.cmp(&b.1))
+    });
+    let own = chats.iter().filter(|(_, _, mode)| *mode != default).count();
+    let mut rows = vec![Row {
+        key: SettingKey::ChatsHint,
+        label: "Each chat's mode".into(),
+        description: format!(
+            "Chats of {account} set differently from the mode for new chats are listed here. \
+             Type a chat's name in the search box to set any chat. Channel › Info and the \
+             History pane's footer set the open chat's."
+        ),
+        control: Control::Info(format!("{own} of {} chats", chats.len())),
+        enabled,
+        chat: None,
+    }];
+    rows.extend(chats.into_iter().map(|(name, channel, mode)| Row {
+        key: SettingKey::ChatMode(0),
+        label: name.into(),
+        description: String::new(),
+        control: Control::Choice {
+            options: chat_mode_options(),
+            selected: CHAT_MODES.iter().position(|m| *m == mode).unwrap_or(0),
         },
-        Section {
-            title: "In the chat",
-            rows: vec![
-                row(
-                    SettingKey::ShowMap,
-                    "MapWrap",
-                    "sense.show_map",
-                    Control::Toggle(map),
-                ),
-                width,
-                confidence,
-                row(
-                    SettingKey::ShowDividers,
-                    "Topic dividers",
-                    "sense.show_dividers",
-                    Control::Toggle(*sense.show_dividers.value()),
-                ),
-            ],
-        },
-        Section {
-            title: "Calendar",
-            rows: vec![
-                row(
-                    SettingKey::WeekStart,
-                    "First day of the week",
-                    "history.week_start",
-                    choice(&WEEK_STARTS, history.week_start.value()),
-                ),
-                row(
-                    SettingKey::CalendarWeekends,
-                    "Weekend columns",
-                    "history.calendar_weekends",
-                    choice(&WEEKENDS, history.calendar_weekends.value()),
-                ),
-            ],
-        },
-    ]
+        enabled,
+        chat: Some(channel),
+    }));
+    rows
+}
+
+/// The chat rows to show, numbered: without a query the chats set on their own; at most
+/// [`MAX_CHAT_ROWS`] either way.
+fn number_chat_rows(rows: Vec<Row>, searching: bool, app: &AppContext) -> Vec<Row> {
+    let default = SenseSettings::as_ref(app).new_chats.value().chat_mode();
+    let default_index = CHAT_MODES.iter().position(|m| *m == default);
+    let mut slot = 0u8;
+    rows.into_iter()
+        .filter_map(|mut row| {
+            if row.chat.is_none() {
+                return Some(row);
+            }
+            let own = match &row.control {
+                Control::Choice { selected, .. } => Some(*selected) != default_index,
+                _ => false,
+            };
+            if (!searching && !own) || slot as usize >= MAX_CHAT_ROWS {
+                return None;
+            }
+            row.key = SettingKey::ChatMode(slot);
+            slot += 1;
+            Some(row)
+        })
+        .collect()
+}
+
+/// The chat modes as a dropdown names them, in [`CHAT_MODES`]' order.
+pub fn chat_mode_options() -> Vec<String> {
+    SENSE_MODES
+        .iter()
+        .map(|(_, label)| (*label).to_owned())
+        .collect()
+}
+
+/// Sets a chat's own mode to the `index`th of the dropdown.
+pub fn set_chat_mode(channel: &ChannelId, index: usize, app: &mut AppContext) {
+    if let Some(mode) = CHAT_MODES.get(index).copied()
+        && app.has_singleton_model::<Session>()
+    {
+        Session::handle(app).update(app, |session, ctx| {
+            session.set_sense_mode(channel, mode, ctx)
+        });
+    }
+}
+
+/// Gives every chat of the shown account the mode for new chats.
+pub fn apply_to_all_chats(app: &mut AppContext) {
+    if app.has_singleton_model::<Session>() {
+        Session::handle(app).update(app, |session, ctx| session.apply_sense_default(ctx));
+    }
 }
 
 /// The next value of a number setting.
@@ -799,9 +1037,20 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
         (SettingKey::LinuxSelectionClipboard, Change::Toggle) => {
             toggle!(SelectionSettings, linux_selection_clipboard)
         }
-        (SettingKey::SenseMethod, Change::Choose(index)) => {
-            if let Some((value, _)) = SENSE_METHODS.get(index) {
-                set!(SenseSettings, method, *value);
+        (SettingKey::SenseEnabled, Change::Toggle) => toggle!(SenseSettings, enabled),
+        (SettingKey::NewChats, Change::Choose(index)) => {
+            if let Some((value, _)) = SENSE_MODES.get(index) {
+                set!(SenseSettings, new_chats, *value);
+            }
+        }
+        (SettingKey::ApplyToAll, Change::Press) => return Some(Effect::ConfirmApplyToAll),
+        (SettingKey::LanguageModel, Change::Press) => return Some(Effect::SetUpLlm),
+        (SettingKey::LlmConsent, Change::Toggle) => {
+            if app.has_singleton_model::<Session>() {
+                Session::handle(app).update(app, |session, ctx| {
+                    let allowed = session.llm().is_some_and(|setup| setup.consented);
+                    session.allow_llm(!allowed, ctx)
+                });
             }
         }
         (SettingKey::ShowMap, Change::Toggle) => toggle!(SenseSettings, show_map),

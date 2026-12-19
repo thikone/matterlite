@@ -146,6 +146,13 @@ fn start(server: &MockServer, dir: &Path, known_user: bool) -> EngineHandle {
     mm_sync::start(config)
 }
 
+/// A first start that fills the cache (a shutdown before the server answers stops at once).
+async fn bootstrap(server: &MockServer, dir: &Path) {
+    let engine = start(server, dir, false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    engine.shutdown();
+}
+
 /// Events until one matches; all of them, in order.
 async fn until(engine: &EngineHandle, matches: impl Fn(&Event) -> bool) -> Vec<Event> {
     let mut seen = Vec::new();
@@ -225,7 +232,7 @@ async fn first_start_bootstraps_and_fills_the_cache() {
 async fn a_known_account_draws_from_the_cache_first() {
     let server = server().await;
     let dir = tempfile::tempdir().unwrap();
-    start(&server, dir.path(), false).shutdown();
+    bootstrap(&server, dir.path()).await;
 
     let engine = start(&server, dir.path(), true);
     let events = until(&engine, |event| matches!(event, Event::Ready { .. })).await;
@@ -450,7 +457,7 @@ fn town_square() -> String {
 async fn the_outbox_is_resent_or_reconciled_after_a_restart() {
     let server = server().await;
     let dir = tempfile::tempdir().unwrap();
-    start(&server, dir.path(), false).shutdown();
+    bootstrap(&server, dir.path()).await;
 
     // Three posts were being sent when the app stopped:
     let dev = dev_channel();
@@ -523,7 +530,7 @@ async fn the_outbox_is_resent_or_reconciled_after_a_restart() {
 async fn a_reset_server_asks_and_archives_the_old_cache() {
     let server = server().await;
     let dir = tempfile::tempdir().unwrap();
-    start(&server, dir.path(), false).shutdown();
+    bootstrap(&server, dir.path()).await;
     let account = account_dir(&server, dir.path());
     {
         // The cache remembers a different server identity.
@@ -1124,4 +1131,51 @@ async fn only_a_shown_account_counts_as_used() {
     engine.send(Command::MarkShown);
     engine.shutdown();
     assert!(mm_cache::stored_accounts(dir.path())[0].last_used.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commands_before_the_first_contact_wait_and_a_shutdown_does_not() {
+    // A server that hangs: the engine stops at once all the same, with commands queued.
+    let hanging = MockServer::start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_secs(30)))
+        .mount(&hanging)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&hanging, dir.path(), false);
+    for n in 0..50 {
+        engine.send(Command::SetUiState {
+            key: format!("k{n}"),
+            value: Some("v".into()),
+        });
+    }
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let started = std::time::Instant::now();
+    engine.shutdown();
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "{:?}",
+        started.elapsed()
+    );
+
+    // A server that answers on the second try: what was sent before is done after.
+    let server = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/users/me"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Connection(_))).await;
+    engine.send(Command::SetUiState {
+        key: "sense_mode.c".into(),
+        value: Some("words".into()),
+    });
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    engine.shutdown();
+    let state = mm_cache::ui_state(&account_dir(&server, dir.path()));
+    assert_eq!(state.get("sense_mode.c").map(String::as_str), Some("words"));
 }

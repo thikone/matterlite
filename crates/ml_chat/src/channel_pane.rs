@@ -15,9 +15,10 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use ml_editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
+use ml_workspace::settings_page::{dropdown_button, dropdown_menu, with_dropdown_menu};
 use mm_model::{ChannelId, FileInfo, PostId, TeamId};
 use mm_store::{BookmarkAction, StoreDelta};
-use mm_sync::Command;
+use mm_sync::{ChatMode, Command};
 use ui_components::{Component as _, Options as _, button};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
@@ -65,6 +66,10 @@ enum BookmarkForm {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChannelPaneAction {
     Show(Section),
+    /// The chat's Sense mode (M9 step 2): its dropdown, and the mode chosen.
+    OpenSenseMenu,
+    CloseSenseMenu,
+    SetSenseMode(ChatMode),
     ToggleFavorite,
     ToggleMute,
     CopyLink,
@@ -80,7 +85,10 @@ pub enum ChannelPaneAction {
     CancelBookmarkForm,
     OpenBookmark(String),
     CopyBookmark(String),
-    MoveBookmark { id: String, up: bool },
+    MoveBookmark {
+        id: String,
+        up: bool,
+    },
     DeleteBookmark(String),
     ConfirmDeleteBookmark,
     CancelDeleteBookmark,
@@ -133,6 +141,9 @@ pub struct ChannelPane {
     /// Hover states of the bookmark rows and their links, by key.
     bookmark_states: RefCell<HashMap<String, MouseStateHandle>>,
     buttons: Buttons,
+    sense_button: MouseStateHandle,
+    /// The Sense mode dropdown, while open: its options' states and scroll.
+    sense_menu: Option<(Vec<MouseStateHandle>, ClippedScrollStateHandle)>,
     section_mouse_states: Vec<MouseStateHandle>,
     pinned_mouse_states: Vec<MouseStateHandle>,
     scroll_state: ClippedScrollStateHandle,
@@ -162,7 +173,7 @@ impl ChannelPane {
                     ctx.notify();
                 }
             }
-            SessionEvent::Reloaded => ctx.notify(),
+            SessionEvent::Reloaded | SessionEvent::SenseModes => ctx.notify(),
             SessionEvent::Error(_) if me.attaching => {
                 me.attaching = false;
                 ctx.notify();
@@ -204,6 +215,8 @@ impl ChannelPane {
             attaching: false,
             bookmark_states: RefCell::default(),
             buttons: Buttons::default(),
+            sense_button: MouseStateHandle::default(),
+            sense_menu: None,
             section_mouse_states: (0..4).map(|_| MouseStateHandle::default()).collect(),
             pinned_mouse_states: (0..MAX_PINNED)
                 .map(|_| MouseStateHandle::default())
@@ -216,6 +229,7 @@ impl ChannelPane {
         if channel != self.channel {
             self.channel = channel;
             self.confirm_leave = false;
+            self.sense_menu = None;
             self.copied = false;
             self.bookmark_form = None;
             self.confirm_delete = None;
@@ -452,6 +466,69 @@ impl ChannelPane {
                     .finish(),
             );
         }
+
+        // The chat's Sense mode (M9 step 2).
+        let mode = session.sense_mode(channel, app);
+        let options = crate::settings_pages::chat_mode_options();
+        let selected = crate::settings_pages::CHAT_MODES
+            .iter()
+            .position(|m| *m == mode)
+            .unwrap_or(0);
+        let enabled = Session::sense_enabled(app);
+        let button = dropdown_button(
+            appearance,
+            &self.sense_button,
+            &options[selected],
+            self.sense_menu.is_some(),
+            enabled,
+            ChannelPaneAction::OpenSenseMenu,
+        );
+        let control = match &self.sense_menu {
+            Some((states, scroll)) => with_dropdown_menu(
+                button,
+                dropdown_menu(
+                    appearance,
+                    &options,
+                    selected,
+                    states,
+                    scroll,
+                    |index| {
+                        ChannelPaneAction::SetSenseMode(crate::settings_pages::CHAT_MODES[index])
+                    },
+                    ChannelPaneAction::CloseSenseMenu,
+                ),
+            ),
+            None => button,
+        };
+        column.add_child(
+            Flex::column()
+                .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                .with_spacing(4.)
+                .with_child(
+                    Text::new_inline("SENSE".to_owned(), palette.font, palette.size - 2.)
+                        .with_color(palette.muted)
+                        .with_style(Properties::default().weight(Weight::Bold))
+                        .finish(),
+                )
+                // In a row: the button keeps its own width.
+                .with_child(Flex::row().with_child(control).finish())
+                .with_child(
+                    Text::new(
+                        if enabled {
+                            "How this chat is analysed into topics. The language model gets \
+                             its text only once you allow its address."
+                        } else {
+                            "Sense is off (Settings › Sense)."
+                        }
+                        .to_owned(),
+                        palette.font,
+                        palette.size - 2.,
+                    )
+                    .with_color(palette.muted)
+                    .finish(),
+                )
+                .finish(),
+        );
 
         let mut actions = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Start)
@@ -1327,6 +1404,26 @@ impl TypedActionView for ChannelPane {
         };
         let session = Session::as_ref(ctx);
         match action {
+            ChannelPaneAction::OpenSenseMenu => {
+                let states = crate::settings_pages::CHAT_MODES
+                    .iter()
+                    .map(|_| MouseStateHandle::default())
+                    .collect();
+                self.sense_menu = Some((states, ClippedScrollStateHandle::default()));
+                ctx.notify();
+            }
+            ChannelPaneAction::CloseSenseMenu => {
+                self.sense_menu = None;
+                ctx.notify();
+            }
+            ChannelPaneAction::SetSenseMode(mode) => {
+                self.sense_menu = None;
+                let mode = *mode;
+                Session::handle(ctx).update(ctx, |session, ctx| {
+                    session.set_sense_mode(&channel, mode, ctx)
+                });
+                ctx.notify();
+            }
             ChannelPaneAction::Show(section) => {
                 self.section = *section;
                 self.scroll_state.scroll_to(warpui::units::Pixels::zero());

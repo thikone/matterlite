@@ -43,7 +43,9 @@ pub use files::{AutoDownload, FileSettings};
 pub use images::ImageKey;
 pub use limiter::{Limiter, Rate};
 pub use scheduler::Priority;
-pub use sense::{EmbedderLoader, LlmSetup, LlmTasks, SenseChange, SharedSense};
+pub use sense::{
+    ChatMode, EmbedderLoader, LlmSetup, LlmTasks, SenseChange, SenseModes, SharedSense,
+};
 pub use sso::{SsoProvider, SsoService};
 
 /// The state the UI reads. The engine holds the write lock only while applying one change.
@@ -66,9 +68,11 @@ pub struct EngineConfig {
     pub sync: SyncSettings,
     /// Analyse chats into topic segments (`sense.enabled`, MatterLite-Sense.md).
     pub sense: bool,
-    /// The embedding model's folder (`script/fetch-models`); none analyses without a model
-    /// (`sense.method = "words"`, or no folder).
+    /// The embedding model's folder (`script/fetch-models`); none analyses without a model.
+    /// It is loaded only when a chat's mode first needs it.
     pub sense_models: Option<PathBuf>,
+    /// Every chat's mode at start ([`Command::SenseModes`] changes them).
+    pub sense_modes: SenseModes,
     /// The language model at start ([`Command::SenseLlm`] changes it).
     pub sense_llm: Option<LlmSetup>,
     /// Never contact the server: show the cached account (`user_id`) as it is, with Sense,
@@ -161,6 +165,7 @@ impl EngineConfig {
             sync: SyncSettings::default(),
             sense: true,
             sense_models: None,
+            sense_modes: SenseModes::default(),
             sense_llm: None,
             offline: false,
             access_token: false,
@@ -461,6 +466,9 @@ pub enum Command {
     /// Sets up the language model for Sense (none: off); the chats are shown with its answers
     /// and the open questions asked (MatterLite-Sense.md §10).
     SenseLlm(Option<LlmSetup>),
+    /// Sets every chat's mode (M9 step 2): chats turned off lose their analysis, the others
+    /// are analysed again where the level changed.
+    SenseModes(SenseModes),
     /// Replaces a chat's label set (none: discovered topics again); the chat is relabelled,
     /// its segments stay (MatterLite-Sense.md §7).
     SenseLabels {

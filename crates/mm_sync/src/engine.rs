@@ -162,6 +162,8 @@ struct Engine {
     sense: Option<SenseWorker>,
     sense_results: SharedSense,
     stopping: bool,
+    /// Commands that came before the server first answered ([`Engine::check_token`]).
+    deferred: Vec<Command>,
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -238,6 +240,7 @@ pub(crate) async fn run(
         sense: None,
         sense_results,
         stopping: false,
+        deferred: Vec::new(),
     };
     if engine.config.offline {
         engine.run_offline(&commands).await;
@@ -498,6 +501,7 @@ impl Engine {
                                 .map(|e| Box::new(e) as Box<dyn mm_sense::embedding::TextEmbedder>)
                         })
                     }),
+                self.config.sense_modes.clone(),
             );
             let (stored, corrections, labels, vectors, answers) = sense_load;
             worker.send(sense::Request::Load {
@@ -566,6 +570,7 @@ impl Engine {
                 | Command::SenseReanalyse(_)
                 | Command::SenseCorrect { .. }
                 | Command::SenseLabels { .. }
+                | Command::SenseModes(_)
                 | Command::SetUiState { .. }
                 | Command::MarkShown) => self.on_command(command).await,
                 // Downloaded files open; the others are refused.
@@ -762,11 +767,35 @@ impl Engine {
     }
 
     /// `GET /users/me` until it answers. 401: logged out.
+    ///
+    /// Commands that come meanwhile wait in [`Engine::deferred`] for the main loop (the UI
+    /// reads the hydrated store meanwhile); typing notices are dropped. A shutdown stops at
+    /// once, also during a request.
     async fn check_token(&mut self, commands: &Receiver<Command>) -> Option<User> {
         let mut delay = Duration::from_secs(3);
+        let mut deferred = Vec::new();
+        let mut keep = |command: Command| {
+            if !matches!(command, Command::Typing { .. }) {
+                deferred.push(command);
+            }
+        };
         loop {
-            match self.client.me().await {
-                Ok(me) => return Some(me),
+            let request = self.client.me();
+            tokio::pin!(request);
+            let result = loop {
+                tokio::select! {
+                    result = &mut request => break result,
+                    command = commands.recv() => match command {
+                        Ok(Command::Shutdown) | Err(_) => return None,
+                        Ok(command) => keep(command),
+                    },
+                }
+            };
+            match result {
+                Ok(me) => {
+                    self.deferred = deferred;
+                    return Some(me);
+                }
                 Err(error) if error.is_session_expired() => {
                     self.emit(Event::LoggedOut).await;
                     return None;
@@ -777,14 +806,16 @@ impl Engine {
                         retry_in: delay,
                     }))
                     .await;
-                    tokio::select! {
-                        _ = sleep(delay) => {}
-                        command = commands.recv() => match command {
-                            Ok(Command::Shutdown) | Err(_) => return None,
-                            // Nothing can be done offline before the first contact; the UI
-                            // reads the hydrated store meanwhile.
-                            Ok(_) => {}
-                        },
+                    let wait = sleep(delay);
+                    tokio::pin!(wait);
+                    loop {
+                        tokio::select! {
+                            _ = &mut wait => break,
+                            command = commands.recv() => match command {
+                                Ok(Command::Shutdown) | Err(_) => return None,
+                                Ok(command) => keep(command),
+                            },
+                        }
                     }
                     delay = (delay * 2).min(Duration::from_secs(60));
                 }
@@ -934,6 +965,13 @@ impl Engine {
         sweep.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut files_tick = interval_at(Instant::now() + FILES_EVERY, FILES_EVERY);
         files_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        // What came before the server first answered, in order.
+        for command in std::mem::take(&mut self.deferred) {
+            if self.stopping {
+                break;
+            }
+            self.on_command(command).await;
+        }
         while !self.stopping {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -1231,6 +1269,12 @@ impl Engine {
             Command::SenseLlm(setup) => {
                 if let Some(sense) = &self.sense {
                     sense.send(sense::Request::Llm(setup));
+                }
+            }
+            Command::SenseModes(modes) => {
+                self.config.sense_modes = modes.clone();
+                if let Some(sense) = &self.sense {
+                    sense.send(sense::Request::Modes(modes));
                 }
             }
             Command::SenseLabels { channel, labels } => {

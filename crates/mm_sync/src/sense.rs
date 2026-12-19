@@ -22,8 +22,12 @@
 //! result replaces the no-model one. A model that fails to load or run leaves the worker
 //! analysing without one.
 //!
+//! Each chat has a mode ([`ChatMode`], M9 step 2): off, words, embedding, or embedding with
+//! the language model. A chat that is off is neither analysed nor shown; words never use the
+//! embedding model.
+//!
 //! With a language model (MatterLite-Sense.md §10), once the user has allowed sending chat
-//! text to its endpoint and for chats they haven't excluded: each chat's local result is
+//! text to its endpoint and for chats whose mode includes it: each chat's local result is
 //! shown with the model's answers there are (titles and topic names, `llm::apply_names`),
 //! and the questions still open are asked one at a time on a thread of their own
 //! ([`crate::sense_llm`]), the open chat's first. Answers are cached by their question's
@@ -88,14 +92,77 @@ pub struct LlmSetup {
     /// The user allowed sending chat text to this endpoint (MatterLite-Sense.md §8,
     /// "Privacy"): nothing is sent before.
     pub consented: bool,
-    /// Chats the user keeps from the model.
-    pub excluded: HashSet<ChannelId>,
 }
 
-impl LlmSetup {
-    /// Whether `channel`'s text may go to the model.
-    pub fn allowed(&self, channel: &ChannelId) -> bool {
-        self.consented && !self.excluded.contains(channel)
+/// How Sense treats one chat (M9 step 2).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum ChatMode {
+    /// Not analysed.
+    Off,
+    /// No model: TF-IDF over the chat's words.
+    Words,
+    /// The bundled embedding model (words while it is missing).
+    #[default]
+    Embedding,
+    /// The embedding model, and the language model once its endpoint is allowed.
+    Llm,
+}
+
+impl ChatMode {
+    pub const ALL: [ChatMode; 4] = [
+        ChatMode::Off,
+        ChatMode::Words,
+        ChatMode::Embedding,
+        ChatMode::Llm,
+    ];
+
+    /// How it is kept in the account's UI state.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ChatMode::Off => "off",
+            ChatMode::Words => "words",
+            ChatMode::Embedding => "embedding",
+            ChatMode::Llm => "embedding_llm",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<ChatMode> {
+        ChatMode::ALL.into_iter().find(|mode| mode.as_str() == text)
+    }
+
+    /// Uses the embedding model when it is there.
+    pub fn embeds(self) -> bool {
+        matches!(self, ChatMode::Embedding | ChatMode::Llm)
+    }
+}
+
+/// Every chat's mode ([`crate::Command::SenseModes`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SenseModes {
+    /// `sense.enabled`: off turns every chat off.
+    pub enabled: bool,
+    /// The mode of a chat not in `chats` (the session gives each chat one when it first sees
+    /// it, so this covers only the moment before).
+    pub default: ChatMode,
+    pub chats: HashMap<ChannelId, ChatMode>,
+}
+
+impl Default for SenseModes {
+    fn default() -> Self {
+        SenseModes {
+            enabled: true,
+            default: ChatMode::default(),
+            chats: HashMap::new(),
+        }
+    }
+}
+
+impl SenseModes {
+    pub fn of(&self, channel: &ChannelId) -> ChatMode {
+        if !self.enabled {
+            return ChatMode::Off;
+        }
+        self.chats.get(channel).copied().unwrap_or(self.default)
     }
 }
 
@@ -125,6 +192,8 @@ pub(crate) enum Request {
     },
     /// The language model's setup (none: off).
     Llm(Option<LlmSetup>),
+    /// Every chat's mode.
+    Modes(SenseModes),
     /// Asks for labels for a chat's catch-all segments.
     Suggest(ChannelId),
     /// A question's answer from the language-model thread.
@@ -166,6 +235,7 @@ impl SenseWorker {
         events: EventSender<Event>,
         export: Option<PathBuf>,
         embedder: Option<EmbedderLoader>,
+        modes: SenseModes,
     ) -> SenseWorker {
         let (requests, receiver) = mpsc::channel();
         let replies = requests.clone();
@@ -174,6 +244,7 @@ impl SenseWorker {
             .spawn(move || {
                 Worker {
                     replies,
+                    modes,
                     llm: None,
                     llm_client: None,
                     answers: HashMap::new(),
@@ -237,6 +308,7 @@ enum Embedding {
 struct Worker {
     /// The worker's own requests: the language-model thread answers through them.
     replies: Sender<Request>,
+    modes: SenseModes,
     llm: Option<LlmSetup>,
     llm_client: Option<crate::sense_llm::LlmClient>,
     /// Language-model answers by question key.
@@ -355,6 +427,7 @@ impl Worker {
                     self.ask_next();
                 }
             }
+            Request::Modes(modes) => self.set_modes(modes),
             Request::LlmAnswer { key, model, result } => self.on_answer(key, model, result),
             Request::Suggest(channel) => self.suggest(channel),
             Request::Changed(channels) => {
@@ -438,6 +511,9 @@ impl Worker {
     }
 
     fn mark(&mut self, channel: ChannelId, now: Instant) {
+        if self.modes.of(&channel) == ChatMode::Off {
+            return;
+        }
         let delay = if self.active.as_ref() == Some(&channel) {
             OPEN_DELAY
         } else {
@@ -501,6 +577,10 @@ impl Worker {
         };
         let mut shown = Vec::new();
         for (channel, messages) in chats {
+            if self.modes.of(&channel) == ChatMode::Off {
+                continue;
+            }
+            let level = self.level_of(&channel);
             match stored.get(&channel) {
                 Some(chat) => {
                     let corrections = self.corrections.get(&channel).cloned().unwrap_or_default();
@@ -525,8 +605,7 @@ impl Worker {
                         && analysed == messages.len()
                         && same_bounds
                         && chat.labelled_by(labels)
-                        && (chat.level == Level::Embedding
-                            || matches!(self.embedding, Embedding::Off));
+                        && chat.level == level;
                     if !current {
                         self.due.insert(channel.clone(), now);
                     }
@@ -562,6 +641,10 @@ impl Worker {
     }
 
     fn analyse(&mut self, channel: &ChannelId) {
+        let mode = self.modes.of(channel);
+        if mode == ChatMode::Off {
+            return self.clear(channel);
+        }
         let messages = {
             let store = self.store.read().expect("store lock");
             messages_of(&store, channel)
@@ -569,7 +652,7 @@ impl Worker {
         if messages.is_empty() {
             return;
         }
-        if !self.embedding_ready() {
+        if !mode.embeds() || !self.embedding_ready() {
             return self.analyse_with(channel, messages, Source::Words);
         }
         let missing: Vec<usize> = messages
@@ -638,6 +721,95 @@ impl Worker {
             .map(|m| from_f16(&self.vectors[&m.id].1))
             .collect();
         self.analyse_with(channel, messages, Source::Embedded(Rows::from_rows(&rows)));
+    }
+
+    /// The level a chat's result should have: embedding where its mode uses the model and
+    /// the model hasn't failed (it loads when first needed).
+    fn level_of(&self, channel: &ChannelId) -> Level {
+        if self.modes.of(channel).embeds() && !matches!(self.embedding, Embedding::Off) {
+            Level::Embedding
+        } else {
+            Level::Words
+        }
+    }
+
+    /// Whether `channel`'s text may go to the language model now.
+    fn llm_allowed(&self, channel: &ChannelId) -> bool {
+        !self.paused
+            && self.llm.as_ref().is_some_and(|setup| setup.consented)
+            && self.modes.of(channel) == ChatMode::Llm
+    }
+
+    /// New modes: chats turned off are taken away, the others analysed again where their
+    /// level changed, and shown again where the language model's say changed.
+    fn set_modes(&mut self, modes: SenseModes) {
+        if modes == self.modes {
+            return;
+        }
+        let old = std::mem::replace(&mut self.modes, modes);
+        let channels: Vec<ChannelId> = {
+            let store = self.store.read().expect("store lock");
+            store.channels.keys().cloned().collect()
+        };
+        let now = Instant::now();
+        let mut llm_changed = false;
+        for channel in channels {
+            let (before, after) = (old.of(&channel), self.modes.of(&channel));
+            if before == after {
+                continue;
+            }
+            log::info!(
+                "sense of {channel}: {} instead of {}",
+                after.as_str(),
+                before.as_str()
+            );
+            llm_changed |= (before == ChatMode::Llm) != (after == ChatMode::Llm);
+            if after == ChatMode::Off {
+                self.clear(&channel);
+            } else if before == ChatMode::Off || before.embeds() != after.embeds() {
+                self.due.insert(channel, now);
+            }
+        }
+        if llm_changed {
+            // As for a new setup: the questions are gathered again from the chats allowed.
+            self.asking.clear();
+            self.waiting.clear();
+            let channels: Vec<ChannelId> = self.locals.keys().cloned().collect();
+            for channel in channels {
+                self.show(&channel);
+            }
+            self.ask_next();
+        }
+    }
+
+    /// Takes a chat's analysis away (its mode is off); the cache keeps the stored result.
+    fn clear(&mut self, channel: &ChannelId) {
+        self.due.remove(channel);
+        self.models.remove(channel);
+        self.stored.remove(channel);
+        self.full.remove(channel);
+        self.locals.remove(channel);
+        for waiting in self.waiting.values_mut() {
+            waiting.remove(channel);
+        }
+        if self.open.remove(channel).is_some_and(|open| open > 0) {
+            let _ = self.events.try_send(Event::SenseLlm {
+                channel: channel.clone(),
+                open: 0,
+                error: None,
+            });
+        }
+        let removed = self
+            .results
+            .write()
+            .expect("sense lock")
+            .remove(channel)
+            .is_some();
+        if removed {
+            let _ = self.events.try_send(Event::SenseUpdated {
+                channel: channel.clone(),
+            });
+        }
     }
 
     /// Whether the embedding model is there, loading it the first time.
@@ -753,10 +925,7 @@ impl Worker {
         if !self.locals.contains_key(channel) {
             return;
         }
-        let setup = self
-            .llm
-            .clone()
-            .filter(|s| !self.paused && s.allowed(channel));
+        let setup = self.llm.clone().filter(|_| self.llm_allowed(channel));
         let messages: Vec<Message> = match self.models.get(channel) {
             Some(model) => model.messages().to_vec(),
             None => {
@@ -947,11 +1116,7 @@ impl Worker {
                 result,
             });
         };
-        let Some(setup) = self
-            .llm
-            .clone()
-            .filter(|s| !self.paused && s.allowed(&channel))
-        else {
+        let Some(setup) = self.llm.clone().filter(|_| self.llm_allowed(&channel)) else {
             return reply(
                 self,
                 Err("the language model isn't allowed here".to_owned()),

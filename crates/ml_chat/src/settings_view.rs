@@ -9,6 +9,8 @@
 
 use std::collections::HashMap;
 
+use mm_model::ChannelId;
+
 use ml_editor::NavigationKey;
 use ml_editor::vim_registers::VimSettings;
 use ml_editor::{EditorSettings, SelectionSettings};
@@ -32,10 +34,12 @@ use warpui::{
     ViewContext, ViewHandle,
 };
 
+use crate::llm_editor::{LlmEditor, LlmEditorEvent};
 use crate::settings::{ChatSettings, HistorySettings, SenseSettings};
 use crate::settings_pages::{
     self, Change, Control, Effect, Row, SettingKey, SettingsPage, page_sections,
 };
+use crate::{Session, SessionEvent};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SettingsViewAction {
@@ -45,6 +49,8 @@ pub enum SettingsViewAction {
     Change(SettingKey, Change),
     OpenDropdown(SettingKey),
     CloseDropdown,
+    /// "Apply to all chats" confirmed (`true`) or cancelled.
+    ApplyToAll(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,8 +84,22 @@ pub struct SettingsView {
     button_states: HashMap<SettingKey, MouseStateHandle>,
     stepper_states: HashMap<SettingKey, [MouseStateHandle; 2]>,
     /// The open dropdown, its options' mouse states and its list's scroll.
-    dropdown: Option<(SettingKey, Vec<MouseStateHandle>, ClippedScrollStateHandle)>,
+    dropdown: Option<Dropdown>,
     scroll_state: ClippedScrollStateHandle,
+    /// "Apply to all chats" waits for Apply or Cancel.
+    confirm_apply: bool,
+    confirm_states: [MouseStateHandle; 2],
+    /// The language model's setup, in place of the page.
+    llm_editor: Option<ViewHandle<LlmEditor>>,
+}
+
+/// An open dropdown.
+struct Dropdown {
+    key: SettingKey,
+    /// The chat a chat's mode row sets, as listed when the dropdown opened.
+    chat: Option<ChannelId>,
+    states: Vec<MouseStateHandle>,
+    scroll: ClippedScrollStateHandle,
 }
 
 impl Entity for SettingsView {
@@ -98,6 +118,20 @@ impl SettingsView {
         ctx.subscribe_to_model(&VimSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&SelectionSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&DisplaySettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        // The Sense page lists the shown account's chats and its language-model consent.
+        if ctx.has_singleton_model::<Session>() {
+            ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
+                SessionEvent::SenseModes
+                | SessionEvent::SenseLlm(None)
+                | SessionEvent::StateChanged
+                | SessionEvent::Reloaded
+                    if me.page == SettingsPage::Sense =>
+                {
+                    ctx.notify()
+                }
+                _ => {}
+            });
+        }
         // The font dropdown lists the installed monospace fonts; listing them takes a moment.
         let fonts =
             warpui::fonts::Cache::handle(ctx).update(ctx, |cache, ctx| cache.all_system_fonts(ctx));
@@ -150,13 +184,44 @@ impl SettingsView {
                 .collect(),
             dropdown: None,
             scroll_state: ClippedScrollStateHandle::default(),
+            confirm_apply: false,
+            confirm_states: Default::default(),
+            llm_editor: None,
         }
+    }
+
+    /// The language model's setup, in place of the page; saved to the settings and secure
+    /// storage as the History pane's does.
+    fn open_llm_editor(&mut self, ctx: &mut ViewContext<Self>) {
+        let setup = Session::as_ref(ctx).llm().cloned();
+        let editor = ctx.add_typed_action_view(|ctx| LlmEditor::new(setup.as_ref(), ctx));
+        ctx.subscribe_to_view(&editor, |me, _, event, ctx| {
+            if let LlmEditorEvent::Save {
+                endpoint,
+                tasks,
+                key,
+            } = event
+            {
+                let (endpoint, tasks, key) = (endpoint.clone(), *tasks, key.clone());
+                Session::handle(ctx).update(ctx, |session, ctx| {
+                    session.configure_llm(endpoint, tasks, key, ctx)
+                });
+            }
+            me.llm_editor = None;
+            ctx.focus_self();
+            ctx.notify();
+        });
+        ctx.focus(&editor);
+        self.llm_editor = Some(editor);
+        ctx.notify();
     }
 
     pub fn select_page(&mut self, page: SettingsPage, ctx: &mut ViewContext<Self>) {
         if self.page != page {
             self.page = page;
             self.dropdown = None;
+            self.confirm_apply = false;
+            self.llm_editor = None;
             self.scroll_state = ClippedScrollStateHandle::default();
             ctx.notify();
         }
@@ -204,6 +269,25 @@ impl SettingsView {
     fn render_control(&self, row: &Row, appearance: &Appearance) -> Box<dyn Element> {
         let key = row.key;
         let enabled = row.enabled;
+        if key == SettingKey::ApplyToAll && self.confirm_apply {
+            return Flex::row()
+                .with_spacing(8.)
+                .with_child(text_button(
+                    appearance,
+                    &self.confirm_states[0],
+                    "Cancel",
+                    true,
+                    SettingsViewAction::ApplyToAll(false),
+                ))
+                .with_child(text_button(
+                    appearance,
+                    &self.confirm_states[1],
+                    "Apply to all",
+                    true,
+                    SettingsViewAction::ApplyToAll(true),
+                ))
+                .finish();
+        }
         match &row.control {
             Control::Toggle(on) => switch(
                 appearance,
@@ -213,7 +297,7 @@ impl SettingsView {
                 SettingsViewAction::Change(key, Change::Toggle),
             ),
             Control::Choice { options, selected } => {
-                let open = self.dropdown.as_ref().filter(|(open, ..)| *open == key);
+                let open = self.dropdown.as_ref().filter(|open| open.key == key);
                 let button = dropdown_button(
                     appearance,
                     &self.button_states[&key],
@@ -223,14 +307,14 @@ impl SettingsView {
                     SettingsViewAction::OpenDropdown(key),
                 );
                 match open {
-                    Some((_, states, scroll)) => with_dropdown_menu(
+                    Some(open) => with_dropdown_menu(
                         button,
                         dropdown_menu(
                             appearance,
                             options,
                             *selected,
-                            states,
-                            scroll,
+                            &open.states,
+                            &open.scroll,
                             move |index| SettingsViewAction::Change(key, Change::Choose(index)),
                             SettingsViewAction::CloseDropdown,
                         ),
@@ -317,6 +401,19 @@ impl SettingsView {
 
     fn render_page(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
         let theme = appearance.theme();
+        if let Some(editor) = &self.llm_editor {
+            return Container::new(
+                Align::new(
+                    ConstrainedBox::new(ChildView::new(editor).finish())
+                        .with_max_width(MAX_PAGE_WIDTH)
+                        .finish(),
+                )
+                .top_left()
+                .finish(),
+            )
+            .with_uniform_padding(PAGE_PADDING)
+            .finish();
+        }
         let sections = page_sections(self.page, &self.query, app);
         let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         if sections.is_empty() {
@@ -336,7 +433,7 @@ impl SettingsView {
                 for row in &section.rows {
                     column.add_child(setting_row(
                         appearance,
-                        row.label,
+                        &row.label,
                         &row.description,
                         self.render_control(row, appearance),
                         row.enabled,
@@ -399,17 +496,36 @@ impl TypedActionView for SettingsView {
             SettingsViewAction::SelectPage(page) => self.select_page(page, ctx),
             SettingsViewAction::StepPage(forward) => self.step_page(forward, ctx),
             SettingsViewAction::OpenDropdown(key) => {
-                let options = page_sections(self.page, &self.query, ctx)
+                let row = page_sections(self.page, &self.query, ctx)
                     .into_iter()
                     .flat_map(|section| section.rows)
-                    .find(|row| row.key == key)
-                    .map_or(0, |row| match row.control {
-                        Control::Choice { options, .. } => options.len(),
-                        _ => 0,
-                    });
+                    .find(|row| row.key == key);
+                let options = row.as_ref().map_or(0, |row| match &row.control {
+                    Control::Choice { options, .. } => options.len(),
+                    _ => 0,
+                });
                 // Each option its own state: `vec![state; n]` would share one.
                 let states = (0..options).map(|_| MouseStateHandle::default()).collect();
-                self.dropdown = Some((key, states, ClippedScrollStateHandle::default()));
+                self.dropdown = Some(Dropdown {
+                    key,
+                    chat: row.and_then(|row| row.chat),
+                    states,
+                    scroll: ClippedScrollStateHandle::default(),
+                });
+                ctx.notify();
+            }
+            SettingsViewAction::ApplyToAll(apply) => {
+                self.confirm_apply = false;
+                if apply {
+                    settings_pages::apply_to_all_chats(ctx);
+                }
+                ctx.notify();
+            }
+            SettingsViewAction::Change(SettingKey::ChatMode(_), Change::Choose(index)) => {
+                let chat = self.dropdown.take().and_then(|open| open.chat);
+                if let Some(chat) = chat {
+                    settings_pages::set_chat_mode(&chat, index, ctx);
+                }
                 ctx.notify();
             }
             SettingsViewAction::CloseDropdown => {
@@ -423,6 +539,8 @@ impl TypedActionView for SettingsView {
                     Some(Effect::ChooseTheme(mode)) => {
                         ctx.emit(SettingsViewEvent::ChooseTheme(mode))
                     }
+                    Some(Effect::SetUpLlm) => self.open_llm_editor(ctx),
+                    Some(Effect::ConfirmApplyToAll) => self.confirm_apply = true,
                     None => {}
                 }
             }

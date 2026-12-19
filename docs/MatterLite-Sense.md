@@ -638,6 +638,15 @@ Every level produces the same data (§3); levels differ in which stages a model 
     own titles come back. "Use it" undoes that.
   - In offline mode (`MATTERLITE_OFFLINE=1`) the model is off whatever the settings say.
   - The footer names the model and the questions still to ask.
+- As built (M9 step 2), every chat has a mode instead of the exclusion: Off, Words,
+  Embedding, or Embedding + language model (`sense_mode.<channel>` in the UI state).
+  - A chat takes `sense.new_chats` when it is first seen and keeps it, so a new default
+    never sends chats already seen to a model.
+  - Only chats in Embedding + language model go to the model, and still only after the
+    consent for its address.
+  - "Not here" and "Use it" now set the mode (Embedding, or Embedding + language model).
+    The Settings tab's Sense page and Channel › Info set any mode.
+  - A chat excluded before M9 gets Embedding.
 
 ---
 
@@ -1037,10 +1046,10 @@ CREATE TABLE sense_llm (key TEXT PRIMARY KEY, model TEXT NOT NULL, created_at IN
 
 | Key | Default | Meaning |
 |---|---|---|
-| `sense.enabled` | `true` | Analyse chats at all |
+| `sense.enabled` | `true` | Analyse chats at all (M9 step 2) |
+| `sense.new_chats` | `"embedding"` | The mode a chat gets when first seen: `"off"`, `"words"`, `"embedding"` or `"embedding_llm"` (M9 step 2) |
 | `sense.show_map` | `true` | MapWrap instead of the scrollbar |
 | `sense.show_dividers` | `true` | Topic divider rows in the chat |
-| `sense.method` | `"embedding"` | `"embedding"` or `"words"` (no model); read at start (M5 step 8) |
 | `sense.map_width` | `72` | MapWrap width in pixels |
 | `sense.show_confidence` | `true` | Strip width shows confidence (§4.4); off draws every strip full width |
 | `sense.llm_protocol` | `"none"` | `"none"`, `"openai"` or `"anthropic"` |
@@ -1057,6 +1066,13 @@ The per-server consent and per-chat exclusion are in the cache (`kv`, `sense_cha
 key in secure storage. Until the Settings view (M9) exists, the Outline's footer menu offers
 the common switches (map, dividers, method).
 
+As built (M9 step 2):
+- `sense.method` (M5 step 8, read at start) is gone. Each chat's mode says whether it uses
+  the embedding model, and the model loads when a chat first needs it.
+- The consent and each chat's mode are in the account's UI state (`kv`).
+- The Settings tab's Sense page has every setting above. Its language-model editor is the
+  History pane's.
+
 Key bindings (keymap actions, rebindable):
 
 | Keys | Action |
@@ -1068,7 +1084,8 @@ Topic focus is cleared from the Outline's focus dropdown or the MapWrap menu; `E
 current meaning (mark read, close the right panel).
 
 As built (M5 step 5): `Alt+PageUp`/`Alt+PageDown` are fixed bindings of the chat view;
-`Ctrl/Cmd+Shift+M` isn't bound yet. A divider's chip also sets and clears the focus.
+`Ctrl/Cmd+Shift+M` isn't bound yet. A divider's chip also sets and clears the focus. M9 step 2
+binds `Ctrl/Cmd+Shift+M` on the root view; it toggles `sense.show_map`.
 
 ---
 

@@ -339,3 +339,44 @@ fn adding_an_account_hides_the_shown_one_until_cancelled() {
         });
     });
 }
+
+#[test]
+fn chats_get_the_mode_for_new_chats_when_first_seen_and_keep_it() {
+    let ui_state: HashMap<String, String> = [
+        ("sense_mode.a".to_owned(), "words".to_owned()),
+        ("sense_mode.b".to_owned(), "embedding_llm".to_owned()),
+        ("sense_mode.c".to_owned(), "something else".to_owned()),
+        ("sense_llm_excluded.x".to_owned(), "1".to_owned()),
+        ("last_team".to_owned(), "t".to_owned()),
+    ]
+    .into();
+    let modes = saved_modes(&ui_state);
+    assert_eq!(
+        modes,
+        [
+            (ChannelId::from("a"), ChatMode::Words),
+            (ChannelId::from("b"), ChatMode::Llm),
+        ]
+        .into()
+    );
+    let channels = || ["a", "b", "x", "y", "y"].map(ChannelId::from);
+    // Seen chats keep theirs; new ones take the default, once.
+    assert_eq!(
+        first_modes(&modes, &ui_state, channels(), ChatMode::Off),
+        [
+            (ChannelId::from("x"), ChatMode::Off),
+            (ChannelId::from("y"), ChatMode::Off),
+        ]
+    );
+    // A chat kept from the model ("Not here") doesn't go to it with a default that would.
+    assert_eq!(
+        first_modes(&modes, &ui_state, channels(), ChatMode::Llm),
+        [
+            (ChannelId::from("x"), ChatMode::Embedding),
+            (ChannelId::from("y"), ChatMode::Llm),
+        ]
+    );
+    for mode in ChatMode::ALL {
+        assert_eq!(ChatMode::parse(mode.as_str()), Some(mode));
+    }
+}

@@ -112,6 +112,8 @@ pub enum RootAction {
     /// Ctrl/Cmd+= or Ctrl+Wheel up zooms in (`Some(true)`), Ctrl/Cmd+- or the wheel down
     /// out, Ctrl/Cmd+0 back to 100 % (`None`).
     Zoom(Option<bool>),
+    /// Ctrl/Cmd+Shift+M: shows or hides MapWrap (`sense.show_map`).
+    ToggleMap,
 }
 
 pub(crate) fn init(app: &mut AppContext) {
@@ -158,6 +160,11 @@ pub(crate) fn init(app: &mut AppContext) {
             id!("RootView"),
         ),
         FixedBinding::new("cmdorctrl-0", RootAction::Zoom(None), id!("RootView")),
+        FixedBinding::new(
+            "cmdorctrl-shift-M",
+            RootAction::ToggleMap,
+            id!("RootView") & !id!(DIALOG_OPEN),
+        ),
         step("alt-up", -1, false),
         step("alt-down", 1, false),
         step("alt-shift-up", -1, true),
@@ -3226,6 +3233,10 @@ impl TypedActionView for RootView {
             }
             RootAction::Zoom(Some(up)) => ml_themes::display::step_zoom(ctx, up),
             RootAction::Zoom(None) => ml_themes::display::reset_zoom(ctx),
+            RootAction::ToggleMap => {
+                use crate::settings_pages::{Change, SettingKey, apply};
+                apply(SettingKey::ShowMap, Change::Toggle, ctx);
+            }
             RootAction::Window(button) => match button {
                 ml_workspace::WindowButton::Minimize => ctx.minimize_window(),
                 ml_workspace::WindowButton::Maximize => ctx.toggle_maximized_window(),
