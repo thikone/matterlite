@@ -83,6 +83,8 @@ enum Internal {
     },
     /// The folders the sweep deleted.
     FilesSwept(usize),
+    /// Collapsed Reply Threads was turned on or off: the timelines are loaded again.
+    CrtChanged,
     /// A file's text extraction ended.
     Extracted {
         id: mm_model::FileId,
@@ -263,6 +265,9 @@ impl Engine {
     async fn emit_changes(&mut self, deltas: Vec<StoreDelta>) {
         if deltas.is_empty() {
             return;
+        }
+        if deltas.contains(&StoreDelta::CrtChanged) {
+            let _ = self.internal_tx.try_send(Internal::CrtChanged);
         }
         if let Some(sense) = &self.sense {
             let (changed, removed) =
@@ -1799,6 +1804,7 @@ impl Engine {
                     });
                 }
             }
+            Command::SavePreferences(preferences) => self.save_preferences(preferences).await,
             Command::SetUiState { key, value } => {
                 if let Some(writer) = &self.writer
                     && let Err(error) =
@@ -2130,6 +2136,62 @@ impl Engine {
             result,
         })
         .await;
+    }
+
+    /// My preferences, shown at once and saved; put back as they were if the server refuses.
+    async fn save_preferences(&mut self, mut preferences: Vec<mm_model::Preference>) {
+        let (me, before) = {
+            let store = self.store.read().expect("store lock");
+            let before: Vec<Option<String>> = preferences
+                .iter()
+                .map(|p| store.preference(&p.category, &p.name).map(str::to_owned))
+                .collect();
+            (store.me.clone(), before)
+        };
+        for preference in &mut preferences {
+            preference.user_id = me.clone();
+        }
+        let deltas = self
+            .store
+            .write()
+            .expect("store lock")
+            .put_preferences(&preferences);
+        self.emit_changes(deltas).await;
+        self.limiter.acquire().await;
+        if let Err(error) = self.client.save_preferences(&me, &preferences).await {
+            let (restore, remove): (Vec<_>, Vec<_>) = preferences
+                .into_iter()
+                .zip(before)
+                .partition(|(_, old)| old.is_some());
+            let restore: Vec<mm_model::Preference> = restore
+                .into_iter()
+                .map(|(p, old)| mm_model::Preference {
+                    value: old.unwrap_or_default(),
+                    ..p
+                })
+                .collect();
+            let remove: Vec<mm_model::Preference> = remove.into_iter().map(|(p, _)| p).collect();
+            let deltas = {
+                let mut store = self.store.write().expect("store lock");
+                let mut deltas = store.put_preferences(&restore);
+                deltas.extend(store.remove_preferences(&remove));
+                deltas
+            };
+            self.emit_changes(deltas).await;
+            self.request_failed("Saving your settings", &error).await;
+        }
+    }
+
+    /// Collapsed Reply Threads was turned on or off (here, in the webapp, or by the server's
+    /// config): the timelines are loaded again, the open chat's first.
+    async fn reload_timelines(&mut self) {
+        log::info!("collapsed reply threads changed: loading the chats again");
+        let deltas = self.store.write().expect("store lock").reset_timelines();
+        self.emit_changes(deltas).await;
+        if let Some(channel) = self.open_channel.clone() {
+            self.open_channel(channel).await;
+        }
+        self.plan_eager();
     }
 
     async fn close_direct_chat(&mut self, channel: ChannelId) {
@@ -3817,6 +3879,7 @@ impl Engine {
                 result,
             } => self.on_job_done(priority, job, result).await,
             Internal::FileDone(finished) => self.on_file_done(*finished).await,
+            Internal::CrtChanged => self.reload_timelines().await,
             Internal::UploadProgress {
                 client_id,
                 done,

@@ -722,6 +722,17 @@ impl Store {
         deltas
     }
 
+    /// Forgets every channel's timeline (Collapsed Reply Threads was turned on or off: the
+    /// timelines hold root posts only under CRT, so they are loaded again). The posts stay.
+    pub fn reset_timelines(&mut self) -> Vec<StoreDelta> {
+        let channels: Vec<ChannelId> = self.timelines.keys().cloned().collect();
+        self.timelines.clear();
+        channels
+            .into_iter()
+            .map(StoreDelta::TimelineChanged)
+            .collect()
+    }
+
     /// My preferences deleted.
     pub fn remove_preferences(&mut self, preferences: &[mm_model::Preference]) -> Vec<StoreDelta> {
         let crt_before = self.crt_enabled();

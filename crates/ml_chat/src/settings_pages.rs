@@ -82,6 +82,10 @@ pub enum SettingsPage {
     TextEditing,
     Sense,
     About,
+    /// The Mattermost account's settings (M9 step 3), saved to the server.
+    Display,
+    Sidebar,
+    Advanced,
 }
 
 impl SettingsPage {
@@ -94,7 +98,15 @@ impl SettingsPage {
             Self::TextEditing => "Text editing",
             Self::Sense => "Sense",
             Self::About => "About",
+            Self::Display => "Display",
+            Self::Sidebar => "Sidebar",
+            Self::Advanced => "Advanced",
         }
+    }
+
+    /// A page of the Mattermost account's settings (under their own heading in the sidebar).
+    pub fn is_account(self) -> bool {
+        matches!(self, Self::Display | Self::Sidebar | Self::Advanced)
     }
 }
 
@@ -138,6 +150,17 @@ pub enum SettingKey {
     WeekStart,
     CalendarWeekends,
     Version,
+    /// An account page's first line: whose settings these are.
+    Account(SettingsPage),
+    ThreadedDiscussions,
+    Clock,
+    TeammateNames,
+    LinkPreviews,
+    ImagePreviews,
+    GroupUnreads,
+    DirectMessages,
+    CtrlEnter,
+    JoinLeave,
 }
 
 /// The control at a row's right.
@@ -399,6 +422,9 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
         }
         SettingsPage::TextEditing => text_editing_page(app),
         SettingsPage::Sense => sense_page(app),
+        SettingsPage::Display => crate::settings_account::display_page(app),
+        SettingsPage::Sidebar => crate::settings_account::sidebar_page(app),
+        SettingsPage::Advanced => crate::settings_account::advanced_page(app),
         SettingsPage::About => vec![Section {
             title: "MatterLite",
             rows: vec![Row {
@@ -939,6 +965,9 @@ fn stepped(value: usize, up: bool, step: usize, (min, max): (usize, usize)) -> u
 
 /// Makes `change` to the setting `key`; returns what the view still has to do.
 pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Effect> {
+    if crate::settings_account::apply(key, change, app) {
+        return None;
+    }
     macro_rules! toggle {
         ($group:ty, $field:ident) => {{
             let handle = <$group>::handle(app);

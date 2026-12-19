@@ -1179,3 +1179,115 @@ async fn commands_before_the_first_contact_wait_and_a_shutdown_does_not() {
     let state = mm_cache::ui_state(&account_dir(&server, dir.path()));
     assert_eq!(state.get("sense_mode.c").map(String::as_str), Some("words"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn saved_preferences_show_at_once_and_go_back_if_refused() {
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let clock = |value: &str| {
+        vec![mm_model::Preference {
+            user_id: Default::default(),
+            category: "display_settings".into(),
+            name: "use_military_time".into(),
+            value: value.into(),
+        }]
+    };
+    let military = |store: &mm_store::Store| {
+        store
+            .preference("display_settings", "use_military_time")
+            .map(str::to_owned)
+    };
+    engine.send(Command::SavePreferences(clock("true")));
+    until_store(&engine, |store| military(store).as_deref() == Some("true")).await;
+    let put = loop {
+        let requests = server.received_requests().await.unwrap();
+        if let Some(put) = requests.into_iter().find(|r| {
+            r.method.as_str() == "PUT" && String::from_utf8_lossy(&r.body).contains("military")
+        }) {
+            break put;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let body: Value = serde_json::from_slice(&put.body).unwrap();
+    assert_eq!(body[0]["user_id"], ALICE);
+    assert_eq!(body[0]["value"], "true");
+
+    // Refused: the old value comes back, and the user hears why.
+    Mock::given(method("PUT"))
+        .and(path_regex(r"^/api/v4/users/[a-z0-9]+/preferences$"))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    engine.send(Command::SavePreferences(clock("false")));
+    let events = until(&engine, |event| matches!(event, Event::Error(_))).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, Event::Error(text) if text.starts_with("Saving your settings"))),
+        "{events:#?}"
+    );
+    assert_eq!(
+        military(&engine.store().read().unwrap()).as_deref(),
+        Some("true")
+    );
+    engine.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn turning_threads_on_or_off_loads_the_timelines_again() {
+    let server = server().await;
+    // Threads the user may turn on and off (the captured server has them always on).
+    let mut config: Value = serde_json::from_str(captured!("config_client.json")).unwrap();
+    config["CollapsedThreads"] = json!("default_off");
+    Mock::given(method("GET"))
+        .and(path("/api/v4/config/client"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(config))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let dev = ChannelId::new(dev_channel());
+    engine.send(Command::OpenChannel(dev.clone()));
+    until_store(&engine, |store| {
+        store.timeline_posts(&dev).iter().flatten().count() == 16
+    })
+    .await;
+    let pages = || async {
+        server
+            .received_requests()
+            .await
+            .unwrap()
+            .iter()
+            // A page of the chat's posts, however it is asked for (the unread window).
+            .filter(|r| {
+                let path = r.url.path();
+                path.contains(&dev_channel()) && path.contains("/posts")
+            })
+            .count()
+    };
+    let before = pages().await;
+    let crt = engine.store().read().unwrap().crt_enabled();
+    engine.send(Command::SavePreferences(vec![mm_model::Preference {
+        user_id: Default::default(),
+        category: "display_settings".into(),
+        name: "collapsed_reply_threads".into(),
+        value: if crt { "off" } else { "on" }.into(),
+    }]));
+    // The timelines are forgotten, and the open chat's is loaded again.
+    let deadline = std::time::Instant::now() + WAIT;
+    while pages().await == before {
+        assert!(std::time::Instant::now() < deadline, "not loaded again");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    until_store(&engine, |store| {
+        store.crt_enabled() != crt && store.timeline_posts(&dev).iter().flatten().count() > 0
+    })
+    .await;
+    assert!(pages().await > before);
+    engine.shutdown();
+}

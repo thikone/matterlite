@@ -43,6 +43,7 @@ mod search_pane;
 mod search_suggest;
 pub mod session;
 pub mod settings;
+mod settings_account;
 pub mod settings_pages;
 mod settings_view;
 mod slash;

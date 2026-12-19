@@ -114,7 +114,9 @@ impl Store {
         out
     }
 
-    fn show_unread_section(&self) -> bool {
+    /// `sidebar_settings/show_unread_section`, default from the server's
+    /// `ExperimentalGroupUnreadChannels`.
+    pub fn show_unread_section(&self) -> bool {
         match self.preference(SIDEBAR_SETTINGS, SHOW_UNREAD_SECTION) {
             Some(value) => value == "true",
             None => self.config.get("ExperimentalGroupUnreadChannels") == Some("default_on"),

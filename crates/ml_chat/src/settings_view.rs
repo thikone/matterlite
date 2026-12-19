@@ -10,6 +10,7 @@
 use std::collections::HashMap;
 
 use mm_model::ChannelId;
+use mm_store::StoreDelta;
 
 use ml_editor::NavigationKey;
 use ml_editor::vim_registers::VimSettings;
@@ -121,14 +122,27 @@ impl SettingsView {
         // The Sense page lists the shown account's chats and its language-model consent.
         if ctx.has_singleton_model::<Session>() {
             ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
-                SessionEvent::SenseModes
-                | SessionEvent::SenseLlm(None)
-                | SessionEvent::StateChanged
-                | SessionEvent::Reloaded
+                SessionEvent::SenseModes | SessionEvent::SenseLlm(None)
                     if me.page == SettingsPage::Sense =>
                 {
                     ctx.notify()
                 }
+                // The account pages show the account's preferences and whether it is online.
+                SessionEvent::Changed(deltas)
+                    if me.page.is_account()
+                        && deltas.iter().any(|delta| {
+                            matches!(
+                                delta,
+                                StoreDelta::PreferencesChanged
+                                    | StoreDelta::ConfigChanged
+                                    | StoreDelta::LicenseChanged
+                            )
+                        }) =>
+                {
+                    ctx.notify()
+                }
+                SessionEvent::StatusChanged if me.page.is_account() => ctx.notify(),
+                SessionEvent::StateChanged | SessionEvent::Reloaded => ctx.notify(),
                 _ => {}
             });
         }
@@ -379,7 +393,25 @@ impl SettingsView {
                     .with_margin_bottom(12.)
                     .finish(),
             );
+        let mut heading = false;
         for (page, count) in self.visible_pages(app) {
+            if page.is_account() && !std::mem::replace(&mut heading, true) {
+                column.add_child(
+                    Container::new(
+                        Text::new_inline(
+                            "MATTERMOST ACCOUNT".to_owned(),
+                            appearance.ui_font_family(),
+                            appearance.ui_font_size() - 2.,
+                        )
+                        .with_color(theme.sub_text_color(theme.background()).into_solid())
+                        .finish(),
+                    )
+                    .with_margin_top(14.)
+                    .with_margin_bottom(4.)
+                    .with_padding_left(12.)
+                    .finish(),
+                );
+            }
             column.add_child(nav_item(
                 appearance,
                 &self.nav_states[&page],
