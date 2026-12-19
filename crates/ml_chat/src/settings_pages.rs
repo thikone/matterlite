@@ -194,6 +194,7 @@ pub enum SettingKey {
     SyncNow,
     RequestRate,
     SyncHistory,
+    ServerRetention,
     SyncBackfill,
     FormerChats,
     FormerChatsDays,
@@ -269,6 +270,8 @@ pub enum Effect {
     SetUpLlm,
     /// Ask before giving every chat the mode for new chats.
     ConfirmApplyToAll,
+    /// Ask before a smaller history window (option `index`) deletes `messages` cached ones.
+    ConfirmPrune { index: usize, messages: usize },
 }
 
 /// The settings that match `query` on `page`, by section; all of them for an empty query.
@@ -1012,6 +1015,11 @@ fn stepped(value: usize, up: bool, step: usize, (min, max): (usize, usize)) -> u
 
 /// Makes `change` to the setting `key`; returns what the view still has to do.
 pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Effect> {
+    if let (SettingKey::SyncHistory, Change::Choose(index)) = (key, change)
+        && let Some(messages) = crate::settings_sync::history_prunes(index, app)
+    {
+        return Some(Effect::ConfirmPrune { index, messages });
+    }
     if crate::settings_account::apply(key, change, app)
         || crate::settings_sync::apply(key, change, app)
     {

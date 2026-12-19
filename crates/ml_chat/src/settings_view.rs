@@ -55,6 +55,8 @@ pub enum SettingsViewAction {
     CloseDropdown,
     /// "Apply to all chats" confirmed (`true`) or cancelled.
     ApplyToAll(bool),
+    /// A smaller history window confirmed (`true`, deleting the older messages) or cancelled.
+    ConfirmPrune(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -96,6 +98,9 @@ pub struct SettingsView {
     /// "Apply to all chats" waits for Apply or Cancel.
     confirm_apply: bool,
     confirm_states: [MouseStateHandle; 2],
+    /// A smaller history window waiting for the answer: its option and the messages it
+    /// deletes.
+    confirm_prune: Option<(usize, usize)>,
     /// The language model's setup, in place of the page.
     llm_editor: Option<ViewHandle<LlmEditor>>,
     /// The text settings' fields (`settings_account::TEXT_KEYS`).
@@ -225,6 +230,7 @@ impl SettingsView {
             scroll_state: ClippedScrollStateHandle::default(),
             confirm_apply: false,
             confirm_states: Default::default(),
+            confirm_prune: None,
             llm_editor: None,
             text_fields,
         }
@@ -316,6 +322,7 @@ impl SettingsView {
             self.page = page;
             self.dropdown = None;
             self.confirm_apply = false;
+            self.confirm_prune = None;
             self.llm_editor = None;
             self.scroll_state = ClippedScrollStateHandle::default();
             if page == SettingsPage::AccountNotifications {
@@ -383,6 +390,27 @@ impl SettingsView {
                     "Apply to all",
                     true,
                     SettingsViewAction::ApplyToAll(true),
+                ))
+                .finish();
+        }
+        if key == SettingKey::SyncHistory
+            && let Some((_, messages)) = self.confirm_prune
+        {
+            return Flex::row()
+                .with_spacing(8.)
+                .with_child(text_button(
+                    appearance,
+                    &self.confirm_states[0],
+                    "Cancel",
+                    true,
+                    SettingsViewAction::ConfirmPrune(false),
+                ))
+                .with_child(text_button(
+                    appearance,
+                    &self.confirm_states[1],
+                    &format!("Delete {} older messages", thousands(messages)),
+                    true,
+                    SettingsViewAction::ConfirmPrune(true),
                 ))
                 .finish();
         }
@@ -649,6 +677,14 @@ impl TypedActionView for SettingsView {
                 });
                 ctx.notify();
             }
+            SettingsViewAction::ConfirmPrune(confirmed) => {
+                if let Some((index, _)) = self.confirm_prune.take()
+                    && confirmed
+                {
+                    crate::settings_sync::set_history(index, ctx);
+                }
+                ctx.notify();
+            }
             SettingsViewAction::ApplyToAll(apply) => {
                 self.confirm_apply = false;
                 if apply {
@@ -676,11 +712,27 @@ impl TypedActionView for SettingsView {
                     }
                     Some(Effect::SetUpLlm) => self.open_llm_editor(ctx),
                     Some(Effect::ConfirmApplyToAll) => self.confirm_apply = true,
+                    Some(Effect::ConfirmPrune { index, messages }) => {
+                        self.confirm_prune = Some((index, messages))
+                    }
                     None => {}
                 }
             }
         }
     }
+}
+
+/// 12345 as "12,345".
+fn thousands(count: usize) -> String {
+    let digits = count.to_string();
+    let mut out = String::new();
+    for (at, digit) in digits.chars().enumerate() {
+        if at > 0 && (digits.len() - at).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    out
 }
 
 #[cfg(test)]

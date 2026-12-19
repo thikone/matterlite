@@ -114,6 +114,55 @@ impl Timeline {
         timeline
     }
 
+    /// Local retention (MatterLite.md §8.3): every range starts at `cutoff` or later, at its
+    /// first post from then; a range wholly older goes. Posts outside every range stay (the
+    /// caller removes the pruned ones). Whether a range changed.
+    pub fn trim_ranges(&mut self, cutoff: i64) -> bool {
+        let keys = &self.keys;
+        let before = self.ranges.clone();
+        self.ranges.retain_mut(|range| {
+            if range.oldest.0 >= cutoff {
+                return true;
+            }
+            let first = keys
+                .range((
+                    Bound::Included((cutoff, PostId::default())),
+                    Bound::Included(range.newest.clone()),
+                ))
+                .next()
+                .cloned();
+            match first {
+                Some(first) => {
+                    range.oldest = first;
+                    range.start = false;
+                    true
+                }
+                None => false,
+            }
+        });
+        self.ranges != before
+    }
+
+    /// The time of the `n`th newest post of the range that reaches the newest post (its oldest
+    /// when it holds fewer); none without such a range.
+    pub fn recent_floor(&self, n: usize) -> Option<i64> {
+        let range = self.ranges.last().filter(|range| range.recent)?;
+        self.keys
+            .range(range.oldest.clone()..=range.newest.clone())
+            .rev()
+            .take(n.max(1))
+            .last()
+            .map(|(at, _)| *at)
+    }
+
+    /// The time of the newest post older than `at`, if any.
+    pub fn newest_before(&self, at: i64) -> Option<i64> {
+        self.keys
+            .range(..(at, PostId::default()))
+            .next_back()
+            .map(|(at, _)| *at)
+    }
+
     /// Whether a page reported the channel empty (saved with the ranges).
     pub fn is_known_empty(&self) -> bool {
         self.empty

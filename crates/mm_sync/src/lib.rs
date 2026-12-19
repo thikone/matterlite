@@ -151,6 +151,27 @@ pub enum History {
     All,
 }
 
+const DAY_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// Where local history starts for a window (ms, at `now`): what is older is pruned
+/// (MatterLite.md §8.3). None for all history; `now` for the newest messages only (each chat
+/// keeps its newest page whatever the window).
+pub fn history_cutoff(history: History, now: i64) -> Option<i64> {
+    match history {
+        History::Off => Some(now),
+        History::Days(days) => Some(now - i64::from(days) * DAY_MS),
+        History::All => None,
+    }
+}
+
+/// How many cached messages a window would remove ([`Store::prune_plan`]): the count the
+/// Offline & sync page asks about before shrinking the window.
+pub fn prune_count(store: &Store, history: History, now: i64) -> usize {
+    history_cutoff(history, now).map_or(0, |before| {
+        store.prune_plan(before, bootstrap::PAGE as usize).len()
+    })
+}
+
 /// Progress of the eager sync, for the status indicator.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct SyncStatus {

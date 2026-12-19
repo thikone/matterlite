@@ -120,3 +120,11 @@ fn a_dropdown_chooses_an_option_and_closes() {
         assert_eq!(cursor, ml_editor::CursorDisplayType::Block);
     });
 }
+
+#[test]
+fn counts_have_thousands_separators() {
+    assert_eq!(super::thousands(7), "7");
+    assert_eq!(super::thousands(999), "999");
+    assert_eq!(super::thousands(1234), "1,234");
+    assert_eq!(super::thousands(1_234_567), "1,234,567");
+}

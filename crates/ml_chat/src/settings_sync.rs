@@ -11,6 +11,7 @@ use warpui::{AppContext, SingletonEntity};
 use crate::session::Session;
 use crate::settings::offline::{
     AutoDownloads, BackfillChats, FormerChats, HistoryWindow, OfflineSettings, RequestRate,
+    engine_history,
 };
 use crate::settings_pages::{Change, Control, Row, Section, SettingKey, choice, row};
 
@@ -43,6 +44,99 @@ const REQUEST_RATES: [(RequestRate, &str); 3] = [
     (RequestRate::Normal, "Normal (8 a second)"),
     (RequestRate::Fast, "Fast (the server's limits only)"),
 ];
+/// Choosing history option `index`: how many cached messages it would delete, when it narrows
+/// the window and deletes some (the page asks first).
+pub fn history_prunes(index: usize, app: &AppContext) -> Option<usize> {
+    let current = *OfflineSettings::as_ref(app).history.value();
+    let current = HISTORY.iter().position(|(window, _)| *window == current)?;
+    if index >= current || !app.has_singleton_model::<Session>() {
+        return None;
+    }
+    let (window, _) = HISTORY.get(index)?;
+    let messages = Session::as_ref(app).prune_count(engine_history(*window));
+    (messages > 0).then_some(messages)
+}
+
+/// Sets history option `index` (after the question, when it asked one).
+pub fn set_history(index: usize, app: &mut AppContext) {
+    apply(SettingKey::SyncHistory, Change::Choose(index), app);
+}
+
+/// The line under the history window when the server deletes messages or files sooner than
+/// MatterLite keeps them (MatterLite.md §8.7): that can go against an organisation's policy,
+/// so it is said.
+fn server_retention(app: &AppContext, window: HistoryWindow) -> Option<Row> {
+    if !app.has_singleton_model::<Session>() {
+        return None;
+    }
+    let store = Session::as_ref(app).store()?.read().ok()?;
+    Some(Row {
+        key: SettingKey::ServerRetention,
+        label: "The server's retention".into(),
+        description: retention_text(&store.config, window)?,
+        control: Control::Info(String::new()),
+        enabled: true,
+        chat: None,
+    })
+}
+
+/// What [`server_retention`] says, if the server deletes sooner than the window keeps.
+pub fn retention_text(config: &mm_model::ClientConfig, window: HistoryWindow) -> Option<String> {
+    let days = |enabled: &str, hours: &str| {
+        config
+            .bool(enabled)
+            .then(|| config.int(hours))
+            .flatten()
+            .filter(|hours| *hours > 0)
+            .map(|hours| (hours + 23) / 24)
+    };
+    let messages = days(
+        "DataRetentionEnableMessageDeletion",
+        "DataRetentionMessageRetentionHours",
+    );
+    let files = days(
+        "DataRetentionEnableFileDeletion",
+        "DataRetentionFileRetentionHours",
+    );
+    let kept = match engine_history(window) {
+        mm_sync::History::Days(days) => Some(i64::from(days)),
+        mm_sync::History::All => None,
+        // Only the newest page: never longer than the server, as far as can be said.
+        mm_sync::History::Off => return None,
+    };
+    let longer =
+        |server: Option<i64>| server.filter(|server| kept.is_none_or(|kept| kept > *server));
+    let deletes = match (longer(messages), longer(files)) {
+        (None, None) => return None,
+        (Some(messages), Some(files)) if messages == files => {
+            format!("messages and files after {}", plural(messages, "day"))
+        }
+        (Some(messages), Some(files)) => format!(
+            "messages after {} and files after {}",
+            plural(messages, "day"),
+            plural(files, "day")
+        ),
+        (Some(messages), None) => format!("messages after {}", plural(messages, "day")),
+        (None, Some(files)) => format!("files after {}", plural(files, "day")),
+    };
+    let keeps = match kept {
+        Some(days) => format!("for {}", plural(days, "day")),
+        None => "for good".to_owned(),
+    };
+    Some(format!(
+        "This server deletes {deletes}. MatterLite keeps its copies on this computer {keeps}, \
+         as History to keep offline says; check that this suits your organisation's policy."
+    ))
+}
+
+fn plural(count: i64, word: &str) -> String {
+    if count == 1 {
+        format!("1 {word}")
+    } else {
+        format!("{count} {word}s")
+    }
+}
+
 /// Download size limits in MB; 0 is none.
 const DOWNLOAD_LIMITS: [usize; 4] = [10, 100, 1024, 0];
 /// Attachment quotas in GB; 0 is none.
@@ -203,13 +297,15 @@ pub fn offline_page(app: &AppContext) -> Vec<Section> {
         },
         Section {
             title: "History",
-            rows: vec![
-                row(
-                    SettingKey::SyncHistory,
-                    "History to keep offline",
-                    "sync.history",
-                    choice(&HISTORY, settings.history.value()),
-                ),
+            rows: [row(
+                SettingKey::SyncHistory,
+                "History to keep offline",
+                "sync.history",
+                choice(&HISTORY, settings.history.value()),
+            )]
+            .into_iter()
+            .chain(server_retention(app, *settings.history.value()))
+            .chain([
                 row(
                     SettingKey::SyncBackfill,
                     "Chats with that history",
@@ -223,7 +319,8 @@ pub fn offline_page(app: &AppContext) -> Vec<Section> {
                     choice(&FORMER_CHATS, &former),
                 ),
                 days,
-            ],
+            ])
+            .collect(),
         },
         Section {
             title: "Attachments",

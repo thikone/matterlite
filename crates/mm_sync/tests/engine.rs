@@ -1487,3 +1487,85 @@ async fn a_smaller_attachment_quota_evicts_files_at_once() {
     }
     engine.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_smaller_history_window_prunes_the_store_and_the_cache() {
+    let server = server().await;
+    let dev = dev_channel();
+    // 100 posts in #dev, one every four days back from now: the whole history.
+    let now = now_ms();
+    let day = 24 * 60 * 60 * 1000;
+    let mut order = Vec::new();
+    let mut posts = serde_json::Map::new();
+    for i in 0..100i64 {
+        let id = format!("gen{i:023}");
+        let at = now - i * 4 * day;
+        posts.insert(
+            id.clone(),
+            json!({"id": id, "channel_id": dev, "user_id": ALICE, "message": format!("m{i}"),
+                   "create_at": at, "update_at": at}),
+        );
+        order.push(id);
+    }
+    let page = json!({"order": order, "posts": posts, "next_post_id": "", "prev_post_id": ""});
+    for route in [
+        format!("/api/v4/channels/{dev}/posts"),
+        format!("/api/v4/users/{ALICE}/channels/{dev}/posts/unread"),
+    ] {
+        Mock::given(method("GET"))
+            .and(path(route))
+            .respond_with(ResponseTemplate::new(200).set_body_json(page.clone()))
+            .with_priority(1)
+            .mount(&server)
+            .await;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let mut config = EngineConfig::new(
+        ServerUrl::parse(&server.uri()).unwrap(),
+        SessionToken::new("token"),
+        dir.path().to_owned(),
+    );
+    config.sync.history = mm_sync::History::All;
+    let engine = mm_sync::start(config.clone());
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let dev: ChannelId = dev.into();
+    engine.send(Command::OpenChannel(dev.clone()));
+    let in_dev = |store: &mm_store::Store| {
+        store
+            .posts
+            .values()
+            .filter(|post| post.channel_id == dev)
+            .count()
+    };
+    until_store(&engine, |store| in_dev(store) == 100).await;
+    assert_eq!(
+        mm_sync::prune_count(
+            &engine.store().read().unwrap(),
+            mm_sync::History::Days(30),
+            now
+        ),
+        40
+    );
+
+    // 30 days: the chat keeps its newest page (60 posts, 236 days), the rest goes.
+    let mut sync = config.sync.clone();
+    sync.history = mm_sync::History::Days(30);
+    engine.send(Command::SetSync(sync));
+    until_store(&engine, |store| in_dev(store) == 60).await;
+    let cache = account_dir(&server, dir.path()).join("cache.sqlite");
+    let deadline = std::time::Instant::now() + WAIT;
+    loop {
+        let mut reader = mm_cache::open_reader(&cache).unwrap();
+        let oldest = mm_cache::search(&mut reader, "m99", None, 10).unwrap();
+        let newest = mm_cache::search(&mut reader, "m59", None, 10).unwrap();
+        if oldest.is_empty() && !newest.is_empty() {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the cache wasn't pruned"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    engine.shutdown();
+}

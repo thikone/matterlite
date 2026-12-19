@@ -446,6 +446,26 @@ fn models_dir() -> Option<PathBuf> {
 
 /// `MATTERLITE_OFFLINE=1`: the cached account only, nothing sent to its server
 /// ([`mm_sync::EngineConfig::offline`]).
+impl Session {
+    /// How many cached messages a history window would remove, in every running account
+    /// (none offline, where nothing is pruned).
+    pub fn prune_count(&self, history: mm_sync::History) -> usize {
+        if offline() {
+            return 0;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
+        self.running
+            .iter()
+            .filter_map(|active| {
+                let store = active.engine.store().read().ok()?;
+                Some(mm_sync::prune_count(&store, history, now))
+            })
+            .sum()
+    }
+}
+
 /// The engines' sync settings from Settings → Offline & sync (the defaults without them).
 fn offline_sync_settings(app: &warpui::AppContext) -> mm_sync::SyncSettings {
     use crate::settings::OfflineSettings;

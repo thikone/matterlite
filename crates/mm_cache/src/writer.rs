@@ -24,6 +24,8 @@ enum Message {
     Ops(Vec<Op>),
     /// Answered once everything sent before it is committed.
     Flush(mpsc::SyncSender<Result<(), String>>),
+    /// Rebuilds the file once everything sent before it is committed.
+    Vacuum,
 }
 
 /// Sends ops to the writer thread. Clones share the thread; it ends (after writing what's
@@ -79,6 +81,14 @@ impl Writer {
         }
     }
 
+    /// Gives the space of deleted rows back to the disk (`VACUUM`) once everything sent so far
+    /// is committed: after much was pruned (MatterLite.md §8.3).
+    pub fn vacuum(&self) -> Result<(), CacheError> {
+        self.sender
+            .send(Message::Vacuum)
+            .map_err(|_| CacheError::WriterStopped)
+    }
+
     /// The last failed batch, for diagnostics.
     pub fn last_error(&self) -> Option<String> {
         self.last_error.lock().ok().and_then(|error| error.clone())
@@ -100,6 +110,7 @@ fn run(conn: &mut SqliteConnection, receiver: &Receiver<Message>, errors: &Mutex
     let mut pending: Vec<Op> = Vec::new();
     let mut flushes: Vec<mpsc::SyncSender<Result<(), String>>> = Vec::new();
     let mut deadline: Option<Instant> = None;
+    let mut vacuum = false;
     loop {
         let message = match deadline {
             None => receiver.recv().map_err(|_| RecvTimeoutError::Disconnected),
@@ -117,11 +128,15 @@ fn run(conn: &mut SqliteConnection, receiver: &Receiver<Message>, errors: &Mutex
                 flushes.push(reply);
                 false
             }
+            Ok(Message::Vacuum) => {
+                vacuum = true;
+                false
+            }
             Err(RecvTimeoutError::Timeout) => false,
             Err(RecvTimeoutError::Disconnected) => true,
         };
         let due = deadline.is_some_and(|deadline| Instant::now() >= deadline);
-        if pending.len() >= BATCH_OPS || due || !flushes.is_empty() || disconnected {
+        if pending.len() >= BATCH_OPS || due || !flushes.is_empty() || vacuum || disconnected {
             let result = if pending.is_empty() {
                 Ok(())
             } else {
@@ -138,6 +153,14 @@ fn run(conn: &mut SqliteConnection, receiver: &Receiver<Message>, errors: &Mutex
             deadline = None;
             for reply in flushes.drain(..) {
                 let _ = reply.send(result.clone());
+            }
+            if std::mem::take(&mut vacuum) {
+                use diesel::RunQueryDsl;
+                let started = Instant::now();
+                match diesel::sql_query("VACUUM").execute(conn) {
+                    Ok(_) => log::info!("cache: vacuumed in {:?}", started.elapsed()),
+                    Err(error) => log::warn!("cache: vacuum: {error}"),
+                }
             }
         }
         if disconnected {

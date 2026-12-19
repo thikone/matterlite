@@ -16,6 +16,7 @@ mod delta;
 mod items;
 mod names;
 mod notify;
+mod prune;
 mod reactions;
 mod search;
 mod sidebar;

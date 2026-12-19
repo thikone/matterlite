@@ -30,6 +30,9 @@ use crate::{
     SyncSettings, SyncStatus, UI_STATE_PREFIX,
 };
 
+/// Pruning this many messages or more vacuums the cache file (MatterLite.md §8.3).
+const VACUUM_AFTER: usize = 2000;
+
 /// Posts per page of the Activity lists (the webapp asks for 20 mentions, 60 saved).
 const ACTIVITY_PAGE: u32 = 60;
 /// Results of History's server search.
@@ -398,6 +401,8 @@ impl Engine {
             ));
             let _ = writer.send(ops);
         }
+        // History older than the window goes, with what was loaded beyond it last time.
+        self.prune_history().await;
         self.restore_outbox(outbox).await;
 
         // 3. Resume the saved event stream, or bootstrap.
@@ -3234,10 +3239,46 @@ impl Engine {
         if old.former_retention != settings.former_retention {
             self.purge_former_chats();
         }
+        if old.history != settings.history {
+            self.prune_history().await;
+        }
         if old.history != settings.history || old.backfill != settings.backfill {
             self.plan_eager();
         }
         self.emit_sync_status(true).await;
+    }
+
+    /// Local retention (MatterLite.md §8.3; M9 step 4b): history older than the window leaves
+    /// the store and the cache ([`mm_store::Store::prune_history`]); after much, the cache file
+    /// is vacuumed. Not offline, which leaves the cache as it is.
+    async fn prune_history(&mut self) {
+        if self.config.offline {
+            return;
+        }
+        let Some(before) = crate::history_cutoff(self.config.sync.history, now_ms()) else {
+            return;
+        };
+        let deltas = self
+            .store
+            .write()
+            .expect("store lock")
+            .prune_history(before, PAGE as usize);
+        let removed: usize = deltas
+            .iter()
+            .map(|delta| match delta {
+                StoreDelta::PostsRemoved(posts) => posts.len(),
+                _ => 0,
+            })
+            .sum();
+        if removed > 0 {
+            log::info!("cache: {removed} messages older than the history window removed");
+        }
+        self.emit_changes(deltas).await;
+        if removed >= VACUUM_AFTER
+            && let Some(writer) = &self.writer
+        {
+            let _ = writer.vacuum();
+        }
     }
 
     /// Files skipped for the old download settings that the new ones take: pending again.

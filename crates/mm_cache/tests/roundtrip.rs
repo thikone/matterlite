@@ -173,6 +173,27 @@ fn live_events_through_the_writer_persist() {
 }
 
 #[test]
+fn pruned_history_leaves_the_cache_as_it_leaves_the_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cache.sqlite");
+    let mut store = bootstrap();
+    let (mut cache, _) = Cache::open(&path).unwrap();
+    cache.apply(&snapshot_ops(&store)).unwrap();
+    let writer = cache.into_writer().unwrap();
+    let before = store.posts.len();
+    // Everything is older than the window: each chat keeps its newest two posts.
+    let deltas = store.prune_history(i64::MAX, 2);
+    assert!(store.posts.len() < before);
+    writer.send(ops_for(&store, &deltas)).unwrap();
+    writer.vacuum().unwrap();
+    writer.close().unwrap();
+
+    let (mut cache, _) = Cache::open(&path).unwrap();
+    let hydrated = cache.hydrate().unwrap().unwrap();
+    assert_same_view(&store, &hydrated);
+}
+
+#[test]
 fn search_finds_messages_files_and_attachments() {
     let dir = tempfile::tempdir().unwrap();
     let store = bootstrap();

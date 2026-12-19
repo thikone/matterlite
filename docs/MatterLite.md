@@ -648,13 +648,17 @@ started in `files` and moved to `file_texts` with M6 step 7.
 - **Local retention = the history backfill window** (§8.5). It's the single rule for how
   long messages stay in the cache, whatever the server's own retention policy (§8.7):
   - Posts inside the window are kept, including ones the server has since purged.
-  - Posts older than the window are pruned in the background, along with their
-    attachments, text index rows and FTS rows. Exceptions: **saved (flagged)** posts and
-    their files are always kept. Older posts fetched explicitly (scrolling back, search
-    results, permalinks) are kept for 7 days after last access, then pruned.
+  - Posts older than the window are pruned, along with their attachments, text index rows,
+    FTS rows and Sense vectors (M9 step 4b). It runs at start and when the window changes.
+    - A thread goes whole, once its newest post is older than the window.
+    - Kept whatever their age: **saved (flagged)** posts and their threads, and each chat's
+      newest page (so a quiet chat isn't fetched again).
+    - Older posts fetched explicitly (scrolling back, search results, permalinks) stay until
+      the next start. (Planned as "7 days after last access"; no access time is kept.)
   - "All history" never prunes by age; only the attachment quota (bytes) applies.
-  - Shrinking the window asks for confirmation and shows how much would be deleted.
-  - Vacuum occasionally.
+  - Shrinking the window on the Settings page asks for confirmation and shows how many
+    messages would be deleted.
+  - The cache file is vacuumed after a prune of 2,000 messages or more.
 - Writes are batched (e.g. every 250 ms or 200 rows) on the writer thread. Eager sync
   writes a lot, so FTS inserts happen in the same batches.
 - The cache is **rebuildable**: on migration failure or corruption, rename it aside

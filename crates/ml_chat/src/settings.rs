@@ -355,7 +355,7 @@ pub mod offline {
             supported_platforms: SupportedPlatforms::ALL,
             private: false,
             toml_path: "sync.history",
-            description: "How far back each chat's history is fetched in the background, so it can be read and searched offline.",
+            description: "How far back each chat's history is fetched in the background, so it can be read and searched offline. Older messages leave this computer, except saved ones and each chat's newest page.",
         },
         backfill: SyncBackfill {
             type: BackfillChats,
@@ -427,9 +427,21 @@ pub mod offline {
     const MB: u64 = 1 << 20;
     const GB: u64 = 1 << 30;
 
+    /// The engine's history window.
+    pub fn engine_history(window: HistoryWindow) -> mm_sync::History {
+        use mm_sync::History;
+        match window {
+            HistoryWindow::RecentOnly => History::Off,
+            HistoryWindow::Month => History::Days(30),
+            HistoryWindow::HalfYear => History::Days(180),
+            HistoryWindow::Year => History::Days(365),
+            HistoryWindow::All => History::All,
+        }
+    }
+
     /// What the engines run with.
     pub fn sync_settings(settings: &OfflineSettings) -> mm_sync::SyncSettings {
-        use mm_sync::{AutoDownload, Backfill, History, Rate};
+        use mm_sync::{AutoDownload, Backfill, Rate};
         let defaults = mm_sync::SyncSettings::default();
         mm_sync::SyncSettings {
             rate: match settings.request_rate.value() {
@@ -437,13 +449,7 @@ pub mod offline {
                 RequestRate::Normal => Rate::NORMAL,
                 RequestRate::Fast => Rate::FAST,
             },
-            history: match settings.history.value() {
-                HistoryWindow::RecentOnly => History::Off,
-                HistoryWindow::Month => History::Days(30),
-                HistoryWindow::HalfYear => History::Days(180),
-                HistoryWindow::Year => History::Days(365),
-                HistoryWindow::All => History::All,
-            },
+            history: engine_history(*settings.history.value()),
             backfill: match settings.backfill.value() {
                 BackfillChats::All => Backfill::All,
                 BackfillChats::FavoritesAndDirect => Backfill::FavoritesAndDirect,
