@@ -287,6 +287,18 @@ fn authors_and_the_render_context() {
             .unwrap(),
     ]);
     let normal: Post = serde_json::from_value(json!({"user_id": "bob"})).unwrap();
+    // The status on the picture: offline until known, none with the setting off.
+    assert_eq!(
+        author(&store, &normal).presence,
+        Some(crate::chats::Presence::Offline)
+    );
+    store.set_preferences(vec![mm_model::Preference {
+        user_id: store.me.clone(),
+        category: "display_settings".into(),
+        name: "availability_status_on_posts".into(),
+        value: "false".into(),
+    }]);
+    assert_eq!(author(&store, &normal).presence, None);
     let author = author(&store, &normal);
     assert_eq!(author.name, "bob");
     assert_eq!(author.initials, "BS");

@@ -623,6 +623,9 @@ pub struct Author {
     /// The profile picture to show (none for webhook posts with their own name).
     pub picture: Option<ImageKey>,
     pub initials: String,
+    /// The author's status on the picture (`display_settings/availability_status_on_posts`,
+    /// M9 step 3c); none for bots, webhooks and with the setting off.
+    pub presence: Option<crate::chats::Presence>,
 }
 
 /// A post only I see: a slash command's reply, or the server's notice
@@ -637,6 +640,7 @@ pub fn author(store: &Store, post: &Post) -> Author {
             bot: false,
             picture: None,
             initials: "S".to_owned(),
+            presence: None,
         };
     }
     let user = store.users.get(&post.user_id);
@@ -659,9 +663,24 @@ pub fn author(store: &Store, post: &Post) -> Author {
         (None, Some(user)) => store.name_format().display(user),
         (None, None) => "Someone".to_owned(),
     };
+    let bot = from_webhook || user.is_some_and(|user| user.is_bot);
+    let presence = user
+        .filter(|_| {
+            !bot && store.preference("display_settings", "availability_status_on_posts")
+                != Some("false")
+        })
+        .map(|user| {
+            crate::chats::Presence::from_status(
+                store
+                    .statuses
+                    .get(&user.id)
+                    .map(|status| status.status.as_str()),
+            )
+        });
     Author {
         initials: initials(user.map(Arc::as_ref), &name),
-        bot: from_webhook || user.is_some_and(|user| user.is_bot),
+        bot,
+        presence,
         picture: user
             .filter(|_| override_name.is_none())
             .map(|user| ImageKey::Avatar {
@@ -772,6 +791,10 @@ pub struct ChatLookup {
     mention_keys: Vec<String>,
     channel_mentions_notify: bool,
     custom_url_schemes: Vec<String>,
+    /// Off: posts show as typed (`advanced_settings/formatting`).
+    plain: bool,
+    /// Emoticons stay text (`display_settings/render_emoticons_as_emoji`).
+    no_emoticons: bool,
 }
 
 impl ChatLookup {
@@ -809,6 +832,9 @@ impl ChatLookup {
                 .collect(),
             emoji: store.emoji.keys().cloned().collect(),
             channel_mentions_notify: true,
+            plain: store.preference("advanced_settings", "formatting") == Some("false"),
+            no_emoticons: store.preference("display_settings", "render_emoticons_as_emoji")
+                == Some("false"),
             ..Self::default()
         };
         if let Some(me) = store.users.get(&store.me) {
@@ -891,6 +917,8 @@ impl ChatLookup {
         context.mention_keys = self.mention_keys.clone();
         context.channel_mentions_notify = self.channel_mentions_notify;
         context.custom_url_schemes = self.custom_url_schemes.clone();
+        context.formatting = !self.plain;
+        context.emoticons = !self.no_emoticons;
         context
     }
 

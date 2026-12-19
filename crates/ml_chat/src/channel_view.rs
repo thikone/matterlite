@@ -311,6 +311,8 @@ enum RowData {
 }
 
 struct PostData {
+    /// Quick reactions in the toolbar (my recent emoji), when I may react.
+    quick_reactions: Vec<String>,
     post: Arc<Post>,
     consecutive: bool,
     pending: Option<Pending>,
@@ -1173,6 +1175,8 @@ impl ChannelView {
                             self.lookup_dirty = true;
                         }
                     }
+                    // The status on an author's picture.
+                    StoreDelta::StatusChanged(user) => rows |= self.shows_user(user),
                     StoreDelta::UserChanged(user) => {
                         // A DM's or GM's name is a member's.
                         header = true;
@@ -1714,6 +1718,10 @@ impl ChannelView {
             },
         );
         self.update_map(&store, ctx);
+        // `advanced_settings/unread_scroll_position` (M9 step 3c): an unread chat opens at its
+        // newest message instead of the "New messages" line.
+        let from_newest = store.preference("advanced_settings", "unread_scroll_position")
+            == Some("start_from_newest");
         drop(store);
         self.request_images(wanted, ctx);
         self.request_file_images(wanted_files, ctx);
@@ -1734,7 +1742,9 @@ impl ChannelView {
         chat.list.set_rows(keys);
         if chat.jump_to_new {
             let has_line = data.iter().any(|row| matches!(row, RowData::NewMessages));
-            if has_line {
+            if has_line && from_newest {
+                chat.jump_to_new = false;
+            } else if has_line {
                 chat.list
                     .scroll_to(timeline::RowKey::NewMessages, NEW_LINE_OFFSET);
                 chat.jump_to_new = false;
@@ -2341,6 +2351,21 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
     let link_previews = store.config.get("EnableLinkPreviews") == Some("true")
         && store.preference("display_settings", "link_previews") != Some("false");
     let collapsed = store.preference("display_settings", "collapse_previews") == Some("true");
+    // Quick reactions: three of my recent emoji in a chat, one in the narrower thread panel.
+    let quick: Vec<String> =
+        if store.preference("display_settings", "one_click_reactions_enabled") == Some("false") {
+            Vec::new()
+        } else {
+            store
+                .recent_emojis()
+                .into_iter()
+                .take(if in_thread {
+                    1
+                } else {
+                    crate::post_menu::MAX_QUICK_REACTIONS
+                })
+                .collect()
+        };
     let mut custom_emoji = CustomEmoji::new();
     let mut data = Vec::with_capacity(rows.len());
     let mut keys = Vec::with_capacity(rows.len());
@@ -2425,7 +2450,8 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                     .collect();
                 let names = custom_emoji_names(&post.message)
                     .into_iter()
-                    .chain(reacted.iter().map(String::as_str));
+                    .chain(reacted.iter().map(String::as_str))
+                    .chain(quick.iter().map(String::as_str));
                 for name in names {
                     if let Some(emoji) = store.emoji.get(name) {
                         let key = ImageKey::Emoji(emoji.id.clone());
@@ -2522,6 +2548,14 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                     },
                     is_reply: !crt && !post.is_root() && !in_thread,
                     actions: store.post_actions(&post.id, now),
+                    quick_reactions: {
+                        let actions = store.post_actions(&post.id, now);
+                        if actions.emoji_picker && actions.react && !post.is_system() {
+                            quick.clone()
+                        } else {
+                            Vec::new()
+                        }
+                    },
                     post: post.clone(),
                     consecutive: *consecutive,
                     pending: *pending,
@@ -2532,6 +2566,8 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                     post_data.consecutive,
                     post_data.pending.map(|pending| pending == Pending::Failed),
                     &post_data.author.name,
+                    format!("{:?}", post_data.author.presence),
+                    &post_data.quick_reactions,
                     &post_data.reactions,
                     &post_data.files,
                     post_data.replies,
@@ -2602,12 +2638,15 @@ struct RowStyle {
     muted: ColorU,
     border: ColorU,
     error: ColorU,
+    /// The chat's background (the ring around a status dot).
+    background: ColorU,
 }
 
 fn row_style(appearance: &Appearance) -> RowStyle {
     let chat = appearance.theme().chat();
     let palette = Palette::of(appearance);
     RowStyle {
+        background: appearance.theme().background().into_solid(),
         font: palette.font,
         size: palette.size,
         text: palette.text,
@@ -2841,6 +2880,16 @@ fn render_row_content(
                             reply: data.actions.reply && !state.thread,
                             menu_open,
                             picker_open,
+                            quick: data
+                                .quick_reactions
+                                .iter()
+                                .map(|name| {
+                                    (
+                                        name.clone(),
+                                        emoji_element(name, &shared.custom_emoji, 18., style),
+                                    )
+                                })
+                                .collect(),
                         },
                         appearance,
                     ),
@@ -3216,6 +3265,36 @@ fn edit_box(
 
 /// A reaction chip: the emoji and its count, marked when one is mine; a click adds or
 /// removes mine, hovering shows who reacted.
+/// An emoji by name at `side` pixels, or `:name:` when it has no image.
+fn emoji_element(
+    name: &str,
+    custom: &CustomEmoji,
+    side: f32,
+    style: &RowStyle,
+) -> Box<dyn Element> {
+    let emoji = match mm_emoji::by_name(name) {
+        Some(emoji) => EmojiRef::System {
+            name: name.to_owned(),
+            image: emoji.image(),
+        },
+        None => EmojiRef::Custom {
+            name: name.to_owned(),
+        },
+    };
+    emoji_image(&emoji, custom)
+        .map(|image| {
+            ConstrainedBox::new(image)
+                .with_width(side)
+                .with_height(side)
+                .finish()
+        })
+        .unwrap_or_else(|| {
+            Text::new_inline(format!(":{name}:"), style.font, style.size - 2.)
+                .with_color(style.text)
+                .finish()
+        })
+}
+
 fn reaction_chip(
     shared: &Shared,
     style: &RowStyle,
@@ -3226,25 +3305,7 @@ fn reaction_chip(
 ) -> Box<dyn Element> {
     let small = style.size - 2.;
     let name = &chip.name;
-    let emoji = match mm_emoji::by_name(name) {
-        Some(emoji) => EmojiRef::System {
-            name: name.clone(),
-            image: emoji.image(),
-        },
-        None => EmojiRef::Custom { name: name.clone() },
-    };
-    let image = emoji_image(&emoji, &shared.custom_emoji)
-        .map(|image| {
-            ConstrainedBox::new(image)
-                .with_width(side)
-                .with_height(side)
-                .finish()
-        })
-        .unwrap_or_else(|| {
-            Text::new_inline(format!(":{name}:"), style.font, small)
-                .with_color(style.text)
-                .finish()
-        });
+    let image = emoji_element(name, &shared.custom_emoji, side, style);
     let clickable = if chip.mine {
         data.actions.unreact
     } else {
@@ -3468,11 +3529,53 @@ fn avatar(author: &Author, path: Option<&PathBuf>, style: &RowStyle) -> Box<dyn 
         .with_corner_radius(round)
         .finish(),
     };
-    ConstrainedBox::new(element)
+    let picture = ConstrainedBox::new(element)
         .with_width(AVATAR)
         .with_height(AVATAR)
+        .finish();
+    let Some(presence) = author.presence else {
+        return picture;
+    };
+    // The status at the picture's lower right, ringed with the background, as the webapp's.
+    let dot = |fill: Option<ColorU>| {
+        let mut inner = Container::new(Empty::new().finish())
+            .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)));
+        inner = match fill {
+            Some(color) => inner.with_background_color(color),
+            None => inner.with_border(Border::all(1.5).with_border_color(style.muted)),
+        };
+        Container::new(
+            ConstrainedBox::new(inner.finish())
+                .with_width(STATUS_DOT)
+                .with_height(STATUS_DOT)
+                .finish(),
+        )
+        .with_uniform_padding(2.)
+        .with_background_color(style.background)
+        .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
         .finish()
+    };
+    let dot = match presence {
+        crate::chats::Presence::Online => dot(Some(style.chat.online)),
+        crate::chats::Presence::Away => dot(Some(style.chat.away)),
+        crate::chats::Presence::Dnd => dot(Some(style.chat.dnd)),
+        crate::chats::Presence::Offline => dot(None),
+    };
+    let mut stack = Stack::new().with_child(picture);
+    stack.add_positioned_child(
+        dot,
+        warpui::elements::OffsetPositioning::offset_from_parent(
+            pathfinder_geometry::vector::vec2f(3., 3.),
+            warpui::elements::ParentOffsetBounds::ParentByPosition,
+            warpui::elements::ParentAnchor::BottomRight,
+            warpui::elements::ChildAnchor::BottomRight,
+        ),
+    );
+    stack.finish()
 }
+
+/// The status dot on a post's picture.
+const STATUS_DOT: f32 = 8.;
 
 impl Entity for ChannelView {
     type Event = ChannelEvent;

@@ -172,6 +172,24 @@ pub(crate) fn display_sections(store: &Store) -> Vec<Section> {
         names.enabled = !locked;
         messages.push(names);
 
+        messages.push(row(
+            SettingKey::AvailabilityOnPosts,
+            "Show availability on profile pictures",
+            "A status dot on the pictures in the chat: online, away, do not disturb or offline.",
+            Control::Toggle(flag(store, DISPLAY, "availability_status_on_posts", true)),
+        ));
+        messages.push(row(
+            SettingKey::QuickReactions,
+            "Quick reactions",
+            "Your recently used reactions next to a message's React button, one click away.",
+            Control::Toggle(flag(store, DISPLAY, "one_click_reactions_enabled", true)),
+        ));
+        messages.push(row(
+            SettingKey::EmoticonsAsEmoji,
+            "Render emoticons as emoji",
+            "Text emoticons such as :) and :D show as emoji.",
+            Control::Toggle(flag(store, DISPLAY, "render_emoticons_as_emoji", true)),
+        ));
         let mut previews = Vec::new();
         if store.config.get("EnableLinkPreviews") == Some("true") {
             previews.push(row(
@@ -198,6 +216,10 @@ pub(crate) fn display_sections(store: &Store) -> Vec<Section> {
             Section {
                 title: "Previews",
                 rows: previews,
+            },
+            Section {
+                title: "Timezone",
+                rows: timezone_rows(store),
             },
         ]
     }
@@ -274,9 +296,135 @@ pub(crate) fn advanced_sections(store: &Store) -> Vec<Section> {
                      shown.",
                     Control::Toggle(store.show_join_leave()),
                 ),
+                row(
+                    SettingKey::PostFormatting,
+                    "Post formatting",
+                    "When on, messages are formatted: links, emoji, styles and line breaks. Off, \
+                     they show as typed.",
+                    Control::Toggle(flag(store, ADVANCED, "formatting", true)),
+                ),
+                row(
+                    SettingKey::UnreadScrollPosition,
+                    "Scroll position in an unread chat",
+                    "Where a chat with unread messages opens. It is marked read either way.",
+                    choice(
+                        &SCROLL_POSITIONS,
+                        usize::from(
+                            store.preference(ADVANCED, "unread_scroll_position")
+                                == Some("start_from_newest"),
+                        ),
+                    ),
+                ),
             ],
         }]
     }
+}
+
+const SCROLL_POSITIONS: [&str; 2] = ["Where I left off", "At the newest message"];
+
+/// A true/false preference with its default.
+fn flag(store: &Store, category: &str, name: &str, default: bool) -> bool {
+    match store.preference(category, name) {
+        Some(value) => value == "true",
+        None => default,
+    }
+}
+
+/// This computer's timezone, by its IANA name (none if the system's isn't one).
+pub(crate) fn computer_timezone() -> Option<String> {
+    iana_time_zone::get_timezone()
+        .ok()
+        .filter(|name| name.parse::<chrono_tz::Tz>().is_ok())
+}
+
+/// My timezone settings (`User.timezone`).
+fn my_timezone(store: &Store) -> std::collections::HashMap<String, String> {
+    store
+        .users
+        .get(&store.me)
+        .map(|me| me.timezone.clone())
+        .unwrap_or_default()
+}
+
+fn timezone_rows(store: &Store) -> Vec<Row> {
+    let timezone = my_timezone(store);
+    let automatic = timezone.get("useAutomaticTimezone").map(String::as_str) != Some("false");
+    let computer = computer_timezone().unwrap_or_else(|| "this computer's".to_owned());
+    let mut manual = row(
+        SettingKey::ManualTimezone,
+        "Timezone",
+        "An IANA name such as Europe/Berlin or America/New_York; another name isn't saved. \
+         Press Enter to save.",
+        Control::Text {
+            value: timezone.get("manualTimezone").cloned().unwrap_or_default(),
+            placeholder: placeholder(SettingKey::ManualTimezone),
+        },
+    );
+    manual.enabled = !automatic;
+    vec![
+        Row {
+            description: format!(
+                "Times and dates follow this computer's timezone ({computer}). It is saved to \
+                 your account too, for email and reminders."
+            ),
+            ..row(
+                SettingKey::AutomaticTimezone,
+                "Automatic",
+                "",
+                Control::Toggle(automatic),
+            )
+        },
+        manual,
+    ]
+}
+
+/// The timezone a change saves (none if it changes nothing).
+fn timezone_change(
+    store: &Store,
+    automatic: bool,
+    manual: Option<&str>,
+) -> Option<std::collections::HashMap<String, String>> {
+    let mut timezone = my_timezone(store);
+    let before = timezone.clone();
+    timezone.insert("useAutomaticTimezone".to_owned(), automatic.to_string());
+    if automatic {
+        if let Some(computer) = computer_timezone() {
+            timezone.insert("automaticTimezone".to_owned(), computer);
+        }
+    } else {
+        let manual = manual
+            .map(str::to_owned)
+            .or_else(|| {
+                timezone
+                    .get("manualTimezone")
+                    .cloned()
+                    .filter(|m| !m.is_empty())
+            })
+            // Times don't jump: the manual zone starts as the automatic one.
+            .or_else(|| timezone.get("automaticTimezone").cloned())
+            .or_else(computer_timezone)
+            .unwrap_or_default();
+        timezone.insert("manualTimezone".to_owned(), manual);
+    }
+    (timezone != before).then_some(timezone)
+}
+
+/// Keeps the automatic timezone this computer's, as the webapp keeps it the browser's
+/// (`autoUpdateTimezone`): what to save at start, if anything.
+pub(crate) fn automatic_timezone_update(
+    store: &Store,
+) -> Option<std::collections::HashMap<String, String>> {
+    let timezone = my_timezone(store);
+    if timezone.get("useAutomaticTimezone").map(String::as_str) != Some("true") {
+        return None;
+    }
+    let computer = computer_timezone()?;
+    if timezone.get("automaticTimezone") == Some(&computer) {
+        return None;
+    }
+    let mut timezone = timezone;
+    timezone.insert("automaticTimezone".to_owned(), computer);
+    Some(timezone)
 }
 
 /// What an account setting's change saves.
@@ -285,6 +433,8 @@ pub(crate) struct AccountChange {
     pub preferences: Vec<Preference>,
     /// My notification settings (`notify_props`).
     pub notify_props: Vec<(String, String)>,
+    /// My timezone, whole.
+    pub timezone: Option<std::collections::HashMap<String, String>>,
     pub test_notification: bool,
 }
 
@@ -315,6 +465,13 @@ fn is_account_key(key: SettingKey) -> bool {
             | SettingKey::AutoReply
             | SettingKey::AutoReplyMessage
             | SettingKey::TestNotification
+            | SettingKey::AvailabilityOnPosts
+            | SettingKey::QuickReactions
+            | SettingKey::EmoticonsAsEmoji
+            | SettingKey::PostFormatting
+            | SettingKey::UnreadScrollPosition
+            | SettingKey::AutomaticTimezone
+            | SettingKey::ManualTimezone
     )
 }
 
@@ -342,15 +499,9 @@ pub(crate) fn set_text(key: SettingKey, text: &str, app: &mut AppContext) {
     let Some(store) = session.store().and_then(|store| store.read().ok()) else {
         return;
     };
-    let props = text_props(key, text, &store);
+    let change = text_change(key, text, &store);
     drop(store);
-    send(
-        session,
-        AccountChange {
-            notify_props: props,
-            ..AccountChange::default()
-        },
-    );
+    send(session, change);
 }
 
 fn send(session: &Session, change: AccountChange) {
@@ -359,6 +510,9 @@ fn send(session: &Session, change: AccountChange) {
     }
     if !change.notify_props.is_empty() {
         session.send(Command::SetNotifyProps(change.notify_props));
+    }
+    if let Some(timezone) = change.timezone {
+        session.send(Command::SetTimezone(timezone));
     }
     if change.test_notification {
         session.send(Command::SendTestNotification);
@@ -373,7 +527,40 @@ pub(crate) fn changes_for(key: SettingKey, change: Change, store: &Store) -> Opt
             ..AccountChange::default()
         });
     }
+    if let (SettingKey::AutomaticTimezone, Change::Toggle) = (key, change) {
+        let automatic = my_timezone(store)
+            .get("useAutomaticTimezone")
+            .map(String::as_str)
+            != Some("false");
+        return Some(AccountChange {
+            timezone: timezone_change(store, !automatic, None),
+            ..AccountChange::default()
+        });
+    }
     notify_changes_for(key, change, store)
+}
+
+/// What a text setting's new text saves.
+pub(crate) fn text_change(key: SettingKey, text: &str, store: &Store) -> AccountChange {
+    if key == SettingKey::ManualTimezone {
+        let name = text.trim();
+        // The field is greyed out while the timezone is automatic.
+        let automatic = my_timezone(store)
+            .get("useAutomaticTimezone")
+            .map(String::as_str)
+            != Some("false");
+        if automatic || name.parse::<chrono_tz::Tz>().is_err() {
+            return AccountChange::default();
+        }
+        return AccountChange {
+            timezone: timezone_change(store, false, Some(name)),
+            ..AccountChange::default()
+        };
+    }
+    AccountChange {
+        notify_props: text_props(key, text, store),
+        ..AccountChange::default()
+    }
 }
 
 /// The preferences a change saves (none if it saves nothing); `None` if `key` isn't an
@@ -435,6 +622,36 @@ pub(crate) fn preferences_for(
                 (ADVANCED, "code_block_ctrl_enter", code.to_string()),
             ]
         }
+        (SettingKey::AvailabilityOnPosts, Change::Toggle) => vec![(
+            DISPLAY,
+            "availability_status_on_posts",
+            toggled(flag(store, DISPLAY, "availability_status_on_posts", true)).to_owned(),
+        )],
+        (SettingKey::QuickReactions, Change::Toggle) => vec![(
+            DISPLAY,
+            "one_click_reactions_enabled",
+            toggled(flag(store, DISPLAY, "one_click_reactions_enabled", true)).to_owned(),
+        )],
+        (SettingKey::EmoticonsAsEmoji, Change::Toggle) => vec![(
+            DISPLAY,
+            "render_emoticons_as_emoji",
+            toggled(flag(store, DISPLAY, "render_emoticons_as_emoji", true)).to_owned(),
+        )],
+        (SettingKey::PostFormatting, Change::Toggle) => vec![(
+            ADVANCED,
+            "formatting",
+            toggled(flag(store, ADVANCED, "formatting", true)).to_owned(),
+        )],
+        (SettingKey::UnreadScrollPosition, Change::Choose(index)) => vec![(
+            ADVANCED,
+            "unread_scroll_position",
+            if index == 1 {
+                "start_from_newest"
+            } else {
+                "start_from_left_off"
+            }
+            .to_owned(),
+        )],
         (SettingKey::JoinLeave, Change::Toggle) => vec![(
             ADVANCED,
             "join_leave",
@@ -536,15 +753,17 @@ pub(crate) fn placeholder(key: SettingKey) -> &'static str {
         SettingKey::MentionKeywords => "e.g. release, outage",
         SettingKey::HighlightKeywords => "e.g. invoice, deploy",
         SettingKey::AutoReplyMessage => DEFAULT_AUTO_REPLY,
+        SettingKey::ManualTimezone => "e.g. Europe/Berlin",
         _ => "",
     }
 }
 
 /// The text settings: each has a text field in the view.
-pub(crate) const TEXT_KEYS: [SettingKey; 3] = [
+pub(crate) const TEXT_KEYS: [SettingKey; 4] = [
     SettingKey::MentionKeywords,
     SettingKey::HighlightKeywords,
     SettingKey::AutoReplyMessage,
+    SettingKey::ManualTimezone,
 ];
 
 /// The email intervals offered: all with batching, else immediately or never.
@@ -855,7 +1074,7 @@ fn notify_changes_for(key: SettingKey, change: Change, store: &Store) -> Option<
                     name: "email_interval".to_owned(),
                     value: interval.to_string(),
                 }],
-                test_notification: false,
+                ..AccountChange::default()
             });
         }
         (SettingKey::TestNotification, Change::Press) => {

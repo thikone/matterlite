@@ -1367,3 +1367,41 @@ async fn notification_settings_are_saved_whole_and_per_channel() {
     );
     engine.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_timezone_is_saved_with_a_patch_and_shown_at_once() {
+    let server = server().await;
+    let me: Value = serde_json::from_str(captured!("user_me.json")).unwrap();
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/users/me/patch"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&me))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let timezone: std::collections::HashMap<String, String> = [
+        ("useAutomaticTimezone", "false"),
+        ("automaticTimezone", ""),
+        ("manualTimezone", "Europe/Berlin"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.to_owned(), v.to_owned()))
+    .collect();
+    engine.send(Command::SetTimezone(timezone.clone()));
+    until_store(&engine, |store| store.users[ALICE].timezone == timezone).await;
+    let patch = loop {
+        let requests = server.received_requests().await.unwrap();
+        if let Some(patch) = requests
+            .into_iter()
+            .find(|r| r.url.path() == "/api/v4/users/me/patch")
+        {
+            break patch;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let body: Value = serde_json::from_slice(&patch.body).unwrap();
+    assert_eq!(body["timezone"]["manualTimezone"], "Europe/Berlin");
+    assert!(body.get("notify_props").is_none(), "only the timezone");
+    engine.shutdown();
+}

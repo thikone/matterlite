@@ -1806,6 +1806,7 @@ impl Engine {
             }
             Command::SavePreferences(preferences) => self.save_preferences(preferences).await,
             Command::SetNotifyProps(props) => self.set_notify_props(props).await,
+            Command::SetTimezone(timezone) => self.set_timezone(timezone).await,
             Command::SetChannelNotifyProps { channel, props } => {
                 self.set_channel_notify_props(channel, props).await
             }
@@ -2245,6 +2246,37 @@ impl Engine {
                 self.request_failed("Saving your notification settings", &error)
                     .await;
             }
+        }
+    }
+
+    /// My timezone, shown at once and saved; put back if the server refuses.
+    async fn set_timezone(&mut self, timezone: HashMap<String, String>) {
+        let before = {
+            let store = self.store.read().expect("store lock");
+            let Some(me) = store.users.get(&store.me) else {
+                return;
+            };
+            me.timezone.clone()
+        };
+        let deltas = self
+            .store
+            .write()
+            .expect("store lock")
+            .set_my_timezone(timezone.clone());
+        self.emit_changes(deltas).await;
+        self.limiter.acquire().await;
+        if let Err(error) = self
+            .client
+            .patch_me(&serde_json::json!({ "timezone": timezone }))
+            .await
+        {
+            let deltas = self
+                .store
+                .write()
+                .expect("store lock")
+                .set_my_timezone(before);
+            self.emit_changes(deltas).await;
+            self.request_failed("Saving your timezone", &error).await;
         }
     }
 

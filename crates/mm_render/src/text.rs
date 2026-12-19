@@ -34,7 +34,7 @@ pub(crate) fn format(text: &str, style: Style, context: &Context, out: &mut Vec<
                 ':' => shortcode(rest, context),
                 _ => None,
             }
-            .or_else(|| emoticon(rest))
+            .or_else(|| context.emoticons.then(|| emoticon(rest)).flatten())
         } else {
             None
         }

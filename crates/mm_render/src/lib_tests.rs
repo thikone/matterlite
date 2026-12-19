@@ -361,3 +361,47 @@ fn search_words_are_highlighted_as_whole_words() {
         .collect();
     assert_eq!(highlighted, vec!["Deploying"]);
 }
+
+#[test]
+fn without_formatting_a_post_is_its_text_and_emoticons_can_stay_text() {
+    let post: Post = serde_json::from_value(json!({
+        "id": "p", "channel_id": "c", "user_id": "u",
+        "message": "**bold** @alice :)\nsecond line",
+    }))
+    .unwrap();
+    let off = Context {
+        formatting: false,
+        ..context()
+    };
+    let doc = render_post(&post, &off);
+    let [Block::Paragraph(spans)] = doc.blocks.as_slice() else {
+        panic!("one paragraph: {:?}", doc.blocks);
+    };
+    let texts: Vec<(&str, bool)> = spans
+        .iter()
+        .map(|span| (span.text.as_str(), span.kind == SpanKind::LineBreak))
+        .collect();
+    assert_eq!(
+        texts,
+        [
+            ("**bold** @alice :)", false),
+            ("\n", true),
+            ("second line", false)
+        ]
+    );
+    // Formatted, `:)` is an emoji unless emoticons are off.
+    let smiley = |emoticons: bool| {
+        let context = Context {
+            emoticons,
+            ..context()
+        };
+        match render("hi :)", &context).blocks.as_slice() {
+            [Block::Paragraph(spans)] => spans
+                .iter()
+                .any(|span| matches!(span.kind, SpanKind::Emoji(_))),
+            other => panic!("{other:?}"),
+        }
+    };
+    assert!(smiley(true));
+    assert!(!smiley(false));
+}

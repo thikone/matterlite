@@ -410,6 +410,8 @@ pub enum Command {
         channel: ChannelId,
         props: Vec<(String, String)>,
     },
+    /// Sets my timezone (M9 step 3c), the same way: `PUT /users/me/patch`.
+    SetTimezone(std::collections::HashMap<String, String>),
     /// Asks the server for a test notification (`POST /notifications/test`).
     SendTestNotification,
     /// Mutes or unmutes a channel for me (`mark_unread`).

@@ -180,6 +180,13 @@ pub enum SettingKey {
     AutoReply,
     AutoReplyMessage,
     TestNotification,
+    AvailabilityOnPosts,
+    QuickReactions,
+    EmoticonsAsEmoji,
+    AutomaticTimezone,
+    ManualTimezone,
+    PostFormatting,
+    UnreadScrollPosition,
 }
 
 /// The control at a row's right.

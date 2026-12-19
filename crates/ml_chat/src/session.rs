@@ -1253,6 +1253,20 @@ impl Session {
             return;
         };
         self.note_seen(index, &event, ctx);
+        // The automatic timezone is this computer's, as the webapp keeps it the browser's.
+        if matches!(event, Event::Ready { .. }) {
+            let active = &self.running[index];
+            let update = active
+                .engine
+                .store()
+                .read()
+                .ok()
+                .and_then(|store| crate::settings_account::automatic_timezone_update(&store));
+            if let Some(timezone) = update {
+                log::info!("timezone: the automatic one is set to this computer's");
+                active.engine.send(Command::SetTimezone(timezone));
+            }
+        }
         if index > 0 || self.adding {
             self.on_background_event(index, event, ctx);
             return;

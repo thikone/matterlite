@@ -65,7 +65,12 @@ fn the_display_page_shows_what_the_server_allows() {
         [
             SettingKey::Clock,
             SettingKey::TeammateNames,
-            SettingKey::ImagePreviews
+            SettingKey::AvailabilityOnPosts,
+            SettingKey::QuickReactions,
+            SettingKey::EmoticonsAsEmoji,
+            SettingKey::ImagePreviews,
+            SettingKey::AutomaticTimezone,
+            SettingKey::ManualTimezone,
         ]
     );
     let full = store(
@@ -80,8 +85,13 @@ fn the_display_page_shows_what_the_server_allows() {
             SettingKey::ThreadedDiscussions,
             SettingKey::Clock,
             SettingKey::TeammateNames,
+            SettingKey::AvailabilityOnPosts,
+            SettingKey::QuickReactions,
+            SettingKey::EmoticonsAsEmoji,
             SettingKey::LinkPreviews,
-            SettingKey::ImagePreviews
+            SettingKey::ImagePreviews,
+            SettingKey::AutomaticTimezone,
+            SettingKey::ManualTimezone,
         ]
     );
     assert_eq!(
@@ -354,4 +364,117 @@ fn keywords_are_saved_trimmed_once_each_and_the_username_kept() {
         text_props(SettingKey::AutoReplyMessage, "  ", &store),
         props(&[("auto_responder_message", DEFAULT_AUTO_REPLY)])
     );
+}
+
+#[test]
+fn the_webapps_display_and_advanced_switches_save_their_preferences() {
+    let store = store(
+        json!({}),
+        &[("display_settings", "render_emoticons_as_emoji", "false")],
+    );
+    let display = display_sections(&store);
+    // On by default, as in the webapp; a saved value wins.
+    assert_eq!(
+        control(&display, SettingKey::QuickReactions),
+        Control::Toggle(true)
+    );
+    assert_eq!(
+        control(&display, SettingKey::EmoticonsAsEmoji),
+        Control::Toggle(false)
+    );
+    assert_eq!(
+        saved(SettingKey::AvailabilityOnPosts, Change::Toggle, &store),
+        [pref(
+            "display_settings",
+            "availability_status_on_posts",
+            "false"
+        )]
+    );
+    assert_eq!(
+        saved(SettingKey::QuickReactions, Change::Toggle, &store),
+        [pref(
+            "display_settings",
+            "one_click_reactions_enabled",
+            "false"
+        )]
+    );
+    assert_eq!(
+        saved(SettingKey::EmoticonsAsEmoji, Change::Toggle, &store),
+        [pref(
+            "display_settings",
+            "render_emoticons_as_emoji",
+            "true"
+        )]
+    );
+    assert_eq!(
+        saved(SettingKey::PostFormatting, Change::Toggle, &store),
+        [pref("advanced_settings", "formatting", "false")]
+    );
+    assert_eq!(
+        saved(SettingKey::UnreadScrollPosition, Change::Choose(1), &store),
+        [pref(
+            "advanced_settings",
+            "unread_scroll_position",
+            "start_from_newest"
+        )]
+    );
+}
+
+/// The store with my timezone set.
+fn with_timezone(timezone: serde_json::Value) -> Store {
+    let mut store = store(json!({}), &[]);
+    let me = store.me.clone();
+    std::sync::Arc::make_mut(store.users.get_mut(&me).unwrap()).timezone =
+        serde_json::from_value(timezone).unwrap();
+    store
+}
+
+#[test]
+fn the_timezone_is_automatic_or_a_valid_name() {
+    let store = with_timezone(json!({
+        "useAutomaticTimezone": "true", "automaticTimezone": "Asia/Tokyo", "manualTimezone": ""
+    }));
+    let rows = display_sections(&store);
+    assert_eq!(
+        control(&rows, SettingKey::AutomaticTimezone),
+        Control::Toggle(true)
+    );
+    // While automatic, the (greyed-out) manual field saves nothing.
+    assert_eq!(
+        text_change(SettingKey::ManualTimezone, "Europe/Berlin", &store),
+        AccountChange::default()
+    );
+    // Automatic off: the manual zone starts as the automatic one, so times don't jump.
+    let off = changes_for(SettingKey::AutomaticTimezone, Change::Toggle, &store)
+        .unwrap()
+        .timezone
+        .unwrap();
+    assert_eq!(off["useAutomaticTimezone"], "false");
+    assert_eq!(off["manualTimezone"], "Asia/Tokyo");
+    // A manual name must be an IANA name.
+    let manual = with_timezone(json!({
+        "useAutomaticTimezone": "false", "automaticTimezone": "", "manualTimezone": "Asia/Tokyo"
+    }));
+    assert_eq!(
+        text_change(SettingKey::ManualTimezone, "Mars/Olympus", &manual),
+        AccountChange::default()
+    );
+    let berlin = text_change(SettingKey::ManualTimezone, " Europe/Berlin ", &manual)
+        .timezone
+        .unwrap();
+    assert_eq!(berlin["manualTimezone"], "Europe/Berlin");
+    assert!(
+        automatic_timezone_update(&manual).is_none(),
+        "manual: left alone"
+    );
+    // Automatic: kept this computer's (when the system names its zone).
+    if let Some(computer) = computer_timezone() {
+        let elsewhere = with_timezone(json!({
+            "useAutomaticTimezone": "true", "automaticTimezone": "Pacific/Chatham"
+        }));
+        let update = automatic_timezone_update(&elsewhere);
+        if computer != "Pacific/Chatham" {
+            assert_eq!(update.unwrap()["automaticTimezone"], computer);
+        }
+    }
 }

@@ -465,7 +465,12 @@ pub struct ToolbarStates {
     react: MouseStateHandle,
     reply: MouseStateHandle,
     more: MouseStateHandle,
+    /// The quick reactions' buttons.
+    quick: [MouseStateHandle; MAX_QUICK_REACTIONS],
 }
+
+/// At most this many quick reactions (the webapp's three, one in a narrow panel).
+pub const MAX_QUICK_REACTIONS: usize = 3;
 
 /// What the toolbar of a post shows.
 pub struct ToolbarState {
@@ -475,6 +480,9 @@ pub struct ToolbarState {
     pub reply: bool,
     pub menu_open: bool,
     pub picker_open: bool,
+    /// Quick reactions (`one_click_reactions_enabled`, M9 step 3c): my recent emoji, by
+    /// name, with their images; a click adds or removes mine.
+    pub quick: Vec<(String, Box<dyn Element>)>,
 }
 
 /// The toolbar of a post: icon buttons in a small card.
@@ -498,6 +506,30 @@ pub fn render_toolbar<A: Action + Clone>(
     let mut row = Flex::row()
         .with_spacing(2.)
         .with_cross_axis_alignment(CrossAxisAlignment::Center);
+    let hover = theme.surface_3();
+    for ((name, image), state) in toolbar.quick.into_iter().zip(&states.quick) {
+        let post = post.clone();
+        let wrap = host.wrap;
+        let emoji = name;
+        let button = Hoverable::new(state.clone(), move |state| {
+            let mut button = Container::new(image)
+                .with_uniform_padding(4.)
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+            if state.is_hovered() {
+                button = button.with_background(hover);
+            }
+            button.finish()
+        })
+        .on_click(move |ctx, _, _| {
+            ctx.dispatch_typed_action(wrap(PostAction::ToggleReaction {
+                post: post.clone(),
+                emoji: emoji.clone(),
+            }))
+        })
+        .with_cursor(Cursor::PointingHand)
+        .finish();
+        row.add_child(button);
+    }
     if toolbar.react {
         let post = post.clone();
         let mut react = icon_button_with_color(

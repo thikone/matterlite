@@ -159,6 +159,7 @@ cfg_aliases = "0.2.1"
 comrak = { version = "0.59.0", default-features = false }
 chrono = { version = "0.4.38", features = ["serde"] }
 chrono-tz = "0.10"
+iana-time-zone = "0.1"
 diesel = { version = "2.3.10", default-features = false }
 cocoa = "=0.26.0"
 concat-idents = "1.1.4"

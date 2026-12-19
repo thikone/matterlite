@@ -92,6 +92,11 @@ pub struct Context<'a> {
     pub custom_url_schemes: Vec<String>,
     /// Words a search matched (lower case), highlighted like mention keys (the Search tab).
     pub search_terms: Vec<String>,
+    /// `advanced_settings/formatting` (M9 step 3c): off, a post shows its text as it was
+    /// typed, as in the webapp (system messages are still formatted).
+    pub formatting: bool,
+    /// `display_settings/render_emoticons_as_emoji`: `:)` and the like become emoji.
+    pub emoticons: bool,
 }
 
 impl<'a> Context<'a> {
@@ -104,6 +109,8 @@ impl<'a> Context<'a> {
             channel_mentions: None,
             custom_url_schemes: Vec::new(),
             search_terms: Vec::new(),
+            formatting: true,
+            emoticons: true,
         }
     }
 }
@@ -129,11 +136,39 @@ pub fn render_post(post: &Post, context: &Context) -> MessageDoc {
         ..context.clone()
     };
     let source = system::markdown(post);
+    if source.is_none() && !context.formatting {
+        return plain(&post.message);
+    }
     let mut doc = render(source.as_deref().unwrap_or(&post.message), &context);
     if post.post_type == "me" {
         italicize(&mut doc.blocks);
     }
     doc
+}
+
+/// A message as it was typed: its lines, nothing formatted.
+fn plain(message: &str) -> MessageDoc {
+    if message.is_empty() {
+        return MessageDoc {
+            blocks: Vec::new(),
+            jumbo_emoji: false,
+        };
+    }
+    let mut spans = Vec::new();
+    for (index, line) in message.lines().enumerate() {
+        if index > 0 {
+            spans.push(Span {
+                text: "\n".to_owned(),
+                style: Style::default(),
+                kind: SpanKind::LineBreak,
+            });
+        }
+        spans.push(Span::text(line, Style::default()));
+    }
+    MessageDoc {
+        blocks: vec![Block::Paragraph(spans)],
+        jumbo_emoji: false,
+    }
 }
 
 fn italicize(blocks: &mut [Block]) {

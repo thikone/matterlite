@@ -528,6 +528,16 @@ impl Store {
         vec![StoreDelta::UserChanged(me)]
     }
 
+    /// Sets my timezone (`useAutomaticTimezone`, `automaticTimezone`, `manualTimezone`).
+    pub fn set_my_timezone(&mut self, timezone: HashMap<String, String>) -> Vec<StoreDelta> {
+        let me = self.me.clone();
+        let Some(user) = self.users.get_mut(&me) else {
+            return Vec::new();
+        };
+        Arc::make_mut(user).timezone = timezone;
+        vec![StoreDelta::UserChanged(me)]
+    }
+
     /// Sets some of my notification settings for a channel; the others stay.
     pub fn set_channel_notify_props(
         &mut self,
