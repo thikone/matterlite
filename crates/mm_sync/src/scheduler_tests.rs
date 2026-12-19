@@ -130,9 +130,31 @@ fn backfill_stops_at_the_window_or_the_start() {
     );
     // Channels without a newest page wait for P2.
     assert_eq!(
-        plan_backfill(&store, History::All, NOW),
+        plan_backfill(&store, History::All, NOW, |_| true),
         [("seen".into(), "seen2".into())]
     );
+}
+
+#[test]
+fn backfill_can_be_limited_to_favourites_direct_messages_and_the_open_chat() {
+    let store = store();
+    let taken = |open: Option<&str>| -> Vec<&str> {
+        let open: Option<ChannelId> = open.map(Into::into);
+        ["mention", "unread", "fav", "dm", "seen", "old"]
+            .into_iter()
+            .filter(|id| {
+                backfills(
+                    &store,
+                    Backfill::FavoritesAndDirect,
+                    open.as_ref(),
+                    &(*id).into(),
+                )
+            })
+            .collect()
+    };
+    assert_eq!(taken(None), ["fav", "dm"]);
+    assert_eq!(taken(Some("old")), ["fav", "dm", "old"]);
+    assert!(backfills(&store, Backfill::All, None, &"old".into()));
 }
 
 #[test]

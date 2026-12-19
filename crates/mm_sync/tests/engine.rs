@@ -1405,3 +1405,77 @@ async fn the_timezone_is_saved_with_a_patch_and_shown_at_once() {
     assert!(body.get("notify_props").is_none(), "only the timezone");
     engine.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_smaller_attachment_quota_evicts_files_at_once() {
+    let server = server().await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/v4/files/[a-z0-9]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8; 66]))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let config = EngineConfig::new(
+        ServerUrl::parse(&server.uri()).unwrap(),
+        SessionToken::new("token"),
+        dir.path().to_owned(),
+    );
+    let engine = mm_sync::start(config.clone());
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    // #dev's posts bring their files into the cache; `main.rs` is opened.
+    let dev: ChannelId = dev_channel().into();
+    engine.send(Command::OpenChannel(dev.clone()));
+    let main_rs: mm_model::FileId = "dmwcnu6uyb8xjrju5fa7spaz3a".into();
+    let find = |store: &mm_store::Store| {
+        store
+            .posts
+            .values()
+            .filter_map(|post| post.metadata.as_ref())
+            .flat_map(|metadata| metadata.files.iter())
+            .find(|file| file.id == main_rs)
+            .cloned()
+    };
+    until_store(&engine, |store| find(store).is_some()).await;
+    let file = find(&engine.store().read().unwrap()).unwrap();
+    let cache = account_dir(&server, dir.path()).join("cache.sqlite");
+    let deadline = std::time::Instant::now() + WAIT;
+    let state = |id: &mm_model::FileId| {
+        let mut reader = mm_cache::open_reader(&cache).unwrap();
+        mm_cache::files_in(&mut reader, &mm_cache::DlState::ALL, 100)
+            .unwrap()
+            .into_iter()
+            .find(|stored| stored.info.id == *id)
+            .map(|stored| stored.dl_state)
+    };
+    while state(&main_rs).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the file wasn't cached"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    engine.send(Command::OpenFile(Box::new(file)));
+    let events = until(&engine, |event| matches!(event, Event::FileReady { .. })).await;
+    let Some(Event::FileReady { path, .. }) = events.last() else {
+        panic!("{events:#?}");
+    };
+    while state(&main_rs) != Some(mm_cache::DlState::Done) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the download wasn't recorded"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    let mut sync = config.sync.clone();
+    sync.files.quota = Some(10);
+    engine.send(Command::SetSync(sync));
+    while path.exists() || state(&main_rs) != Some(mm_cache::DlState::Evicted) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the file wasn't evicted"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    engine.shutdown();
+}

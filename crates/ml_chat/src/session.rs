@@ -446,6 +446,16 @@ fn models_dir() -> Option<PathBuf> {
 
 /// `MATTERLITE_OFFLINE=1`: the cached account only, nothing sent to its server
 /// ([`mm_sync::EngineConfig::offline`]).
+/// The engines' sync settings from Settings → Offline & sync (the defaults without them).
+fn offline_sync_settings(app: &warpui::AppContext) -> mm_sync::SyncSettings {
+    use crate::settings::OfflineSettings;
+    if app.has_singleton_model::<OfflineSettings>() {
+        crate::settings::offline::sync_settings(OfflineSettings::as_ref(app))
+    } else {
+        mm_sync::SyncSettings::default()
+    }
+}
+
 fn offline() -> bool {
     std::env::var("MATTERLITE_OFFLINE").is_ok_and(|value| value == "1")
 }
@@ -754,7 +764,19 @@ impl Session {
 
     /// Follows the Sense settings (call once, from the singleton's constructor).
     pub fn watch_settings(&mut self, ctx: &mut ModelContext<Self>) {
-        use crate::settings::SenseSettings;
+        use crate::settings::{OfflineSettings, SenseSettings};
+        if ctx.has_singleton_model::<OfflineSettings>() {
+            let mut last = offline_sync_settings(ctx);
+            ctx.subscribe_to_model(&OfflineSettings::handle(ctx), move |me, _, _, ctx| {
+                let now = offline_sync_settings(ctx);
+                if now != last {
+                    last = now.clone();
+                    for active in &me.running {
+                        active.engine.send(Command::SetSync(now.clone()));
+                    }
+                }
+            });
+        }
         if !ctx.has_singleton_model::<SenseSettings>() {
             return;
         }
@@ -1133,6 +1155,7 @@ impl Session {
         } = login;
         let mut config = EngineConfig::new(server.clone(), token, self.servers_dir.clone());
         config.offline = offline();
+        config.sync = offline_sync_settings(ctx);
         config.access_token = access_token;
         // Loaded only when a chat's mode first needs it.
         config.sense_models = models_dir();

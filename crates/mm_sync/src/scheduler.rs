@@ -12,9 +12,9 @@ use mm_model::{
 };
 use mm_store::{PageRequest, Store};
 
-use crate::History;
 use crate::bootstrap::{PAGE, SINCE_CAP};
 use crate::limiter::Limiter;
+use crate::{Backfill, History};
 
 /// Backfill pages are as large as the server allows.
 pub(crate) const BACKFILL_PAGE: u32 = 200;
@@ -271,10 +271,42 @@ pub(crate) fn backfill_anchor(
     (*oldest_at > cutoff).then(|| oldest.clone())
 }
 
-/// P5 for every channel, in the eager order.
-pub(crate) fn plan_backfill(store: &Store, history: History, now: i64) -> Vec<(ChannelId, PostId)> {
+/// Whether a chat's history is fetched back to the window: every chat, or favourites, direct
+/// and group messages and the chat on screen.
+pub(crate) fn backfills(
+    store: &Store,
+    backfill: Backfill,
+    open: Option<&ChannelId>,
+    channel: &ChannelId,
+) -> bool {
+    match backfill {
+        Backfill::All => true,
+        Backfill::FavoritesAndDirect => {
+            open == Some(channel)
+                || store
+                    .channels
+                    .get(channel)
+                    .is_some_and(|info| info.channel_type.is_direct_or_group())
+                || store
+                    .categories
+                    .values()
+                    .flatten()
+                    .filter(|category| category.category_type == "favorites")
+                    .any(|category| category.channel_ids.contains(channel))
+        }
+    }
+}
+
+/// P5 for every channel `keep` takes, in the eager order.
+pub(crate) fn plan_backfill(
+    store: &Store,
+    history: History,
+    now: i64,
+    keep: impl Fn(&ChannelId) -> bool,
+) -> Vec<(ChannelId, PostId)> {
     channel_order(store)
         .into_iter()
+        .filter(|channel| keep(channel))
         .filter_map(|channel| {
             let anchor = backfill_anchor(store, &channel, history, now)?;
             Some((channel, anchor))

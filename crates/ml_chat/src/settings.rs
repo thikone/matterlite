@@ -259,3 +259,221 @@ pub mod history {
 }
 
 pub use history::HistorySettings;
+
+/// Offline & sync settings (`[sync]`, MatterLite.md §8.5; M9 step 4a). Every account's engine
+/// follows them, and a change applies at once.
+pub mod offline {
+    use std::time::Duration;
+
+    use serde::{Deserialize, Serialize};
+    use settings::macros::define_settings_group;
+    use settings::{Setting as _, SupportedPlatforms};
+
+    macro_rules! setting_enum {
+        ($(#[$meta:meta])* $name:ident, $description:literal, { $($(#[$vmeta:meta])* $variant:ident,)* }) => {
+            $(#[$meta])*
+            #[derive(
+                Clone,
+                Copy,
+                Debug,
+                Default,
+                Eq,
+                PartialEq,
+                Deserialize,
+                Serialize,
+                schemars::JsonSchema,
+                settings_value::SettingsValue,
+            )]
+            #[serde(rename_all = "snake_case")]
+            #[schemars(description = $description, rename_all = "snake_case")]
+            pub enum $name {
+                $($(#[$vmeta])* $variant,)*
+            }
+        };
+    }
+
+    setting_enum!(
+        /// How far back each chat's history is fetched (`sync.history`).
+        HistoryWindow, "How far back each chat's history is fetched.", {
+            /// The newest messages only.
+            RecentOnly,
+            Month,
+            #[default]
+            HalfYear,
+            Year,
+            All,
+        }
+    );
+
+    setting_enum!(
+        /// Whose history is fetched back to the window (`sync.backfill`).
+        BackfillChats, "Which chats' history is fetched back to the window.", {
+            #[default]
+            All,
+            /// Favourites, direct and group messages, and the chat on screen.
+            FavoritesAndDirect,
+        }
+    );
+
+    setting_enum!(
+        /// What happens to chats I left or lost (`sync.former_chats`).
+        FormerChats, "What happens to the messages of chats you left, were removed from or that were archived.", {
+            DeleteAtOnce,
+            #[default]
+            KeepDays,
+            KeepForever,
+        }
+    );
+
+    setting_enum!(
+        /// Which attachments download in the background (`sync.auto_download`).
+        AutoDownloads, "Which attachments download in the background.", {
+            #[default]
+            All,
+            Images,
+            Off,
+        }
+    );
+
+    setting_enum!(
+        /// How fast the background sync asks the server (`sync.request_rate`).
+        RequestRate, "How fast the background sync sends requests.", {
+            /// 4 a second.
+            Gentle,
+            /// 8 a second, under the server's default limit.
+            #[default]
+            Normal,
+            /// No limit of its own; the server's limits still apply.
+            Fast,
+        }
+    );
+
+    define_settings_group!(OfflineSettings, settings: [
+        history: SyncHistory {
+            type: HistoryWindow,
+            default: HistoryWindow::HalfYear,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sync.history",
+            description: "How far back each chat's history is fetched in the background, so it can be read and searched offline.",
+        },
+        backfill: SyncBackfill {
+            type: BackfillChats,
+            default: BackfillChats::All,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sync.backfill",
+            description: "Whose history is fetched back that far: every chat you're in, or your favourites, direct and group messages and the chat on screen. The newest messages of every chat are fetched either way.",
+        },
+        former_chats: SyncFormerChats {
+            type: FormerChats,
+            default: FormerChats::KeepDays,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sync.former_chats",
+            description: "Chats you left, were removed from or that were archived stay readable under Former chats for some days, for good, or not at all.",
+        },
+        former_chats_days: SyncFormerChatsDays {
+            type: usize,
+            default: 90,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sync.former_chats_days",
+            description: "How many days a former chat is kept, counted from when you left it.",
+        },
+        auto_download: SyncAutoDownload {
+            type: AutoDownloads,
+            default: AutoDownloads::All,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sync.auto_download",
+            description: "Which attachments download in the background, so they open at once and offline. The others download when you open them.",
+        },
+        download_limit_mb: SyncDownloadLimit {
+            type: usize,
+            default: 100,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sync.download_limit_mb",
+            description: "Larger attachments (in MB) download only when opened; 0 for no limit.",
+        },
+        attachment_quota_gb: SyncAttachmentQuota {
+            type: usize,
+            default: 10,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sync.attachment_quota_gb",
+            description: "Disk space (in GB) for downloaded attachments, per account; over it, the least recently opened lose their bytes but stay searchable. 0 for no limit.",
+        },
+        extract_text: SyncExtractText {
+            type: bool,
+            default: true,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sync.extract_text",
+            description: "Read the text of downloaded attachments (documents, PDFs, spreadsheets, code) so local search finds what's inside them.",
+        },
+        request_rate: SyncRequestRate {
+            type: RequestRate,
+            default: RequestRate::Normal,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "sync.request_rate",
+            description: "How fast the background sync sends requests to the server. Fast has no limit of its own; the server's limits still apply.",
+        },
+    ]);
+
+    const DAY: u64 = 24 * 60 * 60;
+    const MB: u64 = 1 << 20;
+    const GB: u64 = 1 << 30;
+
+    /// What the engines run with.
+    pub fn sync_settings(settings: &OfflineSettings) -> mm_sync::SyncSettings {
+        use mm_sync::{AutoDownload, Backfill, History, Rate};
+        let defaults = mm_sync::SyncSettings::default();
+        mm_sync::SyncSettings {
+            rate: match settings.request_rate.value() {
+                RequestRate::Gentle => Rate::GENTLE,
+                RequestRate::Normal => Rate::NORMAL,
+                RequestRate::Fast => Rate::FAST,
+            },
+            history: match settings.history.value() {
+                HistoryWindow::RecentOnly => History::Off,
+                HistoryWindow::Month => History::Days(30),
+                HistoryWindow::HalfYear => History::Days(180),
+                HistoryWindow::Year => History::Days(365),
+                HistoryWindow::All => History::All,
+            },
+            backfill: match settings.backfill.value() {
+                BackfillChats::All => Backfill::All,
+                BackfillChats::FavoritesAndDirect => Backfill::FavoritesAndDirect,
+            },
+            former_retention: match settings.former_chats.value() {
+                FormerChats::DeleteAtOnce => Some(Duration::ZERO),
+                FormerChats::KeepDays => Some(Duration::from_secs(
+                    (*settings.former_chats_days.value()).max(1) as u64 * DAY,
+                )),
+                FormerChats::KeepForever => None,
+            },
+            files: mm_sync::FileSettings {
+                auto: match settings.auto_download.value() {
+                    AutoDownloads::All => AutoDownload::All,
+                    AutoDownloads::Images => AutoDownload::Images,
+                    AutoDownloads::Off => AutoDownload::Off,
+                },
+                size_limit: match *settings.download_limit_mb.value() {
+                    0 => None,
+                    mb => Some(mb as u64 * MB),
+                },
+                quota: match *settings.attachment_quota_gb.value() {
+                    0 => None,
+                    gb => Some(gb as u64 * GB),
+                },
+            },
+            extract_text: *settings.extract_text.value(),
+            ..defaults
+        }
+    }
+}
+
+pub use offline::OfflineSettings;

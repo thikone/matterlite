@@ -81,6 +81,7 @@ pub enum SettingsPage {
     Window,
     TextEditing,
     Sense,
+    OfflineSync,
     About,
     /// The Mattermost account's settings (M9 step 3), saved to the server.
     Display,
@@ -98,6 +99,7 @@ impl SettingsPage {
             Self::Window => "Window",
             Self::TextEditing => "Text editing",
             Self::Sense => "Sense",
+            Self::OfflineSync => "Offline & sync",
             Self::About => "About",
             Self::Display => "Display",
             Self::Sidebar => "Sidebar",
@@ -187,6 +189,18 @@ pub enum SettingKey {
     ManualTimezone,
     PostFormatting,
     UnreadScrollPosition,
+    // Offline & sync (M9 step 4a).
+    SyncStatus,
+    SyncNow,
+    RequestRate,
+    SyncHistory,
+    SyncBackfill,
+    FormerChats,
+    FormerChatsDays,
+    AutoDownload,
+    DownloadLimit,
+    AttachmentQuota,
+    ExtractText,
 }
 
 /// The control at a row's right.
@@ -322,7 +336,7 @@ fn search_terms(page: SettingsPage, section: &str, row: &Row) -> String {
 
 /// The description a setting has in `settings.toml`'s schema, so the page and the file say
 /// the same.
-fn description(toml_path: &str) -> String {
+pub(crate) fn description(toml_path: &str) -> String {
     let (hierarchy, key) = match toml_path.rsplit_once('.') {
         Some((hierarchy, key)) => (Some(hierarchy), key),
         None => (None, toml_path),
@@ -334,7 +348,7 @@ fn description(toml_path: &str) -> String {
         .unwrap_or_default()
 }
 
-fn row(key: SettingKey, label: &'static str, toml_path: &str, control: Control) -> Row {
+pub(crate) fn row(key: SettingKey, label: &'static str, toml_path: &str, control: Control) -> Row {
     Row {
         key,
         label: label.into(),
@@ -345,7 +359,7 @@ fn row(key: SettingKey, label: &'static str, toml_path: &str, control: Control) 
     }
 }
 
-fn choice<T: PartialEq>(items: &[(T, &str)], value: &T) -> Control {
+pub(crate) fn choice<T: PartialEq>(items: &[(T, &str)], value: &T) -> Control {
     Control::Choice {
         options: items.iter().map(|(_, label)| (*label).to_owned()).collect(),
         selected: items
@@ -453,6 +467,7 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
         }
         SettingsPage::TextEditing => text_editing_page(app),
         SettingsPage::Sense => sense_page(app),
+        SettingsPage::OfflineSync => crate::settings_sync::offline_page(app),
         SettingsPage::Display => crate::settings_account::display_page(app),
         SettingsPage::Sidebar => crate::settings_account::sidebar_page(app),
         SettingsPage::AccountNotifications => crate::settings_account::notifications_page(app),
@@ -997,7 +1012,9 @@ fn stepped(value: usize, up: bool, step: usize, (min, max): (usize, usize)) -> u
 
 /// Makes `change` to the setting `key`; returns what the view still has to do.
 pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Effect> {
-    if crate::settings_account::apply(key, change, app) {
+    if crate::settings_account::apply(key, change, app)
+        || crate::settings_sync::apply(key, change, app)
+    {
         return None;
     }
     macro_rules! toggle {

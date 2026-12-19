@@ -167,6 +167,40 @@ fn failures_back_off_and_finished_files_are_not_requeued() {
 }
 
 #[test]
+fn files_skipped_this_session_can_be_queued_again() {
+    let mut queue = Queue::default();
+    let file = info("big", "c", 500 << 20, "");
+    queue.push_new([file.clone()]);
+    let task = queue.next(true).unwrap();
+    queue.start(&task, abort_handle());
+    queue.finish(
+        &Finished {
+            info: file.clone(),
+            kind: Kind::Full,
+            interactive: false,
+            thumbnails: false,
+            download: Some(FileDownload {
+                id: file.id.clone(),
+                state: DlState::SkippedSize,
+                local_path: None,
+                error: None,
+                attempts: 0,
+                sha256: None,
+            }),
+            ready: None,
+            error: None,
+        },
+        1_000,
+    );
+    queue.push_new([file.clone()]);
+    assert!(queue.next(true).is_none());
+    // A larger size limit: queued again, once.
+    queue.requeue(vec![file.clone(), file.clone()]);
+    assert_eq!(queue.next(true).unwrap().info.id, file.id);
+    assert!(queue.next(true).is_none());
+}
+
+#[test]
 fn eviction_takes_the_least_recently_opened_down_to_ninety_percent() {
     let candidates: Vec<_> = [("a", 40), ("b", 30), ("c", 20), ("d", 10)]
         .into_iter()

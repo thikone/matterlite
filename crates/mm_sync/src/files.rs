@@ -279,6 +279,18 @@ impl Queue {
         }
     }
 
+    /// Files skipped earlier that the download settings now take, after the others.
+    pub fn requeue(&mut self, files: Vec<FileInfo>) {
+        for file in files {
+            self.settled.remove(&file.id);
+            if self.known(&file.id) {
+                continue;
+            }
+            self.in_background.insert(file.id.clone());
+            self.background.push_back(file);
+        }
+    }
+
     fn known(&self, id: &FileId) -> bool {
         self.in_background.contains(id)
             || self.running.contains_key(id)

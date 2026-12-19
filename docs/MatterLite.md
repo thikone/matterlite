@@ -729,7 +729,7 @@ and fresh. Candidates, in priority order:
 - **Visible state**: a small status indicator ("Syncing history 63% · 412 files queued"),
   with pause/resume and a "Sync now" button; an optional "pause on battery".
 
-**Settings** (Settings → Offline & sync; defaults in bold):
+**Settings** (Settings → Offline & sync, `[sync]` in `settings.toml`, M9 step 4a; defaults in bold):
 
 | Setting | Options |
 |---|---|

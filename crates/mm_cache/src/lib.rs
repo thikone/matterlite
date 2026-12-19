@@ -248,6 +248,14 @@ pub fn live_file_ids(
     files::live_ids(reader)
 }
 
+/// Former chats left before `before` (ms), through a reader connection.
+pub fn expired_former_chats(
+    reader: &mut SqliteConnection,
+    before: i64,
+) -> Result<Vec<ChannelId>, CacheError> {
+    lifecycle::expired_former_chats(reader, before)
+}
+
 /// Files and bytes by download state, through a reader connection.
 pub fn file_counts(reader: &mut SqliteConnection) -> Result<Vec<(DlState, FileCount)>, CacheError> {
     files::counts(reader)

@@ -92,6 +92,8 @@ pub struct SyncSettings {
     pub concurrency: usize,
     /// How far back history is fetched (and kept, §8.3).
     pub history: History,
+    /// Whose history is fetched back to the window.
+    pub backfill: Backfill,
     /// Profiles of everyone I share a channel with, and all custom emoji (P1).
     pub people: bool,
     /// How often quiet channels are checked for edits and deletes (`since`).
@@ -101,6 +103,8 @@ pub struct SyncSettings {
     pub former_retention: Option<Duration>,
     /// Attachments (P4, §8.6).
     pub files: FileSettings,
+    /// Extract the text of downloaded attachments for search (§8.6).
+    pub extract_text: bool,
 }
 
 impl Default for SyncSettings {
@@ -109,12 +113,24 @@ impl Default for SyncSettings {
             rate: Rate::NORMAL,
             concurrency: 4,
             history: History::Days(180),
+            backfill: Backfill::All,
             people: true,
             sweep_interval: Duration::from_secs(30 * 60),
             former_retention: Some(Duration::from_secs(90 * 24 * 60 * 60)),
             files: FileSettings::default(),
+            extract_text: true,
         }
     }
+}
+
+/// Which chats' history is fetched back to the window (§8.5 "Channels to backfill"). The
+/// newest page of every chat is fetched either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Backfill {
+    #[default]
+    All,
+    /// Favourites, direct and group messages, and the chat on screen.
+    FavoritesAndDirect,
 }
 
 /// What to do with the cache of a server that was reset or reinstalled.
@@ -446,6 +462,9 @@ pub enum Command {
     ResumeSync,
     /// Plans the eager sync again now ("Sync now").
     SyncNow,
+    /// New Offline & sync settings (M9 step 4a), applied at once: a wider window or looser
+    /// download limits fetch what they now allow, a smaller quota evicts files.
+    SetSync(SyncSettings),
     /// Reconnects the WebSocket at once instead of waiting for the next retry ("Retry now").
     ReconnectNow,
     /// The answer to [`Event::ServerChanged`].

@@ -2817,7 +2817,7 @@ fn account_badge(active: &Active, session: &Session) -> AccountBadge {
 }
 
 /// The eager sync's progress for the Account dialog.
-fn sync_text(active: &Active) -> String {
+pub(crate) fn sync_text(active: &Active) -> String {
     let sync = active.sync;
     if sync.paused {
         return "Background sync: paused (new messages still arrive)".to_owned();

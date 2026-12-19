@@ -27,7 +27,7 @@ use crate::scheduler::{self, Context, Job, Outcome, Priority, Queue, USER_BATCH}
 use crate::sense::{self, SenseWorker};
 use crate::{
     Command, ConnectionState, EngineConfig, Event, History, ServerChange, SharedSense, SharedStore,
-    SyncStatus, UI_STATE_PREFIX,
+    SyncSettings, SyncStatus, UI_STATE_PREFIX,
 };
 
 /// Posts per page of the Activity lists (the webapp asks for 20 mentions, 60 saved).
@@ -577,6 +577,7 @@ impl Engine {
                 | Command::SenseLabels { .. }
                 | Command::SenseModes(_)
                 | Command::SetUiState { .. }
+                | Command::SetSync(_)
                 | Command::MarkShown) => self.on_command(command).await,
                 // Downloaded files open; the others are refused.
                 Command::OpenFile(info) => self.open_file(*info).await,
@@ -1382,6 +1383,7 @@ impl Engine {
                 self.plan_eager();
                 self.emit_sync_status(true).await;
             }
+            Command::SetSync(settings) => self.set_sync(settings).await,
             Command::ReconnectNow => {
                 if let Some(ws) = &self.ws {
                     ws.reconnect_now();
@@ -2994,6 +2996,23 @@ impl Engine {
                     unread,
                 },
             );
+        } else if self.config.sync.backfill != crate::Backfill::All {
+            // Not backfilled with the others: its history comes while it is on screen.
+            let anchor = scheduler::backfill_anchor(
+                &self.store.read().expect("store lock"),
+                &channel,
+                self.config.sync.history,
+                now_ms(),
+            );
+            if let Some(anchor) = anchor {
+                self.enqueue(
+                    Priority::Backfill,
+                    Job::Backfill {
+                        channel: channel.clone(),
+                        anchor,
+                    },
+                );
+            }
         }
         if self.focused {
             self.mark_viewed(&channel).await;
@@ -3184,6 +3203,111 @@ impl Engine {
         self.emit_sync_status(false).await;
     }
 
+    /// New Offline & sync settings, applied at once.
+    async fn set_sync(&mut self, settings: SyncSettings) {
+        let old = std::mem::replace(&mut self.config.sync, settings.clone());
+        if old == settings {
+            return;
+        }
+        log::info!("sync: new settings {settings:?}");
+        if old.rate != settings.rate {
+            self.limiter.set_rate(settings.rate).await;
+        }
+        if self.config.offline {
+            return;
+        }
+        if old.files != settings.files {
+            self.requeue_skipped();
+            let smaller = match (old.files.quota, settings.files.quota) {
+                (_, None) => false,
+                (None, Some(_)) => true,
+                (Some(old), Some(new)) => new < old,
+            };
+            if smaller {
+                self.evict_files(&mm_model::FileId::from(""));
+            }
+            self.pump_files();
+        }
+        if old.extract_text != settings.extract_text {
+            self.pump_texts();
+        }
+        if old.former_retention != settings.former_retention {
+            self.purge_former_chats();
+        }
+        if old.history != settings.history || old.backfill != settings.backfill {
+            self.plan_eager();
+        }
+        self.emit_sync_status(true).await;
+    }
+
+    /// Files skipped for the old download settings that the new ones take: pending again.
+    fn requeue_skipped(&mut self) {
+        let Some(reader) = self.files_reader.as_mut() else {
+            return;
+        };
+        let skipped = [
+            mm_cache::DlState::SkippedSize,
+            mm_cache::DlState::SkippedPolicy,
+        ];
+        let files: Vec<mm_cache::StoredFile> =
+            match mm_cache::files_in(reader, &skipped, i64::from(u32::MAX)) {
+                Ok(files) => files,
+                Err(error) => {
+                    log::error!("skipped files: {error}");
+                    return;
+                }
+            };
+        let settings = self.config.sync.files;
+        let wanted: Vec<mm_cache::StoredFile> = files
+            .into_iter()
+            .filter(|file| files::skip(&file.info, &settings).is_none())
+            .collect();
+        if wanted.is_empty() {
+            return;
+        }
+        log::info!("files: {} skipped files to download now", wanted.len());
+        let ops = wanted
+            .iter()
+            .map(|file| {
+                Op::SetFileDownload(mm_cache::FileDownload {
+                    id: file.info.id.clone(),
+                    state: mm_cache::DlState::Pending,
+                    local_path: None,
+                    error: None,
+                    attempts: file.dl_attempts,
+                    sha256: None,
+                })
+            })
+            .collect();
+        if let Some(writer) = &self.writer {
+            let _ = writer.send(ops);
+        }
+        self.files_pending += wanted.len();
+        self.files
+            .requeue(wanted.into_iter().map(|file| file.info).collect());
+    }
+
+    /// Former chats past the (new) retention leave the cache.
+    fn purge_former_chats(&mut self) {
+        let (Some(retention), Some(reader)) = (
+            self.config.sync.former_retention,
+            self.files_reader.as_mut(),
+        ) else {
+            return;
+        };
+        let before = now_ms() - retention.as_millis() as i64;
+        let expired = mm_cache::expired_former_chats(reader, before).unwrap_or_else(|error| {
+            log::error!("former chats: {error}");
+            Vec::new()
+        });
+        if !expired.is_empty()
+            && let Some(writer) = &self.writer
+        {
+            log::info!("cache: {} former chats past their retention", expired.len());
+            let _ = writer.send(expired.into_iter().map(Op::PurgeChannel).collect());
+        }
+    }
+
     /// Over the quota: the least recently opened files lose their bytes (not `keep`, just
     /// downloaded, nor any being downloaded).
     fn evict_files(&mut self, keep: &mm_model::FileId) {
@@ -3238,7 +3362,7 @@ impl Engine {
         let (Some(dir), Some(_)) = (self.account_dir.clone(), self.writer.as_ref()) else {
             return;
         };
-        if self.config.offline {
+        if self.config.offline || !self.config.sync.extract_text {
             return;
         }
         let now = now_ms();
@@ -3665,11 +3789,14 @@ impl Engine {
     fn plan_eager(&mut self) {
         let now = now_ms();
         let settings = self.config.sync.clone();
+        let open = self.open_channel.clone();
         let (recent, backfill, teams, crt) = {
             let store = self.store.read().expect("store lock");
             (
                 scheduler::plan_recent(&store),
-                scheduler::plan_backfill(&store, settings.history, now),
+                scheduler::plan_backfill(&store, settings.history, now, |channel| {
+                    scheduler::backfills(&store, settings.backfill, open.as_ref(), channel)
+                }),
                 store.team_members.keys().cloned().collect::<Vec<_>>(),
                 store.crt_enabled(),
             )
@@ -3826,12 +3953,17 @@ impl Engine {
                     job,
                     Job::Newest(_) | Job::Open { .. } | Job::Backfill { .. }
                 ) {
-                    let anchor = scheduler::backfill_anchor(
-                        &self.store.read().expect("store lock"),
-                        &channel,
-                        history,
-                        now,
-                    );
+                    let anchor = {
+                        let store = self.store.read().expect("store lock");
+                        scheduler::backfills(
+                            &store,
+                            self.config.sync.backfill,
+                            self.open_channel.as_ref(),
+                            &channel,
+                        )
+                        .then(|| scheduler::backfill_anchor(&store, &channel, history, now))
+                        .flatten()
+                    };
                     if let Some(anchor) = anchor {
                         self.queue
                             .push(Priority::Backfill, Job::Backfill { channel, anchor });
@@ -3956,11 +4088,12 @@ impl Engine {
         let backfilling = {
             let store = self.store.read().expect("store lock");
             let now = now_ms();
+            let sync = &self.config.sync;
             scheduler::channel_order(&store)
                 .iter()
                 .filter(|channel| {
-                    scheduler::backfill_anchor(&store, channel, self.config.sync.history, now)
-                        .is_some()
+                    scheduler::backfills(&store, sync.backfill, self.open_channel.as_ref(), channel)
+                        && scheduler::backfill_anchor(&store, channel, sync.history, now).is_some()
                 })
                 .count()
         };

@@ -45,6 +45,7 @@ pub mod session;
 pub mod settings;
 mod settings_account;
 pub mod settings_pages;
+mod settings_sync;
 mod settings_view;
 mod slash;
 mod steady_text;
@@ -65,6 +66,7 @@ pub fn init(app: &mut warpui::AppContext) {
     settings::ChatSettings::register(app);
     settings::SenseSettings::register(app);
     settings::HistorySettings::register(app);
+    settings::OfflineSettings::register(app);
     app.add_singleton_model(|ctx| {
         let mut session = Session::new(warp_core::paths::servers_dir());
         session.watch_settings(ctx);

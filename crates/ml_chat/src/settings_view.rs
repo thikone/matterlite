@@ -39,7 +39,7 @@ use warpui::{
 };
 
 use crate::llm_editor::{LlmEditor, LlmEditorEvent};
-use crate::settings::{ChatSettings, HistorySettings, SenseSettings};
+use crate::settings::{ChatSettings, HistorySettings, OfflineSettings, SenseSettings};
 use crate::settings_pages::{
     self, Change, Control, Effect, Row, SettingKey, SettingsPage, page_sections,
 };
@@ -122,6 +122,7 @@ impl SettingsView {
         ctx.subscribe_to_model(&ChatSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&SenseSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&HistorySettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&OfflineSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&ThemeSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&EditorSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&VimSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
@@ -153,6 +154,8 @@ impl SettingsView {
                     me.sync_text_fields(false, ctx);
                     ctx.notify()
                 }
+                // Offline & sync shows the background sync's progress.
+                SessionEvent::StatusChanged if me.page == SettingsPage::OfflineSync => ctx.notify(),
                 SessionEvent::StatusChanged if me.page.is_account() => {
                     me.sync_text_fields(false, ctx);
                     ctx.notify()
