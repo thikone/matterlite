@@ -1,0 +1,206 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+
+use settings::{PrivatePreferences, PublicPreferences, SettingsManager};
+use warpui::App;
+use warpui_extras::user_preferences::in_memory::InMemoryPreferences;
+use warpui_extras::user_preferences::toml_backed::TomlBackedUserPreferences;
+
+use super::*;
+
+/// The settings groups the pages show, stored in `settings.toml` at `path`.
+pub(crate) fn initialize_app(app: &mut App, path: &Path) {
+    // `settings.toml` storage is behind the SettingsFile flag, as in the app.
+    warp_core::features::init();
+    let (public, error) = TomlBackedUserPreferences::new(path.to_path_buf());
+    assert!(error.is_none());
+    app.add_singleton_model(move |_| PublicPreferences::new(Box::new(public)));
+    app.add_singleton_model(|_| PrivatePreferences::new(Box::<InMemoryPreferences>::default()));
+    app.add_singleton_model(|_| SettingsManager::default());
+    app.update(ThemeSettings::register);
+    app.update(ml_editor::init);
+    app.update(ChatSettings::register);
+    app.update(SenseSettings::register);
+    app.update(HistorySettings::register);
+}
+
+fn find_row(app: &App, page: SettingsPage, key: SettingKey) -> Row {
+    app.read(|app| {
+        page_sections(page, "", app)
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .find(|row| row.key == key)
+            .unwrap_or_else(|| panic!("{key:?} isn't on {page:?}"))
+    })
+}
+
+#[test]
+fn every_page_has_settings_and_each_setting_is_on_one_page() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        let mut seen = HashSet::new();
+        app.read(|app| {
+            for page in enum_iterator::all::<SettingsPage>() {
+                let sections = page_sections(page, "", app);
+                assert!(!sections.is_empty(), "{page:?} is empty");
+                for row in sections.into_iter().flat_map(|section| section.rows) {
+                    assert!(seen.insert(row.key), "{:?} shows twice", row.key);
+                }
+            }
+        });
+    });
+}
+
+#[test]
+fn a_row_says_what_settings_toml_says() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        let row = find_row(&app, SettingsPage::TextEditing, SettingKey::VimMode);
+        assert_eq!(
+            row.description,
+            "Whether Vim keybindings are enabled in the editors that support them."
+        );
+        let row = find_row(&app, SettingsPage::Chats, SettingKey::MaxOpenTabs);
+        assert!(row.description.starts_with("How many unpinned chat tabs"));
+    });
+}
+
+#[test]
+fn search_finds_words_in_any_order_and_in_the_options() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        app.read(|app| {
+            assert_eq!(match_count(SettingsPage::TextEditing, "vim", app), 4);
+            assert_eq!(match_count(SettingsPage::Appearance, "vim", app), 0);
+            // "Underline" is one of the cursor types' options.
+            let sections = page_sections(SettingsPage::Appearance, "UNDERLINE", app);
+            assert_eq!(sections.len(), 1);
+            assert_eq!(sections[0].title, "Cursor");
+            assert_eq!(sections[0].rows[0].key, SettingKey::CursorType);
+            // The words may come from the label, the description and the section.
+            assert_eq!(match_count(SettingsPage::Window, "icon TRAY", app), 2);
+            assert_eq!(match_count(SettingsPage::Window, "close tray", app), 1);
+            for page in enum_iterator::all::<SettingsPage>() {
+                assert_eq!(match_count(page, "no such setting", app), 0);
+            }
+        });
+    });
+}
+
+#[test]
+fn a_change_is_written_to_settings_toml() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        initialize_app(&mut app, &path);
+
+        assert_eq!(
+            app.update(|app| apply(SettingKey::VimMode, Change::Toggle, app)),
+            None
+        );
+        let row = find_row(&app, SettingsPage::TextEditing, SettingKey::VimMode);
+        assert_eq!(row.control, Control::Toggle(true));
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(file.contains("vim_mode_enabled = true"), "{file}");
+
+        app.update(|app| apply(SettingKey::CursorType, Change::Choose(2), app));
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(
+            file.contains("cursor_display_type = \"underline\""),
+            "{file}"
+        );
+
+        app.update(|app| apply(SettingKey::WeekStart, Change::Choose(1), app));
+        let row = find_row(&app, SettingsPage::Sense, SettingKey::WeekStart);
+        assert_eq!(
+            row.control,
+            Control::Choice {
+                options: vec!["Monday".into(), "Sunday".into(), "Saturday".into()],
+                selected: 1,
+            }
+        );
+    });
+}
+
+#[test]
+fn numbers_step_within_their_bounds() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        let tabs =
+            |app: &App| match find_row(app, SettingsPage::Chats, SettingKey::MaxOpenTabs).control {
+                Control::Number { value, .. } => value,
+                control => panic!("{control:?}"),
+            };
+        let start = tabs(&app);
+        app.update(|app| apply(SettingKey::MaxOpenTabs, Change::Step(true), app));
+        assert_eq!(tabs(&app), start + 1);
+        for _ in 0..100 {
+            app.update(|app| apply(SettingKey::MaxOpenTabs, Change::Step(false), app));
+        }
+        assert_eq!(tabs(&app), MAX_OPEN_TABS.0);
+
+        for _ in 0..100 {
+            app.update(|app| apply(SettingKey::MapWidth, Change::Step(true), app));
+        }
+        let row = find_row(&app, SettingsPage::Sense, SettingKey::MapWidth);
+        assert!(matches!(row.control, Control::Number { value, .. } if value == MAP_WIDTH.1));
+    });
+}
+
+#[test]
+fn syncing_with_the_system_offers_a_light_and_a_dark_theme() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        let keys = |app: &App| -> Vec<SettingKey> {
+            app.read(|app| {
+                page_sections(SettingsPage::Appearance, "", app)[0]
+                    .rows
+                    .iter()
+                    .map(|row| row.key)
+                    .collect()
+            })
+        };
+        assert_eq!(keys(&app), [SettingKey::Theme, SettingKey::SyncWithOs]);
+        assert_eq!(
+            app.update(|app| apply(SettingKey::Theme, Change::Press, app)),
+            Some(Effect::ChooseTheme(ThemeChooserMode::SystemAgnostic))
+        );
+
+        app.update(|app| apply(SettingKey::SyncWithOs, Change::Toggle, app));
+        assert_eq!(
+            keys(&app),
+            [
+                SettingKey::SyncWithOs,
+                SettingKey::LightTheme,
+                SettingKey::DarkTheme
+            ]
+        );
+        assert_eq!(
+            app.update(|app| apply(SettingKey::DarkTheme, Change::Press, app)),
+            Some(Effect::ChooseTheme(ThemeChooserMode::SystemDark))
+        );
+    });
+}
+
+#[test]
+fn options_that_depend_on_another_setting_are_disabled_without_it() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        // Vim is off by default, the tray icon on.
+        assert!(!find_row(&app, SettingsPage::TextEditing, SettingKey::VimStatusBar).enabled);
+        assert!(find_row(&app, SettingsPage::Window, SettingKey::CloseToTray).enabled);
+        app.update(|app| apply(SettingKey::VimMode, Change::Toggle, app));
+        app.update(|app| apply(SettingKey::ShowTrayIcon, Change::Toggle, app));
+        assert!(find_row(&app, SettingsPage::TextEditing, SettingKey::VimStatusBar).enabled);
+        assert!(!find_row(&app, SettingsPage::Window, SettingKey::CloseToTray).enabled);
+    });
+}

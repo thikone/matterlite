@@ -1,0 +1,419 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Modelled on warp-terminal `app/src/settings_view/mod.rs` @ 5bb7bcc6a (a search box over a
+// sidebar of pages, each with its match count while searching; Up/Down step through the pages;
+// "No settings match your search."); the code is new.
+
+//! The Settings tab (M9 step 1a): a sidebar of pages and the chosen page's settings. The pages
+//! and what a change does are in [`crate::settings_pages`]; changes are written to
+//! `settings.toml` at once, and edits to that file show here at once.
+
+use std::collections::HashMap;
+
+use ml_editor::NavigationKey;
+use ml_editor::vim_registers::VimSettings;
+use ml_editor::{EditorSettings, SelectionSettings};
+use ml_themes::{ThemeChooserMode, ThemeSettings};
+use ml_workspace::settings_page::{
+    MAX_PAGE_WIDTH, PAGE_PADDING, SIDEBAR_WIDTH, dropdown_button, dropdown_menu, nav_item,
+    page_title, setting_row, stepper, sub_header, switch, text_button, with_dropdown_menu,
+};
+use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView};
+use warp_core::ui::appearance::Appearance;
+use warpui::elements::{
+    Align, Border, ChildView, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox,
+    Container, CrossAxisAlignment, Flex, MainAxisSize, MouseStateHandle, ParentElement,
+    ScrollbarWidth, Shrinkable, Text,
+};
+use warpui::keymap::{Context, FixedBinding};
+use warpui::ui_components::switch::SwitchStateHandle;
+use warpui::{
+    AppContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView, View,
+    ViewContext, ViewHandle,
+};
+
+use crate::settings::{ChatSettings, HistorySettings, SenseSettings};
+use crate::settings_pages::{
+    self, Change, Control, Effect, Row, SettingKey, SettingsPage, page_sections,
+};
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SettingsViewAction {
+    SelectPage(SettingsPage),
+    /// Up/Down in the sidebar.
+    StepPage(bool),
+    Change(SettingKey, Change),
+    OpenDropdown(SettingKey),
+    CloseDropdown,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsViewEvent {
+    /// Open the theme chooser for this theme; the workspace owns it.
+    ChooseTheme(ThemeChooserMode),
+}
+
+pub(crate) fn init(app: &mut AppContext) {
+    use warpui::keymap::macros::*;
+    app.register_fixed_bindings([
+        FixedBinding::new(
+            "up",
+            SettingsViewAction::StepPage(false),
+            id!("SettingsView"),
+        ),
+        FixedBinding::new(
+            "down",
+            SettingsViewAction::StepPage(true),
+            id!("SettingsView"),
+        ),
+    ]);
+}
+
+pub struct SettingsView {
+    page: SettingsPage,
+    search: ViewHandle<SearchBarView>,
+    query: String,
+    nav_states: HashMap<SettingsPage, MouseStateHandle>,
+    switch_states: HashMap<SettingKey, SwitchStateHandle>,
+    button_states: HashMap<SettingKey, MouseStateHandle>,
+    stepper_states: HashMap<SettingKey, [MouseStateHandle; 2]>,
+    /// The open dropdown and its options' mouse states.
+    dropdown: Option<(SettingKey, Vec<MouseStateHandle>)>,
+    scroll_state: ClippedScrollStateHandle,
+}
+
+impl Entity for SettingsView {
+    type Event = SettingsViewEvent;
+}
+
+impl SettingsView {
+    pub fn new(ctx: &mut ViewContext<Self>) -> Self {
+        ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
+        // Any change, here or in `settings.toml`, redraws the page.
+        ctx.subscribe_to_model(&ChatSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&SenseSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&HistorySettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&ThemeSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&EditorSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&VimSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&SelectionSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        let search = ctx.add_typed_action_view(|ctx| {
+            SearchBarView::new(
+                SearchBarOptions {
+                    placeholder: "Search settings".into(),
+                    query_options: false,
+                    toggle_groups: Vec::new(),
+                },
+                ctx,
+            )
+        });
+        ctx.subscribe_to_view(&search, |me, search, event, ctx| match event {
+            SearchBarEvent::QueryChanged | SearchBarEvent::Cleared => {
+                me.query = search.as_ref(ctx).query(ctx);
+                me.dropdown = None;
+                me.show_matching_page(ctx);
+                ctx.notify();
+            }
+            SearchBarEvent::Navigate(NavigationKey::Up) => me.step_page(false, ctx),
+            SearchBarEvent::Navigate(NavigationKey::Down) => me.step_page(true, ctx),
+            _ => {}
+        });
+        Self {
+            page: SettingsPage::Appearance,
+            search,
+            query: String::new(),
+            nav_states: enum_iterator::all::<SettingsPage>()
+                .map(|page| (page, MouseStateHandle::default()))
+                .collect(),
+            switch_states: enum_iterator::all::<SettingKey>()
+                .map(|key| (key, SwitchStateHandle::default()))
+                .collect(),
+            button_states: enum_iterator::all::<SettingKey>()
+                .map(|key| (key, MouseStateHandle::default()))
+                .collect(),
+            stepper_states: enum_iterator::all::<SettingKey>()
+                .map(|key| (key, Default::default()))
+                .collect(),
+            dropdown: None,
+            scroll_state: ClippedScrollStateHandle::default(),
+        }
+    }
+
+    pub fn select_page(&mut self, page: SettingsPage, ctx: &mut ViewContext<Self>) {
+        if self.page != page {
+            self.page = page;
+            self.dropdown = None;
+            self.scroll_state = ClippedScrollStateHandle::default();
+            ctx.notify();
+        }
+    }
+
+    /// The pages in the sidebar: all of them, or those with settings matching the search.
+    pub fn visible_pages(&self, app: &AppContext) -> Vec<(SettingsPage, Option<usize>)> {
+        let searching = !self.query.trim().is_empty();
+        enum_iterator::all::<SettingsPage>()
+            .filter_map(|page| {
+                if !searching {
+                    return Some((page, None));
+                }
+                let count = settings_pages::match_count(page, &self.query, app);
+                (count > 0).then_some((page, Some(count)))
+            })
+            .collect()
+    }
+
+    /// While searching, stays on the page if it has matches, else shows the first that does.
+    fn show_matching_page(&mut self, ctx: &mut ViewContext<Self>) {
+        let pages = self.visible_pages(ctx);
+        if !pages.iter().any(|(page, _)| *page == self.page)
+            && let Some((page, _)) = pages.first()
+        {
+            self.select_page(*page, ctx);
+        }
+    }
+
+    fn step_page(&mut self, forward: bool, ctx: &mut ViewContext<Self>) {
+        let pages = self.visible_pages(ctx);
+        let Some(index) = pages.iter().position(|(page, _)| *page == self.page) else {
+            return;
+        };
+        let next = if forward {
+            index + 1
+        } else {
+            index.wrapping_sub(1)
+        };
+        if let Some((page, _)) = pages.get(next) {
+            self.select_page(*page, ctx);
+        }
+    }
+
+    fn render_control(&self, row: &Row, appearance: &Appearance) -> Box<dyn Element> {
+        let key = row.key;
+        let enabled = row.enabled;
+        match &row.control {
+            Control::Toggle(on) => switch(
+                appearance,
+                &self.switch_states[&key],
+                *on,
+                enabled,
+                SettingsViewAction::Change(key, Change::Toggle),
+            ),
+            Control::Choice { options, selected } => {
+                let open = self.dropdown.as_ref().filter(|(open, _)| *open == key);
+                let button = dropdown_button(
+                    appearance,
+                    &self.button_states[&key],
+                    options.get(*selected).map_or("", String::as_str),
+                    open.is_some(),
+                    enabled,
+                    SettingsViewAction::OpenDropdown(key),
+                );
+                match open {
+                    Some((_, states)) => with_dropdown_menu(
+                        button,
+                        dropdown_menu(
+                            appearance,
+                            options,
+                            *selected,
+                            states,
+                            move |index| SettingsViewAction::Change(key, Change::Choose(index)),
+                            SettingsViewAction::CloseDropdown,
+                        ),
+                    ),
+                    None => button,
+                }
+            }
+            Control::Number {
+                value, min, max, ..
+            } => stepper(
+                appearance,
+                &value.to_string(),
+                &self.stepper_states[&key],
+                (enabled && value > min)
+                    .then_some(SettingsViewAction::Change(key, Change::Step(false))),
+                (enabled && value < max)
+                    .then_some(SettingsViewAction::Change(key, Change::Step(true))),
+            ),
+            Control::Button { value, label } => {
+                let theme = appearance.theme();
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(12.)
+                    .with_child(
+                        Text::new_inline(
+                            value.clone(),
+                            appearance.ui_font_family(),
+                            appearance.ui_font_size() + 1.,
+                        )
+                        .with_color(theme.sub_text_color(theme.background()).into_solid())
+                        .finish(),
+                    )
+                    .with_child(text_button(
+                        appearance,
+                        &self.button_states[&key],
+                        label,
+                        enabled,
+                        SettingsViewAction::Change(key, Change::Press),
+                    ))
+                    .finish()
+            }
+            Control::Info(text) => {
+                let theme = appearance.theme();
+                Text::new_inline(
+                    text.clone(),
+                    appearance.ui_font_family(),
+                    appearance.ui_font_size() + 1.,
+                )
+                .with_color(theme.sub_text_color(theme.background()).into_solid())
+                .finish()
+            }
+        }
+    }
+
+    fn render_sidebar(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let mut column = Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(2.)
+            .with_child(
+                Container::new(ChildView::new(&self.search).finish())
+                    .with_margin_bottom(12.)
+                    .finish(),
+            );
+        for (page, count) in self.visible_pages(app) {
+            column.add_child(nav_item(
+                appearance,
+                &self.nav_states[&page],
+                page.title(),
+                count,
+                page == self.page,
+                SettingsViewAction::SelectPage(page),
+            ));
+        }
+        ConstrainedBox::new(
+            Container::new(column.finish())
+                .with_uniform_padding(12.)
+                .with_border(Border::right(1.).with_border_fill(theme.outline()))
+                .finish(),
+        )
+        .with_width(SIDEBAR_WIDTH)
+        .finish()
+    }
+
+    fn render_page(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let sections = page_sections(self.page, &self.query, app);
+        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+        if sections.is_empty() {
+            column.add_child(
+                Text::new_inline(
+                    "No settings match your search.".to_owned(),
+                    appearance.ui_font_family(),
+                    appearance.ui_font_size() + 1.,
+                )
+                .with_color(theme.sub_text_color(theme.background()).into_solid())
+                .finish(),
+            );
+        } else {
+            column.add_child(page_title(appearance, self.page.title()));
+            for (index, section) in sections.iter().enumerate() {
+                column.add_child(sub_header(appearance, section.title, index == 0));
+                for row in &section.rows {
+                    column.add_child(setting_row(
+                        appearance,
+                        row.label,
+                        &row.description,
+                        self.render_control(row, appearance),
+                        row.enabled,
+                    ));
+                }
+            }
+        }
+        let page = Align::new(
+            ConstrainedBox::new(column.finish())
+                .with_max_width(MAX_PAGE_WIDTH)
+                .finish(),
+        )
+        .top_left()
+        .finish();
+        ClippedScrollable::vertical(
+            self.scroll_state.clone(),
+            Container::new(page)
+                .with_uniform_padding(PAGE_PADDING)
+                .finish(),
+            ScrollbarWidth::Auto,
+            theme.nonactive_ui_detail().into(),
+            theme.active_ui_detail().into(),
+            warpui::elements::Fill::None,
+        )
+        .finish()
+    }
+}
+
+impl View for SettingsView {
+    fn ui_name() -> &'static str {
+        "SettingsView"
+    }
+
+    fn keymap_context(&self, _: &AppContext) -> Context {
+        Self::default_keymap_context()
+    }
+
+    fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
+        if focus_ctx.is_self_focused() {
+            self.search.update(ctx, |search, ctx| search.focus(ctx));
+        }
+    }
+
+    fn render(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_child(self.render_sidebar(appearance, app))
+            .with_child(Shrinkable::new(1., self.render_page(appearance, app)).finish())
+            .finish()
+    }
+}
+
+impl TypedActionView for SettingsView {
+    type Action = SettingsViewAction;
+
+    fn handle_action(&mut self, action: &SettingsViewAction, ctx: &mut ViewContext<Self>) {
+        match *action {
+            SettingsViewAction::SelectPage(page) => self.select_page(page, ctx),
+            SettingsViewAction::StepPage(forward) => self.step_page(forward, ctx),
+            SettingsViewAction::OpenDropdown(key) => {
+                let options = page_sections(self.page, &self.query, ctx)
+                    .into_iter()
+                    .flat_map(|section| section.rows)
+                    .find(|row| row.key == key)
+                    .map_or(0, |row| match row.control {
+                        Control::Choice { options, .. } => options.len(),
+                        _ => 0,
+                    });
+                // Each option its own state: `vec![state; n]` would share one.
+                let states = (0..options).map(|_| MouseStateHandle::default()).collect();
+                self.dropdown = Some((key, states));
+                ctx.notify();
+            }
+            SettingsViewAction::CloseDropdown => {
+                self.dropdown = None;
+                ctx.notify();
+            }
+            SettingsViewAction::Change(key, change) => {
+                self.dropdown = None;
+                ctx.notify();
+                match settings_pages::apply(key, change, ctx) {
+                    Some(Effect::ChooseTheme(mode)) => {
+                        ctx.emit(SettingsViewEvent::ChooseTheme(mode))
+                    }
+                    None => {}
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "settings_view_tests.rs"]
+mod tests;

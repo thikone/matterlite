@@ -211,7 +211,12 @@ impl ThemeChooser {
     /// Prepares the chooser for showing: picks the mode for the active theme and selects
     /// that mode's theme.
     pub fn open(&mut self, ctx: &mut ViewContext<Self>) {
-        let mode = ThemeChooserMode::for_active_theme(ctx);
+        self.open_for(ThemeChooserMode::for_active_theme(ctx), ctx);
+    }
+
+    /// Prepares the chooser for picking `mode`'s theme (the Settings page's Light and Dark
+    /// cards), and selects that theme.
+    pub fn open_for(&mut self, mode: ThemeChooserMode, ctx: &mut ViewContext<Self>) {
         self.set_mode(mode);
         self.select_theme(mode.into_theme_kind(ctx), ctx);
         ctx.notify();

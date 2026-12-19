@@ -4,9 +4,9 @@
 // new.
 
 //! The window's root view: tab bar, theme chooser (when open), tool panel, chat tab content and
-//! right panel.
+//! right panel. A Settings tab (M9) can follow the chat tabs; its view comes from the owner.
 
-use ml_themes::theme_chooser::ThemeChooserAction;
+use ml_themes::theme_chooser::{ThemeChooserAction, ThemeChooserMode};
 use ml_themes::{ThemeChooser, ThemeChooserEvent};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::color::internal_colors;
@@ -22,8 +22,8 @@ use warpui::{
 
 use crate::right_panel::RightPanel;
 use crate::tab_bar::{
-    AccountBadge, AccountEntry, AccountMenu, AccountMenuItem, ChatTab, TabBar, TabMenu,
-    TabMenuItem, TabSpec, render_tab_bar,
+    AccountBadge, AccountEntry, AccountMenu, AccountMenuItem, ChatTab, SettingsMenu,
+    SettingsMenuItem, TabBadge, TabBar, TabLeading, TabMenu, TabMenuItem, TabSpec, render_tab_bar,
 };
 use crate::tool_panel::{ToolPanel, ToolPanelEvent, ToolPanelTab};
 use crate::window_controls::{self, ButtonsSide, WindowButton, WindowButtonStates, WindowFrame};
@@ -72,6 +72,17 @@ pub enum WorkspaceAction {
     },
     /// Opens the theme chooser as a panel left of the tool panel, or closes it.
     ToggleThemeChooser,
+    /// The ⚙ button in the tab bar was clicked.
+    OpenSettingsMenu,
+    /// A choice in the settings menu.
+    SettingsMenu(SettingsMenuItem),
+    CloseSettingsMenu,
+    /// Ctrl/Cmd+, : open the Settings tab, or show it.
+    OpenSettings,
+    /// The Settings tab was clicked.
+    ShowSettingsTab,
+    /// The Settings tab's close button, a middle click, or Ctrl/Cmd+W while it is shown.
+    CloseSettingsTab,
     /// The account button in the tab bar was clicked.
     OpenAccountMenu,
     /// A choice in the account menu.
@@ -125,6 +136,11 @@ pub enum WorkspaceEvent {
     RightPanelClosed,
     /// The right panel has a new width ([`Workspace::right_panel_width`]).
     RightPanelResized,
+    /// Open the Settings tab (Ctrl/Cmd+, or the settings menu); the owner supplies its view
+    /// ([`Workspace::open_settings_tab`]).
+    OpenSettings,
+    /// The Settings tab was closed; the workspace already removed it.
+    SettingsClosed,
 }
 
 /// Registers the workspace keybindings (MatterLite.md §10.5).
@@ -179,6 +195,7 @@ pub fn init(app: &mut AppContext) {
             WorkspaceAction::ToggleThemeChooser,
             workspace(),
         ),
+        FixedBinding::new("cmdorctrl-,", WorkspaceAction::OpenSettings, workspace()),
         FixedBinding::new(
             "escape",
             WorkspaceAction::CloseRightPanel,
@@ -202,6 +219,12 @@ pub struct Workspace {
     theme_chooser_open: bool,
     account: Option<AccountBadge>,
     account_mouse_state: MouseStateHandle,
+    settings_menu: Option<SettingsMenu>,
+    settings_mouse_state: MouseStateHandle,
+    /// The Settings tab after the chat tabs: its tab and its view.
+    settings: Option<(ChatTab, Box<dyn crate::ToolPane>)>,
+    /// The Settings tab is the one shown (instead of the active chat tab).
+    settings_shown: bool,
     /// Lines shown while no chat is open.
     placeholder: Vec<String>,
     /// The active tab's content, supplied by the app.
@@ -251,6 +274,10 @@ impl Workspace {
             theme_chooser_open: false,
             account: None,
             account_mouse_state: MouseStateHandle::default(),
+            settings_menu: None,
+            settings_mouse_state: MouseStateHandle::default(),
+            settings: None,
+            settings_shown: false,
             placeholder: Vec::new(),
             content: None,
             banner: None,
@@ -373,10 +400,96 @@ impl Workspace {
 
     /// Moves the focus into the tab content (or onto the workspace without one).
     pub fn focus_content(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.settings_shown
+            && let Some((_, settings)) = &self.settings
+        {
+            settings.focus_from(ctx);
+            return;
+        }
         match &self.content {
             Some(content) if self.active_tab.is_some() => content.focus_from(ctx),
             _ => ctx.focus_self(),
         }
+    }
+
+    /// Adds the Settings tab after the chat tabs with this view, or gives it the view; `show`
+    /// shows it and moves the focus into it.
+    pub fn open_settings_tab(
+        &mut self,
+        content: Box<dyn crate::ToolPane>,
+        show: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let tab = self.settings.take().map_or_else(
+            || {
+                ChatTab::new(TabSpec {
+                    title: "Settings".to_owned(),
+                    leading: TabLeading::Icon(warp_core::ui::icons::Icon::Settings),
+                    badge: TabBadge::None,
+                    unread: false,
+                    pinned: false,
+                    typing: false,
+                })
+            },
+            |(tab, _)| tab,
+        );
+        self.settings = Some((tab, content));
+        if show {
+            self.show_settings_tab(ctx);
+        }
+        ctx.notify();
+    }
+
+    pub fn has_settings_tab(&self) -> bool {
+        self.settings.is_some()
+    }
+
+    /// The Settings tab is the one shown.
+    pub fn is_settings_shown(&self) -> bool {
+        self.settings_shown && self.settings.is_some()
+    }
+
+    fn show_settings_tab(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.settings.is_some() {
+            self.settings_shown = true;
+            self.focus_content(ctx);
+            ctx.notify();
+        }
+    }
+
+    /// Shows the active chat tab again if the Settings tab was shown (it stays open).
+    pub fn show_chat_content(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.settings_shown {
+            self.settings_shown = false;
+            ctx.notify();
+        }
+    }
+
+    fn close_settings_tab(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.settings.take().is_some() {
+            let was_shown = std::mem::take(&mut self.settings_shown);
+            if was_shown {
+                self.focus_content(ctx);
+            }
+            ctx.notify();
+            ctx.emit(WorkspaceEvent::SettingsClosed);
+        }
+    }
+
+    /// Opens the theme chooser (it stays open if it is), choosing the theme for `mode`, or for
+    /// the active theme without one.
+    pub fn open_theme_chooser(
+        &mut self,
+        mode: Option<ThemeChooserMode>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.theme_chooser_open = true;
+        self.theme_chooser.update(ctx, |chooser, ctx| match mode {
+            Some(mode) => chooser.open_for(mode, ctx),
+            None => chooser.open(ctx),
+        });
+        ctx.focus(&self.theme_chooser);
+        ctx.notify();
     }
 
     /// Opens the account menu under the account button with these accounts (M8 step 2b).
@@ -510,25 +623,41 @@ impl Workspace {
 
     fn activate_tab(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
         if index < self.tabs.len() {
+            self.show_chat_content(ctx);
             ctx.emit(WorkspaceEvent::ActivateTab(index));
         }
     }
 
+    /// The next or previous tab; the Settings tab counts as the last one.
     fn step_tab(&mut self, forward: bool, ctx: &mut ViewContext<Self>) {
-        let len = self.tabs.len();
+        let len = self.tabs.len() + usize::from(self.settings.is_some());
         if len == 0 {
             return;
         }
-        let index = match (self.active_tab, forward) {
-            (Some(active), true) => (active + 1) % len,
-            (Some(active), false) => (active + len - 1) % len,
+        let current = if self.is_settings_shown() {
+            Some(self.tabs.len())
+        } else {
+            self.active_tab
+        };
+        let index = match (current, forward) {
+            (Some(current), true) => (current + 1) % len,
+            (Some(current), false) => (current + len - 1) % len,
             (None, true) => 0,
             (None, false) => len - 1,
         };
-        self.activate_tab(index, ctx);
+        if index == self.tabs.len() {
+            self.show_settings_tab(ctx);
+        } else {
+            self.activate_tab(index, ctx);
+        }
     }
 
     fn render_tab_content(&self, appearance: &Appearance) -> Box<dyn Element> {
+        if self.settings_shown
+            && let Some((_, settings)) = &self.settings
+        {
+            return settings.render();
+        }
         if let Some(content) = &self.content
             && self.active_tab.is_some()
         {
@@ -637,12 +766,18 @@ impl View for Workspace {
             .with_child(render_tab_bar(
                 TabBar {
                     tabs: &self.tabs,
-                    active: self.active_tab,
+                    active: self.active_tab.filter(|_| !self.is_settings_shown()),
                     menu: self.tab_menu.as_ref(),
                     fixed_tab_width: self.fixed_tab_width,
                     tool_panel_open: self.tool_panel_open,
                     tool_panel_mouse_state: &self.tool_panel_mouse_state,
                     new_tab_mouse_state: &self.new_tab_mouse_state,
+                    settings_tab: self
+                        .settings
+                        .as_ref()
+                        .map(|(tab, _)| (tab, self.settings_shown)),
+                    settings_mouse_state: &self.settings_mouse_state,
+                    settings_menu: self.settings_menu.as_ref(),
                     account: self
                         .account
                         .as_ref()
@@ -729,10 +864,31 @@ impl TypedActionView for Workspace {
                 }
             }
             WorkspaceAction::CloseActiveTab => {
-                if let Some(active) = self.active_tab {
+                if self.is_settings_shown() {
+                    self.close_settings_tab(ctx);
+                } else if let Some(active) = self.active_tab {
                     ctx.emit(WorkspaceEvent::CloseTab(active));
                 }
             }
+            WorkspaceAction::OpenSettingsMenu => {
+                self.settings_menu = Some(SettingsMenu::default());
+                ctx.notify();
+            }
+            WorkspaceAction::CloseSettingsMenu => {
+                self.settings_menu = None;
+                ctx.notify();
+            }
+            WorkspaceAction::SettingsMenu(item) => {
+                self.settings_menu = None;
+                ctx.notify();
+                match item {
+                    SettingsMenuItem::Settings => ctx.emit(WorkspaceEvent::OpenSettings),
+                    SettingsMenuItem::Themes => self.toggle_theme_chooser(ctx),
+                }
+            }
+            WorkspaceAction::OpenSettings => ctx.emit(WorkspaceEvent::OpenSettings),
+            WorkspaceAction::ShowSettingsTab => self.show_settings_tab(ctx),
+            WorkspaceAction::CloseSettingsTab => self.close_settings_tab(ctx),
             WorkspaceAction::ReopenClosedTab => ctx.emit(WorkspaceEvent::ReopenClosedTab),
             WorkspaceAction::OpenTabMenu(index) => {
                 self.tab_menu = Some(TabMenu {
@@ -772,3 +928,7 @@ impl TypedActionView for Workspace {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "workspace_tests.rs"]
+mod tests;

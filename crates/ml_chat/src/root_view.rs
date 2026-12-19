@@ -45,6 +45,7 @@ use crate::login_view::LoginView;
 use crate::search_pane::{SearchEvent, SearchPane};
 use crate::session::{Active, Session, SessionEvent, SessionState};
 use crate::settings::ChatSettings;
+use crate::settings_view::{SettingsView, SettingsViewEvent};
 use crate::switcher_view::{SwitcherEvent, SwitcherView};
 use crate::tabs::{ChatKey, ChatTabs, DEFAULT_MAX_TABS, FileRole, FileTab, Tab, thread_title};
 
@@ -228,6 +229,12 @@ pub struct RootView {
     files_opening: HashMap<mm_model::FileId, (mm_model::FileInfo, Then)>,
     switcher: Option<ViewHandle<SwitcherView>>,
     switcher_open: bool,
+    /// The Settings tab's view while the tab is open (M9). It belongs to the window, not to an
+    /// account: it stays when another account is shown.
+    settings: Option<ViewHandle<SettingsView>>,
+    /// The Settings tab was the one shown, kept while no workspace is (the login screen of
+    /// "Add an account…").
+    settings_shown: bool,
     tabs: ChatTabs,
     /// The saved tabs are restored once the store holds the account's chats.
     tabs_restored: bool,
@@ -369,6 +376,8 @@ impl RootView {
             files_opening: HashMap::new(),
             switcher: None,
             switcher_open: false,
+            settings: None,
+            settings_shown: false,
             tabs: ChatTabs::new(DEFAULT_MAX_TABS),
             tabs_restored: false,
             open_channel: None,
@@ -395,6 +404,11 @@ impl RootView {
     }
 
     fn on_state_changed(&mut self, ctx: &mut ViewContext<Self>) {
+        // The Settings tab moves to the new workspace as it was.
+        if let Some(workspace) = &self.workspace {
+            self.settings_shown = workspace.as_ref(ctx).is_settings_shown();
+        }
+        let settings_shown = self.settings_shown;
         self.dialog = None;
         self.connection = None;
         self.retry_at = None;
@@ -584,6 +598,9 @@ impl RootView {
             self.chats = Some(chats);
             self.restore_tabs(ctx);
             self.on_status_changed(ctx);
+            if let Some(settings) = self.settings.clone() {
+                self.attach_settings(settings, settings_shown, ctx);
+            }
         } else {
             self.workspace = None;
             self.chats = None;
@@ -1406,6 +1423,8 @@ impl RootView {
                 ctx.notify();
             }
             WorkspaceEvent::NewTab => self.open_switcher(ctx),
+            WorkspaceEvent::OpenSettings => self.open_settings(ctx),
+            WorkspaceEvent::SettingsClosed => self.settings = None,
             WorkspaceEvent::BannerAction => {
                 if let Some(command) = self.banner_action.clone() {
                     Session::as_ref(ctx).send(command);
@@ -1465,7 +1484,45 @@ impl RootView {
         self.tabs.set_cap(max_tabs(ctx));
         self.tabs.open(key);
         self.after_tabs_change(ctx);
+        if let Some(workspace) = &self.workspace {
+            workspace.update(ctx, |workspace, ctx| workspace.show_chat_content(ctx));
+        }
         self.focus_chat(ctx);
+    }
+
+    /// Shows the Settings tab, opening it first if it isn't (Ctrl/Cmd+, or the ⚙ menu).
+    fn open_settings(&mut self, ctx: &mut ViewContext<Self>) {
+        let settings = match &self.settings {
+            Some(settings) => settings.clone(),
+            None => {
+                let settings = ctx.add_typed_action_view(SettingsView::new);
+                ctx.subscribe_to_view(&settings, |me, _, event, ctx| match *event {
+                    SettingsViewEvent::ChooseTheme(mode) => {
+                        if let Some(workspace) = &me.workspace {
+                            workspace.update(ctx, |workspace, ctx| {
+                                workspace.open_theme_chooser(Some(mode), ctx)
+                            });
+                        }
+                    }
+                });
+                self.settings = Some(settings.clone());
+                settings
+            }
+        };
+        self.attach_settings(settings, true, ctx);
+    }
+
+    fn attach_settings(
+        &mut self,
+        settings: ViewHandle<SettingsView>,
+        show: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if let Some(workspace) = &self.workspace {
+            workspace.update(ctx, |workspace, ctx| {
+                workspace.open_settings_tab(Box::new(ViewPane(settings)), show, ctx)
+            });
+        }
     }
 
     /// A desktop notification for a new post, unless this window is focused on its chat (or

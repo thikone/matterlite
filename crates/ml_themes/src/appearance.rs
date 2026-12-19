@@ -34,7 +34,7 @@ pub struct AppearanceManager {
 }
 
 impl AppearanceManager {
-    pub(crate) fn new(themes: WarpThemeConfig, ctx: &mut ModelContext<Self>) -> Self {
+    pub fn new(themes: WarpThemeConfig, ctx: &mut ModelContext<Self>) -> Self {
         ctx.subscribe_to_model(&ThemeSettings::handle(ctx), move |me, _, _event, ctx| {
             me.refresh_theme_state(ctx);
         });

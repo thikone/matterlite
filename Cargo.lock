@@ -4956,6 +4956,7 @@ dependencies = [
  "chrono",
  "concat-idents",
  "diesel",
+ "enum-iterator",
  "fuzzy_match",
  "log",
  "ml_editor",

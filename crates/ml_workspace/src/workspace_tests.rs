@@ -1,0 +1,182 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use ml_themes::{AppearanceManager, ThemeSettings, WarpThemeConfig};
+use warpui::elements::Empty;
+use warpui::platform::WindowStyle;
+use warpui::{App, ModelHandle};
+use warpui_extras::user_preferences::in_memory::InMemoryPreferences;
+
+use super::*;
+use crate::ViewPane;
+
+fn initialize_app(app: &mut App) {
+    app.add_singleton_model(|_| {
+        settings::PublicPreferences::new(Box::<InMemoryPreferences>::default())
+    });
+    app.add_singleton_model(|_| {
+        settings::PrivatePreferences::new(Box::<InMemoryPreferences>::default())
+    });
+    app.add_singleton_model(|_| settings::SettingsManager::default());
+    app.update(ThemeSettings::register);
+    app.add_singleton_model(|_| Appearance::mock());
+    app.add_singleton_model(|ctx| AppearanceManager::new(WarpThemeConfig::new(), ctx));
+    app.update(ml_editor::init);
+    app.update(ml_themes::theme_chooser::init);
+    app.update(init);
+}
+
+/// Stands in for the Settings view.
+struct Page;
+
+impl Entity for Page {
+    type Event = ();
+}
+
+impl View for Page {
+    fn ui_name() -> &'static str {
+        "Page"
+    }
+
+    fn render(&self, _: &AppContext) -> Box<dyn Element> {
+        Empty::new().finish()
+    }
+}
+
+impl TypedActionView for Page {
+    type Action = ();
+}
+
+#[derive(Default)]
+struct Events(Vec<WorkspaceEvent>);
+
+impl Entity for Events {
+    type Event = ();
+}
+
+fn add_workspace(app: &mut App) -> (ViewHandle<Workspace>, ModelHandle<Events>) {
+    let workspace = app.add_window(WindowStyle::NotStealFocus, Workspace::new).1;
+    let events = app.add_model(|ctx| {
+        ctx.subscribe_to_view(&workspace, |events: &mut Events, _, event, _| {
+            events.0.push(event.clone())
+        });
+        Events::default()
+    });
+    let spec = |title: &str| TabSpec {
+        title: title.to_owned(),
+        leading: TabLeading::None,
+        badge: TabBadge::None,
+        unread: false,
+        pinned: false,
+        typing: false,
+    };
+    workspace.update(app, |workspace, ctx| {
+        workspace.set_tabs(vec![spec("one"), spec("two")], Some(0), ctx)
+    });
+    (workspace, events)
+}
+
+fn open_settings(app: &mut App, workspace: &ViewHandle<Workspace>, show: bool) {
+    let page = workspace.update(app, |_, ctx| ctx.add_typed_action_view(|_| Page));
+    workspace.update(app, |workspace, ctx| {
+        workspace.open_settings_tab(Box::new(ViewPane(page)), show, ctx)
+    });
+}
+
+fn act(app: &mut App, workspace: &ViewHandle<Workspace>, action: WorkspaceAction) {
+    workspace.update(app, |workspace, ctx| workspace.handle_action(&action, ctx));
+}
+
+fn taken(app: &mut App, events: &ModelHandle<Events>) -> Vec<WorkspaceEvent> {
+    events.update(app, |events, _| std::mem::take(&mut events.0))
+}
+
+#[test]
+fn ctrl_comma_and_the_menu_ask_the_owner_for_the_settings() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (workspace, events) = add_workspace(&mut app);
+        act(&mut app, &workspace, WorkspaceAction::OpenSettings);
+        act(&mut app, &workspace, WorkspaceAction::OpenSettingsMenu);
+        assert!(workspace.read(&app, |workspace, _| workspace.settings_menu.is_some()));
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::SettingsMenu(SettingsMenuItem::Settings),
+        );
+        assert!(workspace.read(&app, |workspace, _| workspace.settings_menu.is_none()));
+        assert_eq!(
+            taken(&mut app, &events),
+            [WorkspaceEvent::OpenSettings, WorkspaceEvent::OpenSettings]
+        );
+
+        // Themes opens the chooser itself.
+        act(&mut app, &workspace, WorkspaceAction::OpenSettingsMenu);
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::SettingsMenu(SettingsMenuItem::Themes),
+        );
+        assert!(workspace.read(&app, |workspace, _| workspace.theme_chooser_open));
+        assert!(taken(&mut app, &events).is_empty());
+    });
+}
+
+#[test]
+fn the_settings_tab_follows_the_chat_tabs_and_takes_its_turn() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (workspace, events) = add_workspace(&mut app);
+        let shown = |app: &App| workspace.read(app, |workspace, _| workspace.is_settings_shown());
+
+        // Added without showing it (another account's window), then shown.
+        open_settings(&mut app, &workspace, false);
+        assert!(workspace.read(&app, |workspace, _| workspace.has_settings_tab()));
+        assert!(!shown(&app));
+        act(&mut app, &workspace, WorkspaceAction::ShowSettingsTab);
+        assert!(shown(&app));
+
+        // A chat tab hides it; it stays open.
+        act(&mut app, &workspace, WorkspaceAction::ActivateTab(1));
+        assert!(!shown(&app));
+        assert_eq!(taken(&mut app, &events), [WorkspaceEvent::ActivateTab(1)]);
+
+        // Ctrl+Tab from the last chat tab reaches it, and from it the first chat tab;
+        // Ctrl+Shift+Tab from the first chat tab comes back to it. (The owner makes the
+        // activated tab the active one.)
+        let set_active = |app: &mut App, active| {
+            workspace.update(app, |workspace, ctx| {
+                let tabs = workspace.tabs.iter().map(|tab| tab.spec.clone()).collect();
+                workspace.set_tabs(tabs, Some(active), ctx)
+            })
+        };
+        set_active(&mut app, 1);
+        act(&mut app, &workspace, WorkspaceAction::ActivateNextTab);
+        assert!(shown(&app));
+        act(&mut app, &workspace, WorkspaceAction::ActivateNextTab);
+        assert!(!shown(&app));
+        assert_eq!(taken(&mut app, &events), [WorkspaceEvent::ActivateTab(0)]);
+        set_active(&mut app, 0);
+        act(&mut app, &workspace, WorkspaceAction::ActivatePrevTab);
+        assert!(shown(&app));
+    });
+}
+
+#[test]
+fn ctrl_w_closes_the_settings_tab_while_it_is_shown() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (workspace, events) = add_workspace(&mut app);
+        open_settings(&mut app, &workspace, true);
+        act(&mut app, &workspace, WorkspaceAction::CloseActiveTab);
+        assert!(!workspace.read(&app, |workspace, _| workspace.has_settings_tab()));
+        assert_eq!(taken(&mut app, &events), [WorkspaceEvent::SettingsClosed]);
+
+        // Without it, Ctrl+W closes the chat tab; the close button closes the Settings tab
+        // even while a chat tab is shown.
+        act(&mut app, &workspace, WorkspaceAction::CloseActiveTab);
+        assert_eq!(taken(&mut app, &events), [WorkspaceEvent::CloseTab(0)]);
+        open_settings(&mut app, &workspace, false);
+        act(&mut app, &workspace, WorkspaceAction::CloseSettingsTab);
+        assert_eq!(taken(&mut app, &events), [WorkspaceEvent::SettingsClosed]);
+    });
+}

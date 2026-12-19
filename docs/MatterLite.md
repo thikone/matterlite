@@ -140,7 +140,7 @@ below means "copied whole, then pruned and adapted as needed".
 | `crates/ui_components` | `dialog`, `button`, `switch`, `tooltip`, `lightbox` (image viewer), `keyboard_shortcut` | Warp-specific styling hooks |
 | `app/src/editor/` (+ `settings/editor.rs`, `settings/select.rs`, small `util` helpers) → new crate `ml_editor` (done in M0) | `EditorView` in one file, `EditorView.rs`: single-line and multi-line editing, CRDT buffer with undo, multiple cursors, soft wrap, IME, placeholders, decorators; cursor and selection settings. Details: [`EditorView.md`](EditorView.md) | Vim mode, voice input, AI context menu and image attachments, autosuggestions, command x-ray, smart select, fold commands, shared-session peers and remote edits (to restore for collaborative drafts: [`MatterLite-Collaborate.md`](MatterLite-Collaborate.md) §8), terminal-only actions |
 | `app/src/themes/` → new crate `ml_themes` | `default_themes.rs` (all built-in `WarpTheme`s and their ANSI palettes), `theme.rs` (`ThemeKind`, custom YAML themes from `themes_dir()`, `RespectSystemTheme` light/dark pairs), `theme_chooser.rs` (picker UI), optionally `theme_creator*` (builds a theme from an image) | Referral-reward themes (`SentReferralReward`, `ReceivedReferralReward`), telemetry, Warp Drive/cloud hooks. Then add the Mattermost themes (§11). |
-| `app/src/workspace/view/{left_panel.rs, right_panel.rs, vertical_tabs*}`, `app/src/tab.rs`, `app/src/pane_group/`, `app/src/undo_close/` → new crate `ml_workspace` | Toolbelt + tool panel (`ToolPanelView` with MatterLite's 6 variants, resizing, persisted state), right panel shell (resizable/maximize/close), tab bar (`TabBarState`, `TabComponent`, pin/colour/rename/drag/close/reopen, `ActivateTabByNumber`), vertical tabs, pane groups (for split panes after the MVP) | Terminal sessions, code review contents of the right panel, agent management, Warp Drive, tab configs/launch configs, telemetry. `workspace/view.rs` is about 29k lines: **copy patterns and the needed parts, don't port it whole**. |
+| `app/src/workspace/view/{left_panel.rs, right_panel.rs, vertical_tabs*}`, `app/src/tab.rs`, `app/src/pane_group/`, `app/src/undo_close/` → new crate `ml_workspace` | Toolbelt + tool panel (`ToolPanelView` with MatterLite's 6 variants, resizing, persisted state), right panel shell (resizable/maximize/close), tab bar (`TabBarState`, `TabComponent`, pin/colour/rename/drag/close/reopen, `ActivateTabByNumber`), pane groups (for split panes after the MVP; vertical tabs dropped in M9) | Terminal sessions, code review contents of the right panel, agent management, Warp Drive, tab configs/launch configs, telemetry. `workspace/view.rs` is about 29k lines: **copy patterns and the needed parts, don't port it whole**. |
 | `app/src/workspace/view/session_history.rs` → `ml_workspace::search_bar` | The search field + toggle bar + `Matcher` (§10.10) as a reusable `SearchBarView`; the row list and selection patterns as the model for the History pane | Block-list/terminal coupling, block menus, capture commands |
 | `app/src/code/file_tree/` + `app/src/code/icon.rs` | Tree view (collapsible groups, keyboard navigation, context menu) and file-type icons for the Files explorer (§10.9) | File-system watching, repository detection, file editing operations in the tree |
 | `app/src/code/` + `app/src/notebooks/` → new crate `ml_file_views` | Code editor view (`code/editor/*`: element, model, find, goto_line, nav_bar, scroll, Vim handler), `local_code_editor.rs` (load/save + editor model), Markdown/Jupyter viewer with Rendered/Raw toggle (`notebooks/file/`, the needed parts of `notebooks/editor/`), `util/openable_file_type.rs`, `util/image.rs` | LSP (`lsp`, find references, language server extension), AI diff validation, code review comments/inline diff, `remote_server`, `repo_metadata`, cloud objects, workspace/pane-group/terminal coupling. Replace them with small traits (§14.4). About 15k + 16k lines in Warp; the largest reuse job. |
@@ -273,7 +273,7 @@ For each crate:
 | M0 | `ml_workspace` shell (tab bar, toolbelt/tool panel, right panel) + `SearchBarView`; `ml_themes`; `ml_editor` (`EditorView`, for the search bar, login form and composer) |
 | M3 | History-pane row/selection patterns from `session_history.rs` |
 | M6 | `ml_file_views` (read-only spike in M0), `code/file_tree` for the Files explorer |
-| M9 | `pane_group` for split panes, vertical tabs |
+| M9 | `pane_group` for split panes (vertical tabs dropped, [`M9.md`](M9.md)) |
 
 For each extraction:
 
@@ -1037,16 +1037,16 @@ on the left with a toolbelt of icons, the **active tab's content** in the middle
   move the window, double-click to maximize, drag the edges to resize). Minimize,
   maximize/restore and close are drawn at its right end on Windows and Linux
   (`ml_workspace::window_controls`, from Warp's `app/src/util/traffic_lights*`); macOS shows
-  its native buttons at the left. The ⚙ at the right end (Settings) comes with the
-  `SettingsView` (M9).
+  its native buttons at the left. The ⚙ before them opens a menu: Settings (a Settings tab
+  after the chat tabs, also `Ctrl/Cmd+,`) and Themes ([`M9.md`](M9.md) §1a).
 - **Toolbelt and tool panel** (Warp's `app/src/workspace/view/left_panel.rs`,
   `ToolPanelView`): an icon per tab, `Alt+1…6` to switch, the same shortcut again to hide
   the panel, resizable, and the open tab and width persisted. Six tabs (§10.6).
 - **Tab bar** (Warp's `app/src/tab.rs`, `TabBarState`, `TabComponent`): the Tools panel
   button, one tab per recent chat (§10.7), `+` (open a chat), the account button. As in
   Warp: the close button over the tab's right end on hover, tab widths held while closing
-  tabs with it, the mouse's back/forward buttons switch tabs, shortcuts in the tooltips. Optional vertical tabs, as in Warp
-  (`app/src/workspace/view/vertical_tabs*`).
+  tabs with it, the mouse's back/forward buttons switch tabs, shortcuts in the tooltips.
+  (Warp's vertical tabs and tab groups were dropped in M9.)
 - **Chat tab content**: channel header, timeline, typing indicator, composer. Later (after
   the MVP) a tab can hold **split panes** using Warp's pane groups
   (`app/src/pane_group`), e.g. two chats or a chat next to a thread. Design the tab content
@@ -1055,7 +1055,7 @@ on the left with a toolbelt of icons, the **active tab's content** in the middle
   review in Warp): the reply thread with its own composer, and post edit history.
   Resizable, maximizable and closable; "Open in tab" turns the thread into a chat tab.
 - Other views: `LoginView` (server URL → ping → login → MFA), `SettingsView` (Warp's
-  settings page layout: Appearance/themes, Display, Keyboard, Notifications later),
+  settings page layout: a searchable sidebar of pages, [`M9.md`](M9.md)),
   `ChannelSwitcher` (Ctrl/Cmd+K with `fuzzy_match`, like Warp's command palette), and
   `ConnectionBanner` ("Reconnecting…").
 
@@ -1880,7 +1880,8 @@ and version resource.
 
 ## 18. Roadmap
 
-Done: M0 to M8 (each `Mn.md` records its steps as built). Next: M9.
+Done: M0 to M8 (each `Mn.md` records its steps as built). In progress: M9
+([`M9.md`](M9.md)).
 
 | Milestone | Content |
 |---|---|
@@ -1893,7 +1894,7 @@ Done: M0 to M8 (each `Mn.md` records its steps as built). Next: M9.
 | M6 Files + previews | Upload (multipart order!), **eager attachment pipeline** (P4: download on receive/cache, thumbnails, quota/eviction, `ml_extract` text extraction, `file_text_fts`, coverage reporting), file cards and thumbnails, OpenGraph/permalink embeds, message attachments; **Warp viewers** (`ml_file_views`): code editor, Markdown/Jupyter viewer, image lightbox; editing with "send as new version" / "save as"; snippets; edit attachments before sending; **Files explorer** pane (grouped by chat, local index + per-chat server listing, name/content search); History "files" search scope; Channel › Bookmarks; optional **Vim mode** for the code editor and the multi-line composers ([`MatterLite-ComposerVim.md`](MatterLite-ComposerVim.md)) |
 | M7 Notifications + search | OS notifications (WarpUI), mention highlighting/keys, tray + dock/taskbar badges, **Search** tab (server-wide messages/files with modifiers), slash commands, interactive buttons/dialogs |
 | M8 Auth + multi-server | Personal access tokens, SSO via system browser + custom URL scheme, multiple servers (store already keyed by `ServerId`) |
-| M9 Polish | **Split panes** in chat tabs (pane groups), vertical tabs option, tab groups, settings (`SettingsView` with the ⚙ button in the tab bar: notify props, display), theme creator, export/upload themes to Mattermost, i18n, drafts sync, LaTeX, accessibility |
+| M9 Polish | Settings (`SettingsView` in a tab, the ⚙ menu: every local setting, Sense per chat, the Mattermost account's settings, Offline & sync, Storage, keyboard shortcuts, Profile & Security), UI zoom (Ctrl+Wheel), theme creator and colour editor, export/upload themes to Mattermost, Warp's tab features (drag to reorder, rename), **split panes** in chat tabs (pane groups), i18n, drafts sync, LaTeX, accessibility. Vertical tabs and tab groups dropped |
 | M10 Collaborative drafts (optional) | Restore Warp's collaborative editing in `ml_editor` (remote edits, remote cursors, CRDT tests); `matterlite-collab` server plugin (session store, relay over plugin WebSocket events); `ml_collab` session layer; "Write together" in the composer, shared draft in the right panel, owner-only send — see [`MatterLite-Collaborate.md`](MatterLite-Collaborate.md) |
 
 ---

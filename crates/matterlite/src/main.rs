@@ -104,6 +104,7 @@ fn main() -> anyhow::Result<()> {
         ml_themes::theme_chooser::init(ctx);
         ml_workspace::init(ctx);
         ml_chat::init(ctx);
+        ml_chat::settings_pages::set_app_version(VERSION);
         tray::init(ctx);
         ctx.add_window(
             AddWindowOptions {

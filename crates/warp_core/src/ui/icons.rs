@@ -50,6 +50,8 @@ pub enum Icon {
     DotsHorizontal,
     LinkExternal,
     FaceSmile,
+    // MatterLite: the tab bar's settings button (M9).
+    Settings,
 }
 
 impl From<Icon> for &'static str {
@@ -86,6 +88,7 @@ impl From<Icon> for &'static str {
             Icon::Reply => "bundled/svg/reverse-left.svg",
             Icon::DotsHorizontal => "bundled/svg/dots-horizontal.svg",
             Icon::LinkExternal => "bundled/svg/link-external-02.svg",
+            Icon::Settings => "bundled/svg/settings.svg",
             // Drawn for MatterLite (Warp has no lock or archive icon).
             Icon::Lock => "matterlite/svg/lock.svg",
             Icon::Archive => "matterlite/svg/archive.svg",

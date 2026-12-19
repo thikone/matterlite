@@ -56,10 +56,21 @@ const TOOL_PANEL_KEY_LABEL: &str = if cfg!(target_os = "macos") {
 } else {
     "Ctrl+Shift+\\"
 };
+pub(crate) const SETTINGS_KEY_LABEL: &str = if cfg!(target_os = "macos") {
+    "⌘,"
+} else {
+    "Ctrl+,"
+};
+pub(crate) const THEMES_KEY_LABEL: &str = if cfg!(target_os = "macos") {
+    "⌘⌃T"
+} else {
+    "Ctrl+Alt+Shift+T"
+};
 
 fn tab_position_id(index: usize) -> String {
     format!("ml_workspace:tab:{index}")
 }
+const SETTINGS_TAB_POSITION_ID: &str = "ml_workspace:tab:settings";
 const LEADING_SIZE: f32 = 13.;
 
 /// What a tab shows; supplied by the app.
@@ -204,6 +215,32 @@ impl AccountMenu {
     }
 }
 
+/// What the settings menu (the ⚙ button) offers.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SettingsMenuItem {
+    /// Open the Settings tab.
+    Settings,
+    /// Open or close the theme chooser.
+    Themes,
+}
+
+/// The open settings menu.
+#[derive(Default)]
+pub(crate) struct SettingsMenu {
+    pub states: [MouseStateHandle; 2],
+}
+
+/// Where a tab's clicks go: a chat tab by its index, or the Settings tab.
+struct TabTarget {
+    position_id: String,
+    activate: WorkspaceAction,
+    close: WorkspaceAction,
+    /// The right-click menu; the Settings tab has none.
+    menu: Option<WorkspaceAction>,
+    /// The tab is the last one, so no tab slides into its place when it closes.
+    is_last: bool,
+}
+
 /// The shortcut that shows the account at `number` (1–9) in the account menu
 /// (`workspace::init`).
 fn account_key_label(number: usize) -> String {
@@ -231,6 +268,11 @@ pub(crate) struct TabBar<'a> {
     pub tool_panel_open: bool,
     pub tool_panel_mouse_state: &'a MouseStateHandle,
     pub new_tab_mouse_state: &'a MouseStateHandle,
+    /// The Settings tab after the chat tabs, and whether it is the one shown.
+    pub settings_tab: Option<(&'a ChatTab, bool)>,
+    pub settings_mouse_state: &'a MouseStateHandle,
+    /// The settings menu, open under the ⚙ button.
+    pub settings_menu: Option<&'a SettingsMenu>,
     pub account: Option<(&'a AccountBadge, &'a MouseStateHandle)>,
     /// The account menu, open under the account button.
     pub account_menu: Option<&'a AccountMenu>,
@@ -247,8 +289,10 @@ fn tab_bar_icon_button(
     icon: Icon,
     mouse_state: &MouseStateHandle,
     active: bool,
-    label: &str,
-    shortcut: &str,
+    // No label, no tooltip: e.g. while the button's menu is open, which the tooltip would
+    // cover.
+    label: Option<&str>,
+    shortcut: Option<&str>,
     action: WorkspaceAction,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -257,11 +301,18 @@ fn tab_bar_icon_button(
     } else {
         theme.sub_text_color(theme.background())
     };
-    let tooltip = appearance
-        .ui_builder()
-        .tool_tip_with_sublabel(label.to_owned(), shortcut.to_owned())
-        .build()
-        .finish();
+    let tooltip = label.map(|label| match shortcut {
+        Some(shortcut) => appearance
+            .ui_builder()
+            .tool_tip_with_sublabel(label.to_owned(), shortcut.to_owned())
+            .build()
+            .finish(),
+        None => appearance
+            .ui_builder()
+            .tool_tip(label.to_owned())
+            .build()
+            .finish(),
+    });
     let mut button = icon_button_with_color(appearance, icon, active, mouse_state.clone(), color);
     if active {
         button = button.with_active_styles(
@@ -269,8 +320,10 @@ fn tab_bar_icon_button(
                 .set_background(internal_colors::fg_overlay_3(theme).into()),
         );
     }
+    if let Some(tooltip) = tooltip {
+        button = button.with_tooltip(move || tooltip);
+    }
     button
-        .with_tooltip(move || tooltip)
         .build()
         .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action))
         .with_cursor(Cursor::PointingHand)
@@ -286,6 +339,9 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         tool_panel_open,
         tool_panel_mouse_state,
         new_tab_mouse_state,
+        settings_tab,
+        settings_mouse_state,
+        settings_menu,
         account,
         account_menu,
         window_buttons,
@@ -294,11 +350,18 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    let last = tabs.len().saturating_sub(1);
+    let last = (tabs.len() + usize::from(settings_tab.is_some())).saturating_sub(1);
     for (index, tab) in tabs.iter().enumerate() {
+        let target = TabTarget {
+            position_id: tab_position_id(index),
+            activate: WorkspaceAction::ActivateTab(index),
+            close: WorkspaceAction::CloseTab(index),
+            menu: Some(WorkspaceAction::OpenTabMenu(index)),
+            is_last: index == last,
+        };
         let mut element = SavePosition::new(
-            render_tab(tab, index, Some(index) == active, index == last, appearance),
-            &tab_position_id(index),
+            render_tab(tab, &target, Some(index) == active, index == 0, appearance),
+            &target.position_id,
         )
         .finish();
         if let Some(menu) = menu.filter(|menu| menu.index == index) {
@@ -328,14 +391,35 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         };
         row.add_child(Shrinkable::new(1., sized.finish()).finish());
     }
+    if let Some((tab, shown)) = settings_tab {
+        let target = TabTarget {
+            position_id: SETTINGS_TAB_POSITION_ID.to_owned(),
+            activate: WorkspaceAction::ShowSettingsTab,
+            close: WorkspaceAction::CloseSettingsTab,
+            menu: None,
+            is_last: true,
+        };
+        let element = SavePosition::new(
+            render_tab(tab, &target, shown, tabs.is_empty(), appearance),
+            &target.position_id,
+        )
+        .finish();
+        let sized = match fixed_tab_width {
+            Some((width, false)) => ConstrainedBox::new(element).with_width(width),
+            _ => ConstrainedBox::new(element)
+                .with_min_width(TAB_MIN_WIDTH)
+                .with_max_width(PINNED_TAB_MAX_WIDTH),
+        };
+        row.add_child(Shrinkable::new(1., sized.finish()).finish());
+    }
 
     let tool_panel_button = tab_bar_icon_button(
         appearance,
         Icon::Menu,
         tool_panel_mouse_state,
         tool_panel_open,
-        "Tools panel",
-        TOOL_PANEL_KEY_LABEL,
+        Some("Tools panel"),
+        Some(TOOL_PANEL_KEY_LABEL),
         WorkspaceAction::ToggleToolPanel,
     );
     let new_tab_button = tab_bar_icon_button(
@@ -343,8 +427,8 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         Icon::Plus,
         new_tab_mouse_state,
         false,
-        "Open a chat",
-        NEW_TAB_KEY_LABEL,
+        Some("Open a chat"),
+        Some(NEW_TAB_KEY_LABEL),
         WorkspaceAction::NewTab,
     );
 
@@ -380,6 +464,33 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         }
         bar.add_child(Container::new(button).with_margin_left(8.).finish());
     }
+    let mut settings_button = tab_bar_icon_button(
+        appearance,
+        Icon::Settings,
+        settings_mouse_state,
+        settings_menu.is_some(),
+        settings_menu.is_none().then_some("Settings and themes"),
+        None,
+        WorkspaceAction::OpenSettingsMenu,
+    );
+    if let Some(menu) = settings_menu {
+        let mut stack = Stack::new().with_child(settings_button);
+        stack.add_positioned_overlay_child(
+            render_settings_menu(menu, appearance),
+            OffsetPositioning::offset_from_parent(
+                vec2f(0., 6.),
+                ParentOffsetBounds::WindowByPosition,
+                ParentAnchor::BottomRight,
+                ChildAnchor::TopRight,
+            ),
+        );
+        settings_button = stack.finish();
+    }
+    bar.add_child(
+        Container::new(settings_button)
+            .with_margin_left(TAB_BAR_ICON_PADDING + 2.)
+            .finish(),
+    );
     let bar = bar.finish();
 
     let padding_left = if macos_buttons {
@@ -427,8 +538,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
 /// (`TabHoverWidthStart`) until the pointer leaves it.
 fn render_close_button(
     tab: &ChatTab,
-    index: usize,
-    is_last: bool,
+    target: &TabTarget,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -452,24 +562,30 @@ fn render_close_button(
     .with_hovered_styles(styles(surface))
     .with_active_styles(styles(surface))
     .build()
-    .on_hover(move |hovered, ctx, _, _| {
-        if hovered {
-            if let Some(rect) = ctx.element_position_by_id(tab_position_id(index)) {
-                ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthStart {
-                    width: rect.width(),
-                    pinned,
-                });
+    .on_hover({
+        let position_id = target.position_id.clone();
+        move |hovered, ctx, _, _| {
+            if hovered {
+                if let Some(rect) = ctx.element_position_by_id(&position_id) {
+                    ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthStart {
+                        width: rect.width(),
+                        pinned,
+                    });
+                }
+            } else {
+                ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthEnd);
             }
-        } else {
-            ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthEnd);
         }
     })
-    .on_click(move |ctx, _, _| {
-        // No tab slides into the last tab's place, so the others may grow at once.
-        if is_last {
-            ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthEnd);
+    .on_click({
+        let (is_last, close) = (target.is_last, target.close);
+        move |ctx, _, _| {
+            // No tab slides into the last tab's place, so the others may grow at once.
+            if is_last {
+                ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthEnd);
+            }
+            ctx.dispatch_typed_action(close)
         }
-        ctx.dispatch_typed_action(WorkspaceAction::CloseTab(index))
     })
     .with_cursor(Cursor::PointingHand)
     .finish()
@@ -477,9 +593,9 @@ fn render_close_button(
 
 fn render_tab(
     tab: &ChatTab,
-    index: usize,
+    target: &TabTarget,
     is_active: bool,
-    is_last: bool,
+    is_first: bool,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme().clone();
@@ -487,9 +603,9 @@ fn render_tab(
     let font = appearance.ui_font_family();
     let font_size = appearance.ui_font_size();
     let spec = tab.spec.clone();
-    let close_button = render_close_button(tab, index, is_last, appearance);
+    let close_button = render_close_button(tab, target, appearance);
 
-    Hoverable::new(tab.mouse_state.clone(), move |mouse_state| {
+    let hoverable = Hoverable::new(tab.mouse_state.clone(), move |mouse_state| {
         let is_hovered = mouse_state.is_hovered();
         let background: Fill = if is_active {
             internal_colors::fg_overlay_2(&theme).into()
@@ -625,18 +741,26 @@ fn render_tab(
             .with_border(
                 Border::all(1.)
                     // Only the first tab has a left divider, so neighbours don't double up.
-                    .with_sides(false, index == 0, false, true)
+                    .with_sides(false, is_first, false, true)
                     .with_border_fill(border),
             )
             .finish()
     })
     // A click on the close button must not also activate the tab that takes its place.
     .with_defer_events_to_children()
-    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::ActivateTab(index)))
-    .on_middle_click(move |ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::CloseTab(index)))
-    .on_right_click(move |ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::OpenTabMenu(index)))
-    .with_cursor(Cursor::PointingHand)
-    .finish()
+    .on_click({
+        let activate = target.activate;
+        move |ctx, _, _| ctx.dispatch_typed_action(activate)
+    })
+    .on_middle_click({
+        let close = target.close;
+        move |ctx, _, _| ctx.dispatch_typed_action(close)
+    });
+    let hoverable = match target.menu {
+        Some(menu) => hoverable.on_right_click(move |ctx, _, _| ctx.dispatch_typed_action(menu)),
+        None => hoverable,
+    };
+    hoverable.with_cursor(Cursor::PointingHand).finish()
 }
 
 fn render_leading(
@@ -753,6 +877,72 @@ fn render_tab_menu(menu: &TabMenu, pinned: bool, appearance: &Appearance) -> Box
     .finish();
     warpui::elements::Dismiss::new(menu)
         .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseTabMenu))
+        .finish()
+}
+
+/// The settings menu under the ⚙ button: the Settings tab and the theme chooser, with their
+/// shortcuts.
+fn render_settings_menu(menu: &SettingsMenu, appearance: &Appearance) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let background = theme.surface_1();
+    let main = theme.main_text_color(background).into_solid();
+    let sub = theme.sub_text_color(background).into_solid();
+    let hover = theme.surface_2();
+    let font = appearance.ui_font_family();
+    let size = appearance.ui_font_size();
+    let items = [
+        (SettingsMenuItem::Settings, "Settings", SETTINGS_KEY_LABEL),
+        (SettingsMenuItem::Themes, "Themes", THEMES_KEY_LABEL),
+    ];
+    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    for ((item, label, shortcut), mouse_state) in items.into_iter().zip(&menu.states) {
+        column.add_child(
+            Hoverable::new(mouse_state.clone(), move |state| {
+                let row = Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_spacing(16.)
+                    .with_child(
+                        Expanded::new(
+                            1.,
+                            Text::new_inline(label.to_owned(), font, size)
+                                .with_color(main)
+                                .finish(),
+                        )
+                        .finish(),
+                    )
+                    .with_child(
+                        Text::new_inline(shortcut.to_owned(), font, 11.)
+                            .with_color(sub)
+                            .finish(),
+                    )
+                    .finish();
+                let mut container = Container::new(row)
+                    .with_horizontal_padding(12.)
+                    .with_vertical_padding(6.);
+                if state.is_hovered() {
+                    container = container.with_background(hover);
+                }
+                container.finish()
+            })
+            .with_cursor(Cursor::PointingHand)
+            .on_click(move |ctx, _, _| {
+                ctx.dispatch_typed_action(WorkspaceAction::SettingsMenu(item))
+            })
+            .finish(),
+        );
+    }
+    let menu = Container::new(
+        ConstrainedBox::new(column.finish())
+            .with_width(220.)
+            .finish(),
+    )
+    .with_vertical_padding(4.)
+    .with_background(background)
+    .with_border(Border::all(1.).with_border_fill(theme.surface_3()))
+    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+    .finish();
+    warpui::elements::Dismiss::new(menu)
+        .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseSettingsMenu))
         .finish()
 }
 

@@ -43,6 +43,8 @@ mod search_pane;
 mod search_suggest;
 pub mod session;
 pub mod settings;
+pub mod settings_pages;
+mod settings_view;
 mod slash;
 mod steady_text;
 mod switcher_view;
@@ -69,6 +71,7 @@ pub fn init(app: &mut warpui::AppContext) {
     channel_view::init(app);
     history_pane::init(app);
     edit_history::init(app);
+    settings_view::init(app);
     ml_file_views::init(app);
 }
 

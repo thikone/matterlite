@@ -7,6 +7,7 @@ mod buttons;
 mod drop_target;
 mod right_panel;
 pub mod search_bar;
+pub mod settings_page;
 mod tab_bar;
 mod tool_panel;
 pub mod window_controls;
@@ -18,8 +19,8 @@ pub use search_bar::{
     Matcher, SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec,
 };
 pub use tab_bar::{
-    AccountBadge, AccountEntry, AccountMark, AccountMenuItem, ConnectionStatus, TabBadge,
-    TabLeading, TabMenuItem, TabSpec,
+    AccountBadge, AccountEntry, AccountMark, AccountMenuItem, ConnectionStatus, SettingsMenuItem,
+    TabBadge, TabLeading, TabMenuItem, TabSpec,
 };
 pub use tool_panel::{ToolPane, ToolPanel, ToolPanelTab, ViewPane};
 pub use window_controls::{WindowButton, WindowButtonStates, WindowFrame};
