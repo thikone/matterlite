@@ -92,3 +92,36 @@ fn a_custom_server_theme_converts() {
     assert!(from_mattermost_json("[]").is_err());
     assert!(from_mattermost_json("not json").is_err());
 }
+
+#[test]
+fn a_theme_goes_back_to_mattermost_json() {
+    // Each built-in theme survives the trip: same colours and code theme.
+    for key in ["denim", "sapphire", "quartz", "indigo", "onyx"] {
+        let theme = builtin(key);
+        let json = to_mattermost_json(&theme);
+        let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+        let original: serde_json::Value = serde_json::from_str(builtin_json(key).unwrap()).unwrap();
+        assert_eq!(value["type"], "custom");
+        for (field, value) in value.as_object().unwrap() {
+            if field != "type" {
+                assert_eq!(value, &original[field], "{key} {field}");
+            }
+        }
+        let back = from_mattermost_json(&json).unwrap();
+        assert_eq!(back.chat(), theme.chat(), "{key}");
+        assert_eq!(back.background(), theme.background());
+        assert_eq!(back.terminal_colors(), theme.terminal_colors());
+    }
+}
+
+#[test]
+fn a_warp_theme_gets_opaque_colours_and_a_code_theme() {
+    let dracula = crate::default_themes::dracula();
+    let value: serde_json::Value = serde_json::from_str(&to_mattermost_json(&dracula)).unwrap();
+    // The derived mention highlight is translucent: it is laid over the background.
+    let highlight = value["mentionHighlightBg"].as_str().unwrap();
+    assert_eq!(highlight.len(), 7, "{highlight}");
+    assert_eq!(value["codeTheme"], "monokai");
+    assert_eq!(value["buttonBg"], value["linkColor"]);
+    assert_eq!(code_theme(&crate::default_themes::light_theme()), "github");
+}

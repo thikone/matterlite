@@ -422,17 +422,7 @@ impl ThemeEditor {
             _ => {
                 self.file = None;
                 self.original_name = None;
-                let name = match kind {
-                    // "Mattermost account: Denim" → "Denim"
-                    ThemeKind::MattermostAccount => theme
-                        .name()
-                        .unwrap_or_default()
-                        .rsplit(": ")
-                        .next()
-                        .unwrap_or_default()
-                        .to_owned(),
-                    kind => kind.to_string(),
-                };
+                let name = theme_files::base_name(kind, &theme);
                 let taken = AppearanceManager::as_ref(ctx).theme_names();
                 theme.set_name(theme_files::unique_name(&format!("{name} copy"), &taken));
             }

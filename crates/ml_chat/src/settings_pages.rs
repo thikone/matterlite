@@ -135,6 +135,10 @@ pub enum SettingKey {
     EditTheme,
     /// A theme from an image (M9 step 6a).
     CreateTheme,
+    /// Save the active theme as YAML (M9 step 6c).
+    SaveThemeYaml,
+    /// Make the active theme the Mattermost account's (M9 step 6c).
+    UploadTheme,
     CursorType,
     CursorBlink,
     MaxOpenTabs,
@@ -613,6 +617,7 @@ fn appearance_page(app: &AppContext) -> Vec<Section> {
         enabled: true,
         chat: None,
     });
+    theme_rows.extend(crate::settings_themes::rows(app));
     vec![
         Section {
             title: "Themes",
@@ -1076,6 +1081,9 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
         return Some(Effect::ConfirmPrune { index, messages });
     }
     if let Some(effect) = crate::settings_storage::apply(key, change, app) {
+        return effect;
+    }
+    if let Some(effect) = crate::settings_themes::apply(key, change, app) {
         return effect;
     }
     if crate::settings_account::apply(key, change, app)

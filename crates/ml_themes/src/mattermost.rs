@@ -10,8 +10,9 @@
 
 use anyhow::{Context as _, Result, anyhow};
 use pathfinder_color::ColorU;
+use warp_core::ui::color::blend::Blend as _;
 use warp_core::ui::color::contrast::relative_luminance;
-use warp_core::ui::theme::chat::{ChatColorOverrides, parse_css_color};
+use warp_core::ui::theme::chat::{ChatColorOverrides, MATTERMOST_KEYS, parse_css_color};
 use warp_core::ui::theme::{AnsiColor, AnsiColors, Details, Fill, TerminalColors, WarpTheme};
 
 use crate::default_themes::{
@@ -91,6 +92,63 @@ pub fn from_mattermost_json(json: &str) -> Result<WarpTheme> {
         Some(name.to_owned()),
     );
     Ok(theme.with_chat(ChatColorOverrides::from_mattermost(get)))
+}
+
+/// A theme as Mattermost theme JSON, to save as the account's `theme` preference ("Upload to
+/// Mattermost", M9 step 6c): `type` "custom" (the webapp's custom theme), `centerChannelBg`,
+/// `centerChannelColor`, every chat colour (derived ones as derived), and the `codeTheme`
+/// whose colours the theme uses, else `monokai` or `github` by darkness.
+///
+/// The webapp's colour helpers expect opaque colours, so a translucent one (a derived mention
+/// highlight) is laid over the background first. A gradient gives its top or left colour.
+pub fn to_mattermost_json(theme: &WarpTheme) -> String {
+    let background = theme.background().into_solid_bias_top_color();
+    let opaque = |color: ColorU| {
+        if color.a == 255 {
+            color
+        } else {
+            let mut color = background.blend(&color);
+            color.a = 255;
+            color
+        }
+    };
+    let hex = |color: ColorU| {
+        let color = opaque(color);
+        format!("#{:02x}{:02x}{:02x}", color.r, color.g, color.b)
+    };
+    let chat = theme.chat();
+    let mut map = serde_json::Map::new();
+    map.insert("type".into(), "custom".into());
+    for (field, key) in MATTERMOST_KEYS {
+        if let Some(color) = chat.get(field) {
+            map.insert((*key).into(), hex(color).into());
+        }
+    }
+    map.insert("centerChannelBg".into(), hex(background).into());
+    map.insert(
+        "centerChannelColor".into(),
+        hex(theme.foreground().into_solid()).into(),
+    );
+    map.insert("codeTheme".into(), code_theme(theme).into());
+    serde_json::Value::Object(map).to_string()
+}
+
+/// The webapp's code theme for a theme's ANSI colours.
+pub fn code_theme(theme: &WarpTheme) -> &'static str {
+    let colors = theme.terminal_colors();
+    if *colors == github_light_colors() {
+        "github"
+    } else if *colors == monokai_colors() {
+        "monokai"
+    } else if *colors == solarized_dark_colors() {
+        "solarized-dark"
+    } else if *colors == solarized_light_colors() {
+        "solarized-light"
+    } else if relative_luminance(theme.background().into_solid()) < 0.5 {
+        "monokai"
+    } else {
+        "github"
+    }
 }
 
 // GitHub (light), the webapp's `github` code theme, as terminal colours: Primer's palette.

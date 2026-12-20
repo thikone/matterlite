@@ -1542,10 +1542,12 @@ theme made in the webapp).
   - **Local**: any Warp or Mattermost built-in, or a custom YAML theme, optionally with
     system light/dark following. This is stored in MatterLite's `settings.toml` and never
     written to the server.
-- **Export**: "Save current theme as YAML" writes the converted theme (with its `chat`
-  section) into `config/themes/` so the user can edit it like any Warp theme.
-- Optional later: "Upload to Mattermost" converts a Warp theme to Mattermost JSON and
-  saves it as the server preference, so the webapp matches too.
+- **Export**: "Save as YAML" (Settings › Appearance) writes the theme as it shows (the
+  account's theme with its `chat` section, say) into `config/themes/` so the user can edit
+  it like any Warp theme.
+- **Upload to Mattermost** (Settings › Appearance) converts the active theme to Mattermost
+  JSON (`ml_themes::mattermost::to_mattermost_json`, a custom theme) and saves it as the
+  server preference, so the webapp matches too. Both are M9 step 6c ([`M9.md`](M9.md)).
 
 ### 11.5 Fonts
 

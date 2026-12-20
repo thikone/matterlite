@@ -14,8 +14,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context as _, Result, bail};
+use warp_core::paths::themes_dir;
 use warp_core::ui::theme::{Image, WarpTheme};
-use warpui::assets::asset_cache::AssetSource;
+use warpui::assets::asset_cache::{AssetCache, AssetSource};
+use warpui::{AppContext, SingletonEntity as _};
+
+use crate::appearance::AppearanceManager;
+use crate::settings::{ThemeSettings, active_theme_kind};
+use crate::theme::ThemeKind;
 
 /// The file name (without extension) for a theme called `name`: lower case, words joined by
 /// `_` ("My Theme" → `my_theme`), so the name read back from a file without `name:` matches.
@@ -59,6 +65,36 @@ pub fn unique_name(name: &str, taken: &[String]) -> String {
         .map(|number| format!("{name} {number}"))
         .find(|candidate| !is_taken(candidate))
         .expect("an unused number")
+}
+
+/// The name a copy of `kind`'s theme starts from: the theme's name, the type alone for the
+/// account's theme ("Mattermost account: Denim" → "Denim").
+pub fn base_name(kind: &ThemeKind, theme: &WarpTheme) -> String {
+    match kind {
+        ThemeKind::MattermostAccount => {
+            let name = theme.name().unwrap_or_default();
+            name.rsplit(": ").next().unwrap_or_default().to_owned()
+        }
+        ThemeKind::Custom(custom) | ThemeKind::CustomBase16(custom) => custom.name(),
+        kind => kind.to_string(),
+    }
+}
+
+/// "Save current theme as YAML" (M9 step 6c): the active theme as it shows (the account's
+/// theme with its chat colours, say) as a new file in the themes folder, named after it. The
+/// themes are read again; the active theme doesn't change. Returns the file.
+pub fn save_active_theme(app: &mut AppContext) -> Result<PathBuf> {
+    let kind = active_theme_kind(ThemeSettings::as_ref(app), app);
+    let manager = AppearanceManager::as_ref(app);
+    let mut theme = manager.themes().theme(&kind);
+    theme.set_name(unique_name(
+        &base_name(&kind, &theme),
+        &manager.theme_names(),
+    ));
+    let assets = AssetCache::as_ref(app);
+    let path = save_new_theme(&theme, &themes_dir(), |asset| assets.bundled_bytes(asset))?;
+    AppearanceManager::handle(app).update(app, |manager, ctx| manager.reload_themes(ctx));
+    Ok(path)
 }
 
 /// The local file of a theme's background image.

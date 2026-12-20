@@ -48,6 +48,7 @@ pub mod settings_pages;
 mod settings_shortcuts;
 mod settings_storage;
 mod settings_sync;
+mod settings_themes;
 mod settings_view;
 mod slash;
 mod steady_text;

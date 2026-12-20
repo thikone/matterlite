@@ -179,7 +179,9 @@ fn syncing_with_the_system_offers_a_light_and_a_dark_theme() {
                 SettingKey::Theme,
                 SettingKey::SyncWithOs,
                 SettingKey::EditTheme,
-                SettingKey::CreateTheme
+                SettingKey::CreateTheme,
+                SettingKey::SaveThemeYaml,
+                SettingKey::UploadTheme
             ]
         );
         assert_eq!(
@@ -204,7 +206,9 @@ fn syncing_with_the_system_offers_a_light_and_a_dark_theme() {
                 SettingKey::LightTheme,
                 SettingKey::DarkTheme,
                 SettingKey::EditTheme,
-                SettingKey::CreateTheme
+                SettingKey::CreateTheme,
+                SettingKey::SaveThemeYaml,
+                SettingKey::UploadTheme
             ]
         );
         assert_eq!(

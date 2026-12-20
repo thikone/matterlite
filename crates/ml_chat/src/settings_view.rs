@@ -497,6 +497,7 @@ impl SettingsView {
         }
         if self.confirm == Some(key)
             && let Some(label) = crate::settings_storage::confirm_label(key, app)
+                .or_else(|| crate::settings_themes::confirm_label(key))
         {
             return Flex::row()
                 .with_spacing(8.)
@@ -829,6 +830,7 @@ impl TypedActionView for SettingsView {
                     && confirmed
                 {
                     crate::settings_storage::confirmed(key, ctx);
+                    crate::settings_themes::confirmed(key, ctx);
                 }
                 ctx.notify();
             }

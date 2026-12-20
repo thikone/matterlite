@@ -63,6 +63,11 @@ impl AccountThemeFollower {
         Self { team: None }
     }
 
+    /// The team whose theme applies.
+    pub fn team(&self) -> Option<&TeamId> {
+        self.team.as_ref()
+    }
+
     /// The team whose theme applies (team switcher, M3 step 3).
     pub fn set_team(&mut self, team: Option<TeamId>, ctx: &mut ModelContext<Self>) {
         if self.team != team {
