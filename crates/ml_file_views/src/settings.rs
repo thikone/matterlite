@@ -27,6 +27,14 @@ define_settings_group!(FileViewSettings, settings: [
         toml_path: "files.line_numbers",
         description: "Show line numbers beside code and text files.",
     },
+    download_folder: DownloadFolder {
+        type: String,
+        default: String::new(),
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "files.download_folder",
+        description: "Where Save as… puts files without asking, under their own names. Empty: ask every time.",
+    },
     document_font_size: DocumentFontSize {
         type: u16,
         default: DOCUMENT_FONT_SIZE as u16,

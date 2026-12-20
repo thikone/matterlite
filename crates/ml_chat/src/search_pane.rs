@@ -542,6 +542,7 @@ impl SearchPane {
         store: &Store,
         files: Option<&FileSearchResults>,
         palette: &Palette,
+        save: &str,
     ) -> Box<dyn Element> {
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -581,7 +582,7 @@ impl SearchPane {
                 day = Some(date);
                 column.add_child(day_heading(timeline::date_label(date, today), palette));
             }
-            column.add_child(self.file_row(store, index, file, &clock, palette));
+            column.add_child(self.file_row(store, index, file, &clock, palette, save));
         }
         if files.loading {
             column.add_child(note("Loading more…", palette));
@@ -606,6 +607,7 @@ impl SearchPane {
         file: &FileInfo,
         clock: &Clock,
         palette: &Palette,
+        save: &str,
     ) -> Box<dyn Element> {
         let member = store.channels.contains_key(&file.channel_id);
         let chat = store
@@ -619,9 +621,9 @@ impl SearchPane {
             format_size(file.size.max(0) as u64),
             clock.time(file.create_at)
         );
-        let link = |label: &'static str, action: SearchAction| {
+        let link = |label: &str, action: SearchAction| {
             link_button(
-                label,
+                label.to_owned(),
                 action,
                 self.row_state(format!("file:{}:{label}", file.id)),
                 palette,
@@ -630,7 +632,7 @@ impl SearchPane {
         let mut links = Flex::row()
             .with_spacing(12.)
             .with_child(link("Open", SearchAction::OpenFile(index)))
-            .with_child(link("Save as…", SearchAction::SaveFile(index)));
+            .with_child(link(save, SearchAction::SaveFile(index)));
         if member && !file.post_id.as_str().is_empty() {
             links.add_child(link("Go to message", SearchAction::GoToMessage(index)));
         }
@@ -897,15 +899,16 @@ fn day_heading(label: String, palette: &Palette) -> Box<dyn Element> {
 /// A link inside a card: a hoverable of its own, so the card (which defers to its children)
 /// doesn't take the click too.
 fn link_button(
-    label: &'static str,
+    label: impl Into<std::borrow::Cow<'static, str>>,
     action: SearchAction,
     state: MouseStateHandle,
     palette: &Palette,
 ) -> Box<dyn Element> {
     let (link, text, font, size) = (palette.link, palette.text, palette.font, palette.size);
+    let label = label.into();
     Hoverable::new(state, move |hover| {
         // The colour changes, not the weight, so the links beside it don't move.
-        Text::new_inline(label, font, size - 2.)
+        Text::new_inline(label.clone(), font, size - 2.)
             .with_color(if hover.is_hovered() { text } else { link })
             .finish()
     })
@@ -987,7 +990,8 @@ impl View for SearchPane {
                         Mode::Messages => self.render_results(&store, search, &palette),
                         Mode::Files => {
                             header.push(self.render_types(&palette));
-                            self.render_files(&store, store.file_search.as_ref(), &palette)
+                            let save = ml_file_views::view::save_label(app);
+                            self.render_files(&store, store.file_search.as_ref(), &palette, &save)
                         }
                     }
                 }

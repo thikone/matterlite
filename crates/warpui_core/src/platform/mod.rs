@@ -106,6 +106,8 @@ pub struct WindowOptions {
     /// See docs on the "WM_CLASS" property:
     /// https://www.x.org/docs/ICCCM/icccm.pdf
     pub window_instance: Option<String>,
+    /// MatterLite: created without being shown (see `AddWindowOptions::start_hidden`).
+    pub start_hidden: bool,
 }
 
 impl std::fmt::Debug for WindowOptions {
@@ -123,6 +125,7 @@ impl std::fmt::Debug for WindowOptions {
             .field("gpu_power_preference", &self.gpu_power_preference)
             .field("backend_preference", &self.backend_preference)
             .field("window_instance", &self.window_instance)
+            .field("start_hidden", &self.start_hidden)
             .finish()
     }
 }

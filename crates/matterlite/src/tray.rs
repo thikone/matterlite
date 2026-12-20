@@ -160,6 +160,22 @@ pub fn bring_to_front(ctx: &mut AppContext) {
     Tray::handle(ctx).update(ctx, |tray, ctx| tray.open_window(ctx));
 }
 
+/// Started at login with `window.start_in_tray` on: the window starts in the tray, if the
+/// icon is shown (else there would be no way to open it).
+pub fn starts_hidden(ctx: &AppContext) -> bool {
+    Tray::as_ref(ctx).icon.is_some() && *ChatSettings::as_ref(ctx).start_in_tray
+}
+
+/// The window was made hidden ([`starts_hidden`]): the tray's Open shows it.
+pub fn started_hidden(window: WindowId, ctx: &mut AppContext) {
+    Tray::handle(ctx).update(ctx, |tray, _| tray.hidden = Some(window));
+    // macOS shows a new window anyway.
+    if cfg!(target_os = "macos") {
+        WindowManager::as_ref(ctx).hide_window(window);
+    }
+    log::info!("Started at login: the window stays in the tray");
+}
+
 /// Removes the icon before the app quits.
 pub fn shutdown(ctx: &mut AppContext) {
     Tray::handle(ctx).update(ctx, |tray, _| tray.icon = None);

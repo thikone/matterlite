@@ -2475,6 +2475,7 @@ impl AppContext {
             anchor_new_windows_from_closed_position,
             on_gpu_driver_selected: on_gpu_driver_reported,
             window_instance,
+            start_hidden,
         } = add_window_options;
 
         let window_id = window_id.unwrap_or_else(WindowId::new);
@@ -2504,6 +2505,7 @@ impl AppContext {
             backend_preference: self.rendering_config.backend_preference,
             on_gpu_device_info_reported: on_gpu_driver_reported.unwrap_or(Box::new(|_| {})),
             window_instance,
+            start_hidden,
         };
 
         let callbacks = WindowCallbacks {

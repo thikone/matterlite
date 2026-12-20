@@ -237,6 +237,9 @@ impl LogicalPositionExt for winit::dpi::LogicalPosition<f32> {
 struct State {
     windows: HashMap<winit::window::WindowId, WindowState>,
     pending_active_window_change: Option<ActiveWindowChange>,
+    /// Windows asking for attention (taskbar flash, urgency hint) until they are focused
+    /// (MatterLite).
+    attention_requested: std::collections::HashSet<WindowId>,
 
     #[cfg(windows)]
     network_connection_listener: Option<WindowsNetworkConnectionPoint>,
@@ -666,6 +669,14 @@ impl EventLoop {
                 let active_window_id = active_window_id
                     .and_then(|window_id| self.state.windows.get(&window_id))
                     .map(|state| state.window_id);
+                // A window asking for attention got it: it stops (MatterLite).
+                if let Some(window_id) = active_window_id
+                    && self.state.attention_requested.remove(&window_id)
+                {
+                    let _ = self
+                        .proxy
+                        .send_event(CustomEvent::StopRequestingUserAttention { window_id });
+                }
                 self.callbacks.active_window_changed(active_window_id);
 
                 // If the application became active or inactive, invoke the appropriate callback.
@@ -690,18 +701,11 @@ impl EventLoop {
 
                     let window = downcast_window(window.as_ref());
                     window.request_user_attention();
-
-                    // To mimic the behavior on Mac, we only request user attention for 1 second before then stopping
-                    // the request. This is especially needed on x11 since the app icon will bounce in perpetuity until
-                    // is explicitly told to stop.
-                    let event_loop_proxy = self.proxy.clone();
-                    ctx.foreground_executor()
-                        .spawn(async move {
-                            Timer::after(Duration::from_secs(1)).await;
-                            let _ = event_loop_proxy
-                                .send_event(CustomEvent::StopRequestingUserAttention { window_id });
-                        })
-                        .detach();
+                    // MatterLite: the request lasts until the window is focused (the
+                    // Mattermost desktop app's taskbar flash), not one second as in Warp; the
+                    // active-window change stops it, also the X11 urgency hint that would
+                    // otherwise stay.
+                    self.state.attention_requested.insert(window_id);
                 });
             }
             Event::UserEvent(CustomEvent::StopRequestingUserAttention { window_id }) => {

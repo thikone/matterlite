@@ -641,7 +641,12 @@ impl FilesPane {
 
     /// A file's context menu (§10.9): Open, Open with app, Save as…, Go to message, Open
     /// containing chat, and Remove from local cache when it is on disk.
-    fn render_menu(&self, index: usize, appearance: &Appearance) -> Option<Box<dyn Element>> {
+    fn render_menu(
+        &self,
+        index: usize,
+        appearance: &Appearance,
+        save: String,
+    ) -> Option<Box<dyn Element>> {
         let Some(Line::File(file)) = self.lines.get(index) else {
             return None;
         };
@@ -650,15 +655,16 @@ impl FilesPane {
             .iter()
             .find(|other| other.info.id == file.info.id)
             .is_some_and(|other| other.dl_state == mm_cache::DlState::Done);
-        let mut items = vec![
-            ("Open", FilesAction::Open(index)),
-            ("Open with app", FilesAction::OpenExternally(index)),
-            ("Save as…", FilesAction::SaveAs(index)),
-            ("Go to message", FilesAction::GoToMessage(index)),
-            ("Open containing chat", FilesAction::OpenChat(index)),
+        // "Save as…", or "Save to <folder>" with a download folder (it doesn't ask).
+        let mut items: Vec<(std::borrow::Cow<'static, str>, FilesAction)> = vec![
+            ("Open".into(), FilesAction::Open(index)),
+            ("Open with app".into(), FilesAction::OpenExternally(index)),
+            (save.into(), FilesAction::SaveAs(index)),
+            ("Go to message".into(), FilesAction::GoToMessage(index)),
+            ("Open containing chat".into(), FilesAction::OpenChat(index)),
         ];
         if on_disk {
-            items.push(("Remove from local cache", FilesAction::Forget(index)));
+            items.push(("Remove from local cache".into(), FilesAction::Forget(index)));
         }
         let theme = appearance.theme();
         let background = theme.surface_1();
@@ -672,7 +678,7 @@ impl FilesPane {
             column.add_child(
                 Hoverable::new(state.clone(), move |mouse| {
                     let mut container = Container::new(
-                        Text::new_inline(label, font, size)
+                        Text::new_inline(label.clone(), font, size)
                             .with_color(text)
                             .finish(),
                     )
@@ -1040,7 +1046,8 @@ impl View for FilesPane {
             .finish();
         let mut stack = Stack::new().with_child(SavePosition::new(column, PANE_POSITION).finish());
         if let Some((index, at)) = self.menu
-            && let Some(menu) = self.render_menu(index, appearance)
+            && let Some(menu) =
+                self.render_menu(index, appearance, ml_file_views::view::save_label(app))
         {
             stack.add_positioned_overlay_child(
                 menu,

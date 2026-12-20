@@ -146,6 +146,10 @@ pub enum SettingKey {
     MaxOpenTabs,
     DesktopNotifications,
     UnreadBadge,
+    /// M9 step 7b.
+    FlashWindow,
+    StartAtLogin,
+    StartInTray,
     ShowTrayIcon,
     CloseToTray,
     VimMode,
@@ -160,6 +164,7 @@ pub enum SettingKey {
     SoftWrap,
     LineNumbers,
     DocumentFontSize,
+    DownloadFolder,
     SenseEnabled,
     NewChats,
     ApplyToAll,
@@ -308,6 +313,8 @@ pub enum Effect {
     Confirm(SettingKey),
     /// Ask before a smaller history window (option `index`) deletes `messages` cached ones.
     ConfirmPrune { index: usize, messages: usize },
+    /// Pick the download folder (M9 step 7b).
+    ChooseDownloadFolder,
 }
 
 /// The settings that match `query` on `page`, by section; all of them for an empty query.
@@ -481,6 +488,16 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
                         "notifications.unread_badge",
                         Control::Toggle(*chats.unread_badge.value()),
                     ),
+                    row(
+                        SettingKey::FlashWindow,
+                        if cfg!(target_os = "macos") {
+                            "Bounce the Dock icon"
+                        } else {
+                            "Flash the taskbar button"
+                        },
+                        "notifications.flash_window",
+                        Control::Toggle(*chats.flash_window.value()),
+                    ),
                 ],
             }]
         }
@@ -494,18 +511,40 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
                 Control::Toggle(*chats.close_to_tray.value()),
             );
             close_to_tray.enabled = tray;
-            vec![Section {
-                title: "Tray",
-                rows: vec![
-                    row(
-                        SettingKey::ShowTrayIcon,
-                        "Tray icon",
-                        "window.show_tray_icon",
-                        Control::Toggle(tray),
-                    ),
-                    close_to_tray,
-                ],
-            }]
+            let at_login = *chats.start_at_login.value();
+            let mut start_in_tray = row(
+                SettingKey::StartInTray,
+                "Start in the tray",
+                "window.start_in_tray",
+                Control::Toggle(*chats.start_in_tray.value()),
+            );
+            start_in_tray.enabled = at_login && tray;
+            vec![
+                Section {
+                    title: "Start",
+                    rows: vec![
+                        row(
+                            SettingKey::StartAtLogin,
+                            "Start at login",
+                            "window.start_at_login",
+                            Control::Toggle(at_login),
+                        ),
+                        start_in_tray,
+                    ],
+                },
+                Section {
+                    title: "Tray",
+                    rows: vec![
+                        row(
+                            SettingKey::ShowTrayIcon,
+                            "Tray icon",
+                            "window.show_tray_icon",
+                            Control::Toggle(tray),
+                        ),
+                        close_to_tray,
+                    ],
+                },
+            ]
         }
         SettingsPage::TextEditing => text_editing_page(app),
         SettingsPage::Files => crate::settings_files::files_page(app),
@@ -1094,9 +1133,11 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
     if let Some(effect) = crate::settings_themes::apply(key, change, app) {
         return effect;
     }
+    if let Some(effect) = crate::settings_files::apply(key, change, app) {
+        return effect;
+    }
     if crate::settings_account::apply(key, change, app)
         || crate::settings_sync::apply(key, change, app)
-        || crate::settings_files::apply(key, change, app)
     {
         return None;
     }
@@ -1183,6 +1224,9 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
             toggle!(ChatSettings, desktop_notifications)
         }
         (SettingKey::UnreadBadge, Change::Toggle) => toggle!(ChatSettings, unread_badge),
+        (SettingKey::FlashWindow, Change::Toggle) => toggle!(ChatSettings, flash_window),
+        (SettingKey::StartAtLogin, Change::Toggle) => toggle!(ChatSettings, start_at_login),
+        (SettingKey::StartInTray, Change::Toggle) => toggle!(ChatSettings, start_in_tray),
         (SettingKey::ShowTrayIcon, Change::Toggle) => toggle!(ChatSettings, show_tray_icon),
         (SettingKey::CloseToTray, Change::Toggle) => toggle!(ChatSettings, close_to_tray),
         (SettingKey::VimMode, Change::Toggle) => toggle!(VimSettings, vim_mode),

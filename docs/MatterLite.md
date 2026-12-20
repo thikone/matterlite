@@ -182,6 +182,11 @@ few `util/` files are extracted, as listed in §3.2).
   (`crates/matterlite/src/tray.rs`, `M7.md`).
 - **Taskbar / dock unread badge** — no API found. Windows: `ITaskbarList3::SetOverlayIcon`;
   macOS: `NSApp.dockTile.badgeLabel`; Linux: Unity LauncherEntry D-Bus (optional).
+- **Start at login** — built in M9 step 7b (`crates/matterlite/src/autostart.rs`): the
+  `Run` registry key on Windows, an autostart `.desktop` file on Linux, a LaunchAgent on
+  macOS, each starting the app with `--autostart` so it can stay in the tray.
+- **Taskbar flash** — WarpUI flashes the taskbar for a second (Warp's `request_user_attention`);
+  M9 step 7b keeps it until the window is focused, as the Mattermost desktop app does.
 - **Custom URL scheme** — built in M8 step 3a (`crates/ml_links`, `M8.md`): `mmauth://`
   registered for the user (Windows registry, a Linux `.desktop` file with `xdg-mime`), and
   a later process hands its link to the running one over a loopback port with two secrets

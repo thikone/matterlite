@@ -99,6 +99,9 @@ pub enum RootAction {
     ResolveServerChange(ServerChange),
     DismissNotice,
     DismissError,
+    /// The "Saved …" card's links (M9 step 7b).
+    ShowSavedInFolder,
+    DismissSaved,
     /// Delete in the "Delete message" dialog.
     DeletePost,
     /// Restore in the "Restore this version?" dialog.
@@ -331,6 +334,12 @@ pub struct RootView {
     errors: Vec<String>,
     errors_shown: u64,
     error_close: MouseStateHandle,
+    /// A file just saved into the download folder (`files.download_folder`), shown for a
+    /// while with "Show in folder".
+    saved: Option<std::path::PathBuf>,
+    saved_shown: u64,
+    saved_folder: MouseStateHandle,
+    saved_close: MouseStateHandle,
     window: warpui::WindowId,
     window_buttons: ml_workspace::WindowButtonStates,
     /// The mark last put on the taskbar button or dock icon.
@@ -471,6 +480,10 @@ impl RootView {
             errors: Vec::new(),
             errors_shown: 0,
             error_close: MouseStateHandle::default(),
+            saved: None,
+            saved_shown: 0,
+            saved_folder: MouseStateHandle::default(),
+            saved_close: MouseStateHandle::default(),
             window: ctx.window_id(),
             window_buttons: Default::default(),
             app_badge: Default::default(),
@@ -1214,6 +1227,20 @@ impl RootView {
             Then::Open => self.open_file(path, info, ctx),
             Then::OpenWithApp => self.open_externally(path, ctx),
             Then::SaveAs => {
+                if let Some(folder) = ml_file_views::download::download_folder(ctx) {
+                    match ml_file_views::download::copy_into(&folder, &info.name, &path) {
+                        Ok(saved) => self.show_saved(saved, ctx),
+                        Err(error) => self.show_error(
+                            format!(
+                                "Couldn't save {} in {}: {error}",
+                                info.name,
+                                folder.display()
+                            ),
+                            ctx,
+                        ),
+                    }
+                    return;
+                }
                 let config = warpui::platform::file_picker::SaveFilePickerConfiguration::new()
                     .with_default_filename(info.name.clone());
                 ctx.open_save_file_picker(
@@ -1370,6 +1397,8 @@ impl RootView {
                 me.close_thread(ctx);
                 me.focus_chat(ctx);
             }
+            ml_file_views::FileViewEvent::Saved(path) => me.show_saved(path.clone(), ctx),
+            ml_file_views::FileViewEvent::SaveFailed(error) => me.show_error(error.clone(), ctx),
         });
         let label = match &file.role {
             FileRole::Posted => "Send as new version",
@@ -1725,7 +1754,9 @@ impl RootView {
         notification: &mm_store::Notification,
         ctx: &mut ViewContext<Self>,
     ) {
-        if !*ChatSettings::as_ref(ctx).desktop_notifications {
+        let chats = ChatSettings::as_ref(ctx);
+        let (toast, flash) = (*chats.desktop_notifications, *chats.flash_window);
+        if !toast && !flash {
             return;
         }
         let session = Session::as_ref(ctx);
@@ -1735,6 +1766,14 @@ impl RootView {
         if shown && !notification.forced && self.looking_at(notification, ctx) {
             return;
         }
+        // The taskbar button flashes until the window is focused (nothing while it is).
+        if flash {
+            ctx.request_user_attention();
+        }
+        if !toast {
+            return;
+        }
+        let session = Session::as_ref(ctx);
         let Some(active) = session
             .running()
             .find(|active| active.account_id == account)
@@ -2505,6 +2544,81 @@ impl RootView {
             },
         );
         ctx.notify();
+    }
+
+    /// "Saved notes.md in Downloads" after Save as… put a file in the download folder, until
+    /// dismissed or for a while.
+    fn show_saved(&mut self, path: std::path::PathBuf, ctx: &mut ViewContext<Self>) {
+        self.saved = Some(path);
+        self.saved_shown += 1;
+        let shown = self.saved_shown;
+        let _ = ctx.spawn(
+            async { warpui::r#async::Timer::after(ERROR_TIME).await },
+            move |me, _, ctx| {
+                if me.saved_shown == shown {
+                    me.saved = None;
+                    ctx.notify();
+                }
+            },
+        );
+        ctx.notify();
+    }
+
+    fn render_saved(&self, path: &std::path::Path, appearance: &Appearance) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let chat = theme.chat();
+        let font = appearance.ui_font_family();
+        let size = appearance.ui_font_size();
+        let text = theme.main_text_color(theme.surface_1()).into_solid();
+        let name = |path: Option<&std::path::Path>| {
+            path.and_then(|path| path.file_name())
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default()
+        };
+        let message = format!("Saved {} in {}", name(Some(path)), name(path.parent()));
+        let link = |state: &MouseStateHandle, label: &'static str, action: RootAction| {
+            Hoverable::new(state.clone(), move |state| {
+                use warpui::fonts::Weight;
+                let weight = if state.is_hovered() {
+                    Weight::Bold
+                } else {
+                    Weight::Normal
+                };
+                crate::steady_text::steady_text(
+                    label,
+                    font,
+                    size - 1.,
+                    chat.link,
+                    weight,
+                    Weight::Bold,
+                )
+            })
+            .with_cursor(warpui::platform::Cursor::PointingHand)
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action))
+            .finish()
+        };
+        Container::new(
+            Flex::row()
+                .with_spacing(12.)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    ConstrainedBox::new(Text::new(message, font, size).with_color(text).finish())
+                        .with_max_width(ERROR_WIDTH)
+                        .finish(),
+                )
+                .with_child(link(
+                    &self.saved_folder,
+                    "Show in folder",
+                    RootAction::ShowSavedInFolder,
+                ))
+                .with_child(link(&self.saved_close, "Dismiss", RootAction::DismissSaved))
+                .finish(),
+        )
+        .with_uniform_padding(12.)
+        .with_background(theme.surface_1())
+        .with_border(Border::left(4.).with_border_fill(theme.accent()))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
+        .finish()
     }
 
     fn render_errors(&self, appearance: &Appearance) -> Box<dyn Element> {
@@ -3345,11 +3459,20 @@ impl RootView {
                 .finish(),
             );
         }
-        if !self.errors.is_empty() {
+        if !self.errors.is_empty() || self.saved.is_some() {
+            let mut cards = Flex::column()
+                .with_spacing(8.)
+                .with_cross_axis_alignment(CrossAxisAlignment::End);
+            if let Some(path) = &self.saved {
+                cards.add_child(self.render_saved(path, Appearance::as_ref(app)));
+            }
+            if !self.errors.is_empty() {
+                cards.add_child(self.render_errors(Appearance::as_ref(app)));
+            }
             // Positioned, so only the card covers what is under it (a full-size container would
             // block the wheel and hover in the whole window while it shows).
             stack.add_positioned_child(
-                self.render_errors(Appearance::as_ref(app)),
+                cards.finish(),
                 warpui::elements::OffsetPositioning::offset_from_parent(
                     pathfinder_geometry::vector::vec2f(-20., -90.),
                     warpui::elements::ParentOffsetBounds::ParentByPosition,
@@ -3485,6 +3608,16 @@ impl TypedActionView for RootView {
             },
             RootAction::DismissError => {
                 self.errors.clear();
+                ctx.notify();
+            }
+            RootAction::ShowSavedInFolder => {
+                if let Some(path) = self.saved.take() {
+                    ctx.open_file_path_in_explorer(&path);
+                }
+                ctx.notify();
+            }
+            RootAction::DismissSaved => {
+                self.saved = None;
                 ctx.notify();
             }
             RootAction::PauseSync => Session::as_ref(ctx).send(Command::PauseSync),

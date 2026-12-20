@@ -180,6 +180,9 @@ pub struct AddWindowOptions {
     /// platforms except X11 Linux. See docs on the "WM_CLASS" property:
     /// https://www.x.org/docs/ICCCM/icccm.pdf
     pub window_instance: Option<String>,
+    /// MatterLite: create the window without showing it (an app started into the tray). It
+    /// shows when focused. Windows and Linux; on macOS hide it after creating it.
+    pub start_hidden: bool,
 }
 
 #[derive(Debug, Default)]

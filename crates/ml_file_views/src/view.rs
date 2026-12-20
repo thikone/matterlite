@@ -303,6 +303,10 @@ pub enum FileViewEvent {
     OpenInTab,
     /// Shown in the right panel: the panel closes.
     ClosePanel,
+    /// Save as… put the file in the download folder, at this path (`files.download_folder`).
+    Saved(PathBuf),
+    /// Saving into the download folder failed.
+    SaveFailed(String),
 }
 
 /// The find bar and its searcher (over the model shown when it opened).
@@ -768,13 +772,36 @@ impl FileView {
         self.active_model().map(|model| model.as_ref(app).text(app))
     }
 
-    /// "Save as…": the system's save dialog, then the file there (with its edits).
-    fn save_as(&self, ctx: &mut ViewContext<Self>) {
+    /// "Save as…": the system's save dialog, then the file there (with its edits). With a
+    /// download folder set, straight into it under the file's name.
+    fn save_as(&mut self, ctx: &mut ViewContext<Self>) {
         let edited = self.is_edited(ctx).then(|| self.text(ctx)).flatten();
         let source = self.path.clone();
         let name = source
             .file_name()
             .map(|name| name.to_string_lossy().into_owned());
+        if let Some(folder) = crate::download::download_folder(ctx) {
+            let name = name.unwrap_or_else(|| "file.txt".to_owned());
+            let result = match &edited {
+                Some(text) => crate::download::save_into(&folder, &name, |file| {
+                    std::io::Write::write_all(file, text.as_bytes())
+                }),
+                None => crate::download::copy_into(&folder, &name, &source),
+            };
+            match result {
+                Ok(path) => {
+                    if edited.is_some() {
+                        self.mark_saved(ctx);
+                    }
+                    ctx.emit(FileViewEvent::Saved(path));
+                }
+                Err(error) => ctx.emit(FileViewEvent::SaveFailed(format!(
+                    "Couldn't save {name} in {}: {error}",
+                    folder.display()
+                ))),
+            }
+            return;
+        }
         let mut config = warpui::platform::file_picker::SaveFilePickerConfiguration::new();
         if let Some(name) = name {
             config = config.with_default_filename(name);
@@ -1120,7 +1147,7 @@ impl FileView {
         if self.path.is_file() {
             buttons.add_child(button(
                 &self.save_mouse_state,
-                "Save as…".to_owned(),
+                save_label(app),
                 FileViewAction::SaveAs,
             ));
         }
@@ -1340,6 +1367,22 @@ impl FileView {
             .finish(),
         )
         .finish()
+    }
+}
+
+/// "Save as…", or "Save to Downloads" when a download folder is set (it doesn't ask).
+pub fn save_label(app: &AppContext) -> String {
+    let folder = FileViewSettings::as_ref(app)
+        .download_folder
+        .value()
+        .trim()
+        .to_owned();
+    match std::path::Path::new(&folder)
+        .file_name()
+        .filter(|_| std::path::Path::new(&folder).is_absolute())
+    {
+        Some(name) => format!("Save to {}", name.to_string_lossy()),
+        None => "Save as…".to_owned(),
     }
 }
 

@@ -90,8 +90,8 @@ fn search_finds_words_in_any_order_and_in_the_options() {
             assert_eq!(sections[0].title, "Cursor");
             assert_eq!(sections[0].rows[0].key, SettingKey::CursorType);
             // The words may come from the label, the description and the section.
-            assert_eq!(match_count(SettingsPage::Window, "icon TRAY", app), 2);
-            assert_eq!(match_count(SettingsPage::Window, "close tray", app), 1);
+            assert_eq!(match_count(SettingsPage::Window, "icon TRAY", app), 3);
+            assert_eq!(match_count(SettingsPage::Window, "close to tray", app), 1);
             for page in enum_iterator::all::<SettingsPage>() {
                 assert_eq!(match_count(page, "no such setting", app), 0);
             }
@@ -231,6 +231,35 @@ fn options_that_depend_on_another_setting_are_disabled_without_it() {
         app.update(|app| apply(SettingKey::ShowTrayIcon, Change::Toggle, app));
         assert!(find_row(&app, SettingsPage::TextEditing, SettingKey::VimStatusBar).enabled);
         assert!(!find_row(&app, SettingsPage::Window, SettingKey::CloseToTray).enabled);
+    });
+}
+
+#[test]
+fn starting_in_the_tray_needs_start_at_login_and_the_tray_icon() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        initialize_app(&mut app, &path);
+        let in_tray =
+            |app: &App| find_row(app, SettingsPage::Window, SettingKey::StartInTray).enabled;
+        assert_eq!(
+            find_row(&app, SettingsPage::Window, SettingKey::StartAtLogin).control,
+            Control::Toggle(false)
+        );
+        assert!(!in_tray(&app));
+        app.update(|app| apply(SettingKey::StartAtLogin, Change::Toggle, app));
+        assert!(in_tray(&app));
+        app.update(|app| apply(SettingKey::ShowTrayIcon, Change::Toggle, app));
+        assert!(!in_tray(&app));
+        // The taskbar flash is on by default, on the Alerts page.
+        assert_eq!(
+            find_row(&app, SettingsPage::Notifications, SettingKey::FlashWindow).control,
+            Control::Toggle(true)
+        );
+        app.update(|app| apply(SettingKey::FlashWindow, Change::Toggle, app));
+        let toml = std::fs::read_to_string(&path).unwrap();
+        assert!(toml.contains("start_at_login = true"), "{toml}");
+        assert!(toml.contains("flash_window = false"), "{toml}");
     });
 }
 

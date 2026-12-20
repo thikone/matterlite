@@ -881,6 +881,20 @@ impl TypedActionView for SettingsView {
                     Some(Effect::ConfirmPrune { index, messages }) => {
                         self.confirm_prune = Some((index, messages))
                     }
+                    Some(Effect::ChooseDownloadFolder) => {
+                        ctx.open_file_picker(
+                            |result, ctx| match result {
+                                Ok(paths) => {
+                                    if let Some(folder) = paths.into_iter().next() {
+                                        crate::settings_files::set_download_folder(folder, ctx);
+                                    }
+                                }
+                                Err(error) => log::warn!("Download folder: {error}"),
+                            },
+                            warpui::platform::file_picker::FilePickerConfiguration::new()
+                                .folders_only(),
+                        );
+                    }
                     None => {}
                 }
             }

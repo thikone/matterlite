@@ -5,6 +5,7 @@
 //! text, with find (Ctrl+F), go to line (Ctrl+G) and links. Read-only; editing comes in M6
 //! step 6.
 
+pub mod download;
 pub mod file_type;
 pub mod gutter;
 pub mod model;

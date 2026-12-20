@@ -1121,6 +1121,15 @@ impl Window {
     /// this is a noop.
     pub fn stop_requesting_user_attention(&self) {
         if let Some(inner) = self.inner.borrow().as_ref() {
+            // MatterLite: on Windows the flash stops when the window is focused, and winit
+            // ignores the request then.
+            #[cfg(windows)]
+            {
+                use super::windows::WindowExt as _;
+                if inner.window.stop_flashing().is_ok() {
+                    return;
+                }
+            }
             inner.window.request_user_attention(None);
         };
     }
@@ -1298,6 +1307,10 @@ fn create_window(
     if let Some(title) = &window_options.title {
         window_attributes.title = title.to_owned();
     }
+    // MatterLite: an app started into the tray makes its window without showing it.
+    if window_options.start_hidden {
+        window_attributes.visible = false;
+    }
 
     #[cfg_attr(
         not(windows),
@@ -1453,15 +1466,20 @@ fn create_window(
                 );
             }
 
-            window.set_visible(true);
+            // MatterLite: a window started hidden stays hidden until it is focused.
+            if !window_options.start_hidden {
+                window.set_visible(true);
+            }
             window.set_ime_allowed(true);
 
             // When launching a window from windows file explorer, it isn't given focus. We're considering
             // this a winit quirk and forcing it to be focused.
-            if !matches!(
-                window_options.style,
-                WindowStyle::NotStealFocus | WindowStyle::PositionedNoFocus
-            ) {
+            if !window_options.start_hidden
+                && !matches!(
+                    window_options.style,
+                    WindowStyle::NotStealFocus | WindowStyle::PositionedNoFocus
+                )
+            {
                 window.focus_window();
             }
 

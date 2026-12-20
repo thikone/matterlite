@@ -5,8 +5,8 @@
 use windows::Win32::Foundation::{COLORREF, FALSE, HWND, TRUE};
 use windows::Win32::Graphics::Dwm::{DWMWA_CLOAK, DwmSetWindowAttribute};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW,
-    WS_EX_LAYERED,
+    FLASHW_STOP, FLASHWINFO, FlashWindowEx, GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA,
+    SetLayeredWindowAttributes, SetWindowLongPtrW, WS_EX_LAYERED,
 };
 use windows_core::BOOL;
 use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -31,6 +31,10 @@ pub trait WindowExt {
     /// cross-window tab-drag preview relies on while hovering over a target
     /// window's tab bar.
     fn set_alpha(&self, alpha: f32) -> Result<(), Error>;
+
+    /// Stops the taskbar button's flashing (MatterLite). winit's `request_user_attention(None)`
+    /// does nothing while the window is active, which is when the flash has to stop.
+    fn stop_flashing(&self) -> Result<(), Error>;
 }
 
 impl WindowExt for Window {
@@ -52,6 +56,28 @@ impl WindowExt for Window {
             )?
         }
 
+        Ok(())
+    }
+
+    fn stop_flashing(&self) -> Result<(), Error> {
+        let Ok(RawWindowHandle::Win32(handle)) = self
+            .window_handle()
+            .map(|window_handle| window_handle.as_raw())
+        else {
+            return Err(Error::InvalidWindowHandle);
+        };
+        let info = FLASHWINFO {
+            cbSize: size_of::<FLASHWINFO>() as u32,
+            hwnd: HWND(handle.hwnd.get() as _),
+            dwFlags: FLASHW_STOP,
+            uCount: 0,
+            dwTimeout: 0,
+        };
+        // SAFETY: `hwnd` is a valid top-level window handle obtained from winit. The return
+        // value is the window's state before the call, not an error.
+        unsafe {
+            let _ = FlashWindowEx(&info);
+        }
         Ok(())
     }
 

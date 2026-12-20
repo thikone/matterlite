@@ -4,6 +4,7 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 mod assets;
+mod autostart;
 mod config_watcher;
 mod links;
 mod settings_init;
@@ -110,13 +111,19 @@ fn main() -> anyhow::Result<()> {
         // After every binding is registered: puts the keys from `keybindings.yaml` on them.
         ml_workspace::keybindings::init(ctx);
         tray::init(ctx);
-        ctx.add_window(
+        autostart::init(ctx);
+        let hidden = autostart::started_at_login() && tray::starts_hidden(ctx);
+        let (window, _) = ctx.add_window(
             AddWindowOptions {
                 title: Some(format!("MatterLite {VERSION}")),
+                start_hidden: hidden,
                 ..Default::default()
             },
             ml_chat::RootView::new,
         );
+        if hidden {
+            tray::started_hidden(window, ctx);
+        }
         ml_chat::restore_session(ctx);
         links::init(startup_link, ctx);
     })?;

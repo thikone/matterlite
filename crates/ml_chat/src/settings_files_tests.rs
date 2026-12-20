@@ -73,3 +73,49 @@ fn the_text_size_stays_within_its_bounds() {
         ));
     });
 }
+
+#[test]
+fn the_download_folder_is_asked_for_or_cleared() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        let options = |app: &App| match control(app, SettingKey::DownloadFolder) {
+            Control::Choice { options, selected } => (options, selected),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            options(&app),
+            (
+                vec![
+                    "Ask every time".to_owned(),
+                    "Choose a folder\u{2026}".to_owned()
+                ],
+                0
+            )
+        );
+        // "Choose a folder…" asks the view for the picker.
+        let effect =
+            app.update(|app| apply_setting(SettingKey::DownloadFolder, Change::Choose(1), app));
+        assert_eq!(effect, Some(Effect::ChooseDownloadFolder));
+
+        let folder = dir.path().join("Downloads").to_string_lossy().into_owned();
+        app.update(|app| set_download_folder(folder.clone(), app));
+        let (listed, selected) = options(&app);
+        assert_eq!(listed.len(), 3);
+        assert_eq!((listed[1].as_str(), selected), (folder.as_str(), 1));
+        app.read(|app| {
+            assert_eq!(
+                ml_file_views::download::download_folder(app),
+                Some(std::path::PathBuf::from(&folder))
+            );
+            assert_eq!(ml_file_views::view::save_label(app), "Save to Downloads");
+        });
+        // The folder itself changes nothing; "Ask every time" clears it.
+        let effect =
+            app.update(|app| apply_setting(SettingKey::DownloadFolder, Change::Choose(1), app));
+        assert_eq!(effect, None);
+        app.update(|app| apply_setting(SettingKey::DownloadFolder, Change::Choose(0), app));
+        assert_eq!(options(&app).1, 0);
+        app.read(|app| assert_eq!(ml_file_views::download::download_folder(app), None));
+    });
+}
