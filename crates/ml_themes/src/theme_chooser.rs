@@ -55,12 +55,17 @@ const SEARCH_PLACEHOLDER: &str = "Search themes";
 #[derive(Default)]
 struct MouseStateHandles {
     reload_button_mouse_state: MouseStateHandle,
+    create_button_mouse_state: MouseStateHandle,
     close_button_mouse_state: MouseStateHandle,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub enum ThemeChooserEvent {
     Close,
+    /// The "+" button: make a theme from an image (M9 step 6).
+    CreateFromImage,
+    /// A custom theme's delete button: ask before deleting it.
+    Delete(ThemeKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -134,7 +139,7 @@ pub struct ThemeChooser {
     search_editor: ViewHandle<EditorView>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum ThemeChooserAction {
     Close,
     Enter,
@@ -142,6 +147,8 @@ pub enum ThemeChooserAction {
     Up,
     Down,
     ReloadThemes,
+    CreateFromImage,
+    Delete(ThemeKind),
 }
 
 pub fn init(app: &mut AppContext) {
@@ -153,6 +160,36 @@ pub fn init(app: &mut AppContext) {
         FixedBinding::new("escape", ThemeChooserAction::Close, id!("ThemeChooser")),
         FixedBinding::new("enter", ThemeChooserAction::Enter, id!("ThemeChooser")),
     ]);
+}
+
+/// Saves `kind` as the theme for `mode`: the theme, or the light or dark one while following
+/// the system.
+pub fn save_theme_choice(mode: ThemeChooserMode, kind: &ThemeKind, ctx: &mut AppContext) {
+    let theme_settings = ThemeSettings::handle(ctx);
+    let selected_themes = respect_system_theme(theme_settings.as_ref(ctx))
+        .selected_system_themes()
+        .cloned()
+        .unwrap_or_default();
+    let result = theme_settings.update(ctx, |theme_settings, ctx| match mode {
+        ThemeChooserMode::SystemAgnostic => theme_settings.theme_kind.set_value(kind.clone(), ctx),
+        ThemeChooserMode::SystemLight => theme_settings.selected_system_themes.set_value(
+            SelectedSystemThemes {
+                light: kind.clone(),
+                dark: selected_themes.dark,
+            },
+            ctx,
+        ),
+        ThemeChooserMode::SystemDark => theme_settings.selected_system_themes.set_value(
+            SelectedSystemThemes {
+                light: selected_themes.light,
+                dark: kind.clone(),
+            },
+            ctx,
+        ),
+    });
+    if let Err(err) = result {
+        log::error!("Couldn't save the theme {kind}: {err:#}");
+    }
 }
 
 fn theme_chooser_items(app: &AppContext) -> Vec<ThemeChooserItem> {
@@ -195,6 +232,14 @@ impl ThemeChooser {
             },
         );
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
+        // While open, follow the saved theme when something else changes it (a theme made
+        // from an image, a deleted theme, an edit of settings.toml).
+        ctx.subscribe_to_model(&ThemeSettings::handle(ctx), |me, _, _, ctx| {
+            if me.selected_theme.is_some() {
+                me.handle_theme_change(ctx);
+                ctx.notify();
+            }
+        });
 
         Self {
             themes: Tracked::new(theme_chooser_items(ctx)),
@@ -350,34 +395,7 @@ impl ThemeChooser {
         ctx: &mut ViewContext<Self>,
     ) {
         self.select_theme(selected_kind.clone(), ctx);
-        let theme_settings = ThemeSettings::handle(ctx);
-
-        let selected_themes = respect_system_theme(theme_settings.as_ref(ctx))
-            .selected_system_themes()
-            .cloned()
-            .unwrap_or_default();
-        let result = theme_settings.update(ctx, |theme_settings, ctx| match self.mode {
-            ThemeChooserMode::SystemAgnostic => theme_settings
-                .theme_kind
-                .set_value(selected_kind.clone(), ctx),
-            ThemeChooserMode::SystemLight => theme_settings.selected_system_themes.set_value(
-                SelectedSystemThemes {
-                    light: selected_kind.clone(),
-                    dark: selected_themes.dark,
-                },
-                ctx,
-            ),
-            ThemeChooserMode::SystemDark => theme_settings.selected_system_themes.set_value(
-                SelectedSystemThemes {
-                    light: selected_themes.light,
-                    dark: selected_kind.clone(),
-                },
-                ctx,
-            ),
-        });
-        if let Err(err) = result {
-            log::error!("Couldn't save the theme {selected_kind}: {err:#}");
-        }
+        save_theme_choice(self.mode, selected_kind, ctx);
     }
 
     fn theme_position(&self, kind: ThemeKind) -> Option<usize> {
@@ -511,6 +529,14 @@ impl ThemeChooser {
             .with_cursor(Cursor::PointingHand)
             .finish();
 
+        let create_button = icon_button(
+            appearance,
+            warp_core::ui::Icon::Plus,
+            "Create a theme from an image",
+            &self.button_mouse_states.create_button_mouse_state,
+            ThemeChooserAction::CreateFromImage,
+        );
+
         let title_row = Flex::row()
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
             .with_child(
@@ -534,7 +560,8 @@ impl ThemeChooser {
                 )
                 .finish(),
             )
-            .with_child(reload_button);
+            .with_child(create_button)
+            .with_child(Container::new(reload_button).with_margin_left(6.).finish());
 
         Container::new(title_row.finish())
             .with_margin_bottom(6.)
@@ -704,6 +731,8 @@ impl TypedActionView for ThemeChooser {
             Close => self.close(ctx),
             Enter => self.enter(ctx),
             ReloadThemes => self.reload_themes(ctx),
+            CreateFromImage => ctx.emit(ThemeChooserEvent::CreateFromImage),
+            Delete(kind) => ctx.emit(ThemeChooserEvent::Delete(kind.clone())),
         }
     }
 }
@@ -767,20 +796,47 @@ impl ThemeChooserItem {
         text_color: ColorU,
         selected_background_color: ColorU,
     ) -> Box<dyn Element> {
-        Hoverable::new(self.mouse_state.clone(), |_| {
+        Hoverable::new(self.mouse_state.clone(), |state| {
             let thumbnail = render_preview(&self.warp_theme, font_family);
 
-            let name_text = Container::new(
-                ConstrainedBox::new(
-                    Text::new_inline(self.kind.to_string(), font_family, THEME_NAME_FONT_SIZE)
-                        .with_color(text_color)
+            let mut name_text = Flex::row()
+                .with_main_axis_size(MainAxisSize::Max)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    warpui::elements::Expanded::new(
+                        1.,
+                        Container::new(
+                            Text::new_inline(
+                                self.kind.to_string(),
+                                font_family,
+                                THEME_NAME_FONT_SIZE,
+                            )
+                            .with_color(text_color)
+                            .finish(),
+                        )
+                        .with_margin_left(THEME_NAME_MARGIN_LEFT)
                         .finish(),
-                )
-                .with_max_width(190.)
-                .finish(),
-            )
-            .with_margin_left(THEME_NAME_MARGIN_LEFT)
-            .finish();
+                    )
+                    .finish(),
+                );
+            // Warp's delete button: on a custom theme, while the pointer is over it.
+            if matches!(self.kind, ThemeKind::Custom(_) | ThemeKind::CustomBase16(_))
+                && state.is_hovered()
+            {
+                let kind = self.kind.clone();
+                name_text.add_child(
+                    Container::new(item_button(
+                        warp_core::ui::Icon::Trash,
+                        text_color,
+                        ThemeChooserAction::Delete(kind),
+                    ))
+                    .with_margin_right(THEME_NAME_MARGIN_LEFT)
+                    .finish(),
+                );
+            }
+            let name_text = ConstrainedBox::new(name_text.finish())
+                .with_height(ITEM_BUTTON_SIZE)
+                .finish();
 
             let mut container = Container::new(
                 Flex::column()
@@ -800,6 +856,91 @@ impl ThemeChooserItem {
         .with_cursor(Cursor::PointingHand)
         .finish()
     }
+}
+
+/// A small icon button in the title row, with a tooltip.
+fn icon_button(
+    appearance: &Appearance,
+    icon: warp_core::ui::Icon,
+    tooltip: &'static str,
+    mouse_state: &MouseStateHandle,
+    action: ThemeChooserAction,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let color = theme.sub_text_color(theme.background()).into_solid();
+    let hover = theme.surface_2().into_solid();
+    let font = appearance.ui_font_family();
+    let size = appearance.ui_font_size();
+    let action = std::cell::RefCell::new(Some(action));
+    let tooltip_background = theme.tooltip_background();
+    let tooltip_text = theme.background().into_solid();
+    Hoverable::new(mouse_state.clone(), move |state| {
+        let mut stack = warpui::elements::Stack::new().with_child(
+            Container::new(
+                ConstrainedBox::new(icon.to_warpui_icon(color.into()).finish())
+                    .with_width(14.)
+                    .with_height(14.)
+                    .finish(),
+            )
+            .with_uniform_padding(3.)
+            .with_background_color(if state.is_hovered() {
+                hover
+            } else {
+                ColorU::transparent_black()
+            })
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .finish(),
+        );
+        if state.is_hovered() {
+            stack.add_positioned_child(
+                Container::new(
+                    Text::new_inline(tooltip, font, size - 1.)
+                        .with_color(tooltip_text)
+                        .finish(),
+                )
+                .with_horizontal_padding(6.)
+                .with_vertical_padding(3.)
+                .with_background_color(tooltip_background)
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                .finish(),
+                warpui::elements::OffsetPositioning::offset_from_parent(
+                    pathfinder_geometry::vector::vec2f(0., 4.),
+                    warpui::elements::ParentOffsetBounds::WindowByPosition,
+                    warpui::elements::ParentAnchor::BottomRight,
+                    warpui::elements::ChildAnchor::TopRight,
+                ),
+            );
+        }
+        stack.finish()
+    })
+    .with_cursor(Cursor::PointingHand)
+    .on_click(move |ctx, _, _| {
+        if let Some(action) = action.borrow().clone() {
+            ctx.dispatch_typed_action(action);
+        }
+    })
+    .finish()
+}
+
+const ITEM_BUTTON_SIZE: f32 = 20.;
+
+/// A button on a theme in the list (delete, edit); the click doesn't select the theme.
+fn item_button(
+    icon: warp_core::ui::Icon,
+    color: ColorU,
+    action: ThemeChooserAction,
+) -> Box<dyn Element> {
+    EventHandler::new(
+        ConstrainedBox::new(icon.to_warpui_icon(color.into()).finish())
+            .with_width(16.)
+            .with_height(16.)
+            .finish(),
+    )
+    .on_left_mouse_down(move |ctx, _, _| {
+        ctx.dispatch_typed_action(action.clone());
+        DispatchEventResult::StopPropagation
+    })
+    .finish()
 }
 
 #[cfg(test)]

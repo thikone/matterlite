@@ -104,6 +104,8 @@ pub enum RootAction {
     OpenFile,
     /// Close in the "Discard your changes?" dialog.
     DiscardAndClose,
+    /// Delete theme in the "Delete this theme?" dialog (M9 step 6).
+    DeleteTheme,
     /// The image lightbox: close it, or show the previous or next image.
     CloseLightbox,
     StepImage(isize),
@@ -240,6 +242,8 @@ enum Dialog {
         file: mm_model::FileId,
         name: String,
     },
+    /// Delete a custom theme (the theme chooser's delete button, M9 step 6).
+    DeleteTheme(ml_themes::ThemeKind),
     /// Restore an earlier version of my post (`message`: that version's text).
     RestoreVersion {
         post: mm_model::PostId,
@@ -290,6 +294,8 @@ pub struct RootView {
     interactive: Option<ViewHandle<InteractiveDialog>>,
     /// The menu the open picker chooses for; none for an integration's dialog.
     picker: Option<Picker>,
+    /// "Create new theme from image" over the window (M9 step 6).
+    theme_creator: Option<ViewHandle<ml_themes::theme_creator_dialog::ThemeCreatorDialog>>,
     /// Files opened from the Files tab, waiting for their download, and what then.
     files_opening: HashMap<mm_model::FileId, (mm_model::FileInfo, Then)>,
     switcher: Option<ViewHandle<SwitcherView>>,
@@ -440,6 +446,7 @@ impl RootView {
             search: None,
             interactive: None,
             picker: None,
+            theme_creator: None,
             files_opening: HashMap::new(),
             switcher: None,
             switcher_open: false,
@@ -1501,6 +1508,11 @@ impl RootView {
                 }
             }
             WorkspaceEvent::SettingsClosed => self.settings = None,
+            WorkspaceEvent::CreateTheme(mode) => self.open_theme_creator(mode, ctx),
+            WorkspaceEvent::DeleteTheme(ref kind) => {
+                self.dialog = Some(Dialog::DeleteTheme(kind.clone()));
+                ctx.notify();
+            }
             WorkspaceEvent::BannerAction => {
                 if let Some(command) = self.banner_action.clone() {
                     Session::as_ref(ctx).send(command);
@@ -1792,6 +1804,34 @@ impl RootView {
                     view.show_errors(Some(error), &Default::default(), ctx)
                 });
             }
+        }
+    }
+
+    /// Shows "Create new theme from image" (M9 step 6); the new theme goes to `mode`'s setting.
+    fn open_theme_creator(
+        &mut self,
+        mode: ml_themes::ThemeChooserMode,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        use ml_themes::theme_creator_dialog::{ThemeCreatorDialog, ThemeCreatorEvent};
+        let view = ctx.add_typed_action_view(|ctx| ThemeCreatorDialog::new(mode, ctx));
+        ctx.subscribe_to_view(&view, |me, _, event, ctx| match event {
+            ThemeCreatorEvent::Close => {
+                if me.theme_creator.take().is_some() {
+                    me.focus_after_dialog(ctx);
+                    ctx.notify();
+                }
+            }
+        });
+        ctx.focus(&view);
+        self.theme_creator = Some(view);
+        ctx.notify();
+    }
+
+    /// The keyboard goes back to the theme chooser if it is open, else to the chat.
+    fn focus_after_dialog(&mut self, ctx: &mut ViewContext<Self>) {
+        if let Some(workspace) = &self.workspace {
+            workspace.update(ctx, |workspace, ctx| workspace.focus_after_dialog(ctx));
         }
     }
 
@@ -2436,6 +2476,7 @@ impl RootView {
             Dialog::ReactionLimit => Some(self.render_reaction_limit(appearance)),
             Dialog::OpenExecutable(path) => Some(self.render_open_executable(path, appearance)),
             Dialog::DiscardEdits { name, .. } => Some(self.render_discard_edits(name, appearance)),
+            Dialog::DeleteTheme(kind) => Some(self.render_delete_theme(kind, appearance)),
             Dialog::RestoreVersion { message, .. } => {
                 Some(self.render_restore_version(message, appearance))
             }
@@ -2580,6 +2621,45 @@ impl RootView {
             ),
         ];
         self.dialog("Discard your changes?", lines, buttons, true, appearance)
+    }
+
+    /// Warp's "Are you sure you want to delete this theme?" (M9 step 6).
+    fn render_delete_theme(
+        &self,
+        kind: &ml_themes::ThemeKind,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let mut lines = vec!["This will permanently delete the theme.".to_owned()];
+        if let ml_themes::ThemeKind::Custom(custom) | ml_themes::ThemeKind::CustomBase16(custom) =
+            kind
+        {
+            lines.push(format!("{}: {}", custom.name(), custom.path().display()));
+        }
+        let buttons = vec![
+            self.button(
+                &self.buttons.cancel,
+                "Cancel",
+                false,
+                false,
+                RootAction::CloseDialog,
+                appearance,
+            ),
+            self.button(
+                &self.buttons.delete,
+                "Delete theme",
+                true,
+                false,
+                RootAction::DeleteTheme,
+                appearance,
+            ),
+        ];
+        self.dialog(
+            "Are you sure you want to delete this theme?",
+            lines,
+            buttons,
+            true,
+            appearance,
+        )
     }
 
     /// "Open this file?" before the system runs a program from a chat (§14.3).
@@ -3186,6 +3266,13 @@ impl RootView {
             stack.add_child(Rect::new().with_background_color(scrim).finish());
             stack.add_child(Align::new(ChildView::new(interactive).finish()).finish());
         }
+        if let Some(creator) = &self.theme_creator {
+            let theme = Appearance::as_ref(app).theme();
+            let mut scrim = theme.background().into_solid();
+            scrim.a = 140;
+            stack.add_child(Rect::new().with_background_color(scrim).finish());
+            stack.add_child(Align::new(ChildView::new(creator).finish()).finish());
+        }
         if let Some(dialog) = self.render_dialog(active, app) {
             let theme = Appearance::as_ref(app).theme();
             let mut scrim = theme.background().into_solid();
@@ -3272,7 +3359,7 @@ impl TypedActionView for RootView {
                     return;
                 }
                 self.dialog = None;
-                self.focus_chat(ctx);
+                self.focus_after_dialog(ctx);
                 ctx.notify();
             }
             RootAction::LogOut { delete_data } => {
@@ -3308,6 +3395,21 @@ impl TypedActionView for RootView {
                 match &self.edit_history {
                     Some(history) if history.as_ref(ctx).post().is_some() => ctx.focus(history),
                     _ => self.focus_chat(ctx),
+                }
+                ctx.notify();
+            }
+            RootAction::DeleteTheme => {
+                if let Some(Dialog::DeleteTheme(kind)) = self.dialog.take() {
+                    let result = ml_themes::AppearanceManager::handle(ctx)
+                        .update(ctx, |manager, ctx| manager.delete_custom_theme(&kind, ctx));
+                    if let Err(error) = result {
+                        log::warn!("Couldn't delete the theme {kind}: {error:#}");
+                        self.show_error(
+                            format!("Couldn't delete the theme {kind}: {error:#}"),
+                            ctx,
+                        );
+                    }
+                    self.focus_after_dialog(ctx);
                 }
                 ctx.notify();
             }

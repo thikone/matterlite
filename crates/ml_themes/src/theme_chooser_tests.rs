@@ -51,8 +51,10 @@ impl Entity for Closed {
 
 fn count_closes(app: &mut App, chooser: &ViewHandle<ThemeChooser>) -> ModelHandle<Closed> {
     app.add_model(|ctx| {
-        ctx.subscribe_to_view(chooser, |closed: &mut Closed, _, event, _| match event {
-            ThemeChooserEvent::Close => closed.0 += 1,
+        ctx.subscribe_to_view(chooser, |closed: &mut Closed, _, event, _| {
+            if let ThemeChooserEvent::Close = event {
+                closed.0 += 1
+            }
         });
         Closed::default()
     })
@@ -144,6 +146,68 @@ fn enter_closes_only_with_a_visible_selection() {
         chooser.read(&app, |chooser, ctx| {
             assert_eq!(chooser.selected(), None);
             assert!(chooser.search_editor.as_ref(ctx).is_empty(ctx));
+        });
+    });
+}
+
+#[test]
+fn the_theme_buttons_ask_the_host() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let chooser = add_chooser(&mut app);
+        let events = app.add_model(|ctx| {
+            ctx.subscribe_to_view(&chooser, |events: &mut Events, _, event, _| {
+                events.0.push(format!("{event:?}"));
+            });
+            Events::default()
+        });
+        let custom = WarpThemeConfig::file_to_theme("Mine".to_owned(), "mine.yaml".into());
+        chooser.update(&mut app, |chooser, ctx| {
+            chooser.handle_action(&ThemeChooserAction::CreateFromImage, ctx);
+            chooser.handle_action(&ThemeChooserAction::Delete(custom.clone()), ctx);
+        });
+        events.read(&app, |events, _| {
+            assert_eq!(events.0.len(), 2);
+            assert_eq!(events.0[0], "CreateFromImage");
+            assert!(events.0[1].starts_with("Delete(Custom("), "{}", events.0[1]);
+        });
+        // Built-in themes can't be deleted.
+        AppearanceManager::handle(&app).update(&mut app, |manager, ctx| {
+            assert!(
+                manager
+                    .delete_custom_theme(&ThemeKind::Dracula, ctx)
+                    .is_err()
+            );
+        });
+    });
+}
+
+#[derive(Default)]
+struct Events(Vec<String>);
+
+impl Entity for Events {
+    type Event = ();
+}
+
+#[test]
+fn an_open_chooser_follows_the_saved_theme() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let chooser = add_chooser(&mut app);
+        app.update(|ctx| save_theme_choice(ThemeChooserMode::SystemAgnostic, &ThemeKind::Koi, ctx));
+        chooser.read(&app, |chooser, _| {
+            assert_eq!(chooser.selected(), Some(&ThemeKind::Koi));
+        });
+        // Closed, it leaves the theme alone (no preview stays behind).
+        chooser.update(&mut app, |chooser, ctx| {
+            chooser.handle_action(&ThemeChooserAction::Close, ctx)
+        });
+        app.update(|ctx| {
+            save_theme_choice(ThemeChooserMode::SystemAgnostic, &ThemeKind::Leafy, ctx)
+        });
+        chooser.read(&app, |chooser, _| assert_eq!(chooser.selected(), None));
+        Appearance::handle(&app).read(&app, |appearance, _| {
+            assert_eq!(appearance.theme().name().as_deref(), Some("Leafy"));
         });
     });
 }

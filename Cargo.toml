@@ -167,6 +167,7 @@ core-foundation = "0.10.1"
 ctrlc = "3.4.7"
 dashmap = "6.1.0"
 derivative = "2.2.0"
+deltae = "0.3.1"
 derive_more = "0.99.17"
 directories = "6.0"
 dirs = "6.0.0"
@@ -197,6 +198,9 @@ image = { version = "0.25.9", default-features = false, features = [
 instant = { version = "0.1.12", features = ["wasm-bindgen"] }
 inventory = "0.3.20"
 itertools = "0.14.0"
+kmeans_colors = { version = "0.5", default-features = false, features = [
+  "palette_color",
+] }
 lazy_static = "1.4.0"
 libc = "0.2.81"
 libtest-mimic = "0.8.2"
@@ -222,6 +226,7 @@ ordered-float = { version = "3.0.0", features = ["serde"] }
 # ONNX Runtime loaded at run time (Microsoft's CPU build from script/fetch-models): nothing is
 # downloaded or linked at build time (MatterLite-Sense.md §13.3).
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["load-dynamic", "api-31"] }
+palette = { version = "0.6.0", default-features = false, features = ["std"] }
 parking_lot = "0.12.1"
 pathfinder_color = "0.5"
 pathfinder_geometry = "0.5.1"

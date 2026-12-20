@@ -283,6 +283,15 @@ impl AssetCache {
         }
     }
 
+    /// MatterLite: the bytes of a bundled asset (saving a built-in theme with its background
+    /// image as a file, M9 step 6).
+    pub fn bundled_bytes(&self, path: &str) -> Option<Vec<u8>> {
+        self.bundled_asset_provider
+            .get(path)
+            .ok()
+            .map(|bytes| bytes.into_owned())
+    }
+
     /// Tracks the current total size of raw assets in memory.
     pub fn get_total_raw_asset_size(&self) -> usize {
         self.inner

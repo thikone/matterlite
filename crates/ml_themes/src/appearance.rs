@@ -5,6 +5,7 @@
 //! Keeps the app-wide [`Appearance`] in sync with the theme settings and the OS light/dark mode.
 
 use anyhow::{Context as _, Result, anyhow};
+use settings::Setting as _;
 pub use warp_core::ui::appearance::{Appearance, AppearanceEvent};
 use warp_core::ui::theme::WarpTheme;
 use warpui::elements::DEFAULT_UI_LINE_HEIGHT_RATIO;
@@ -31,6 +32,9 @@ pub struct AppearanceManager {
     transient_theme: Option<ThemeKind>,
     /// The signed-in account's theme, shown for [`ThemeKind::MattermostAccount`].
     account_theme: Option<WarpTheme>,
+    /// A theme not saved yet, shown over everything else while it is made (the theme
+    /// creator and the colour editor, M9 step 6).
+    preview: Option<WarpTheme>,
 }
 
 impl AppearanceManager {
@@ -42,6 +46,7 @@ impl AppearanceManager {
             themes,
             transient_theme: None,
             account_theme: None,
+            preview: None,
         }
     }
 
@@ -79,6 +84,55 @@ impl AppearanceManager {
         self.refresh_theme_state(ctx);
     }
 
+    /// Deletes a custom theme's file, and its background image when that lies in the themes
+    /// directory (Warp's theme deletion). A theme setting that named it goes back to its
+    /// default; then the themes are read again.
+    pub fn delete_custom_theme(
+        &mut self,
+        kind: &ThemeKind,
+        ctx: &mut ModelContext<Self>,
+    ) -> Result<()> {
+        let (ThemeKind::Custom(custom) | ThemeKind::CustomBase16(custom)) = kind else {
+            return Err(anyhow!("{kind} is a built-in theme"));
+        };
+        crate::theme_files::delete_theme_files(&custom.path(), &warp_core::paths::themes_dir())?;
+        let settings = ThemeSettings::handle(ctx);
+        let (theme, system) = {
+            let settings = settings.as_ref(ctx);
+            (
+                settings.theme_kind.value().clone(),
+                settings.selected_system_themes.value().clone(),
+            )
+        };
+        let defaults = crate::theme::SelectedSystemThemes::default();
+        let result = settings.update(ctx, |settings, ctx| {
+            if theme == *kind {
+                settings.theme_kind.set_value(ThemeKind::default(), ctx)?;
+            }
+            if system.light == *kind || system.dark == *kind {
+                let light = if system.light == *kind {
+                    defaults.light
+                } else {
+                    system.light
+                };
+                let dark = if system.dark == *kind {
+                    defaults.dark
+                } else {
+                    system.dark
+                };
+                settings
+                    .selected_system_themes
+                    .set_value(crate::theme::SelectedSystemThemes { light, dark }, ctx)?;
+            }
+            anyhow::Ok(())
+        });
+        if let Err(error) = result {
+            log::error!("Couldn't reset the theme after deleting {kind}: {error:#}");
+        }
+        self.reload_themes(ctx);
+        Ok(())
+    }
+
     /// The registry of available themes.
     pub fn themes(&self) -> &WarpThemeConfig {
         &self.themes
@@ -87,11 +141,16 @@ impl AppearanceManager {
     /// Re-derives the active theme (settings + OS mode, or the transient preview) and applies it.
     /// Call this when the OS appearance changes.
     pub fn refresh_theme_state(&mut self, ctx: &mut ModelContext<Self>) {
-        let theme_kind = match &self.transient_theme {
-            Some(kind) => kind.clone(),
-            None => active_theme_kind(ThemeSettings::as_ref(ctx), ctx),
+        let new_theme = match &self.preview {
+            Some(theme) => theme.clone(),
+            None => {
+                let theme_kind = match &self.transient_theme {
+                    Some(kind) => kind.clone(),
+                    None => active_theme_kind(ThemeSettings::as_ref(ctx), ctx),
+                };
+                self.themes.theme(&theme_kind)
+            }
         };
-        let new_theme = self.themes.theme(&theme_kind);
         Appearance::handle(ctx).update(ctx, |appearance, ctx| {
             appearance.set_theme(new_theme, ctx);
         })
@@ -101,6 +160,31 @@ impl AppearanceManager {
     pub fn set_transient_theme(&mut self, theme: &ThemeKind, ctx: &mut ModelContext<Self>) {
         self.transient_theme = Some(theme.clone());
         self.refresh_theme_state(ctx);
+    }
+
+    /// Shows `theme`, a theme not saved yet, until [`Self::clear_preview_theme`]; it wins over
+    /// the chooser's transient theme.
+    pub fn set_preview_theme(&mut self, theme: WarpTheme, ctx: &mut ModelContext<Self>) {
+        self.preview = Some(theme);
+        self.refresh_theme_state(ctx);
+    }
+
+    /// Ends a preview started with [`Self::set_preview_theme`].
+    pub fn clear_preview_theme(&mut self, ctx: &mut ModelContext<Self>) {
+        if self.preview.take().is_some() {
+            self.refresh_theme_state(ctx);
+        }
+    }
+
+    /// The names of all themes (for a new theme's name not to repeat one).
+    pub fn theme_names(&self) -> Vec<String> {
+        self.themes
+            .theme_items()
+            .map(|(kind, theme)| match kind {
+                ThemeKind::MattermostAccount => theme.name().unwrap_or_default(),
+                kind => kind.to_string(),
+            })
+            .collect()
     }
 
     /// Ends a preview started with [`Self::set_transient_theme`].

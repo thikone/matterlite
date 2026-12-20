@@ -329,6 +329,37 @@ impl Fill {
         }
     }
 
+    /// MatterLite (theme editor): the fill's colours, one for a solid fill, the two ends
+    /// (top and bottom, or left and right) for a gradient.
+    pub fn stops(&self) -> Vec<ColorU> {
+        match self {
+            Fill::Solid(c) => vec![*c],
+            Fill::VerticalGradient(g) => vec![g.top, g.bottom],
+            Fill::HorizontalGradient(g) => vec![g.left, g.right],
+        }
+    }
+
+    /// MatterLite (theme editor): this fill with its colour `index` (as in [`Self::stops`])
+    /// replaced; an index past the end changes nothing.
+    pub fn with_stop(&self, index: usize, color: ColorU) -> Fill {
+        match (self, index) {
+            (Fill::Solid(_), 0) => Fill::Solid(color),
+            (Fill::VerticalGradient(g), 0) => {
+                Fill::VerticalGradient(VerticalGradient::new(color, g.bottom))
+            }
+            (Fill::VerticalGradient(g), 1) => {
+                Fill::VerticalGradient(VerticalGradient::new(g.top, color))
+            }
+            (Fill::HorizontalGradient(g), 0) => {
+                Fill::HorizontalGradient(HorizontalGradient::new(color, g.right))
+            }
+            (Fill::HorizontalGradient(g), 1) => {
+                Fill::HorizontalGradient(HorizontalGradient::new(g.left, color))
+            }
+            _ => *self,
+        }
+    }
+
     /// Convert this fill into a solid color, taking the midpoint color for gradients
     pub fn into_solid(self) -> ColorU {
         match self {
@@ -657,6 +688,32 @@ impl WarpTheme {
 
     pub fn background_image(&self) -> Option<Image> {
         self.background_image.clone()
+    }
+
+    // MatterLite: setters for the theme tools (M9 step 6: the creator and the colour editor).
+
+    pub fn details_kind(&self) -> &Details {
+        &self.details
+    }
+
+    pub fn set_background(&mut self, background: Fill) {
+        self.background = background;
+    }
+
+    pub fn set_foreground(&mut self, foreground: ColorU) {
+        self.foreground = foreground;
+    }
+
+    pub fn set_accent(&mut self, accent: Fill) {
+        self.accent = accent;
+    }
+
+    pub fn set_details(&mut self, details: Details) {
+        self.details = details;
+    }
+
+    pub fn set_background_image(&mut self, image: Option<Image>) {
+        self.background_image = image;
     }
 }
 

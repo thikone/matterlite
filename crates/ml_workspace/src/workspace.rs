@@ -7,7 +7,7 @@
 //! right panel. A Settings tab (M9) can follow the chat tabs; its view comes from the owner.
 
 use ml_themes::theme_chooser::{ThemeChooserAction, ThemeChooserMode};
-use ml_themes::{ThemeChooser, ThemeChooserEvent};
+use ml_themes::{ThemeChooser, ThemeChooserEvent, ThemeKind};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::color::internal_colors;
 use warpui::elements::{
@@ -147,6 +147,11 @@ pub enum WorkspaceEvent {
     SettingsClosed,
     /// Open the Settings tab on its Keyboard shortcuts page (the settings menu).
     OpenShortcuts,
+    /// The theme chooser's "+": make a theme from an image, for this theme setting (M9
+    /// step 6). The owner shows the dialog.
+    CreateTheme(ThemeChooserMode),
+    /// A custom theme's delete button: the owner asks before deleting it.
+    DeleteTheme(ThemeKind),
 }
 
 /// Registers the workspace keybindings (MatterLite.md §10.5); all but Esc can be changed
@@ -321,6 +326,11 @@ impl Workspace {
                     ctx.notify();
                 }
             }
+            ThemeChooserEvent::CreateFromImage => {
+                let mode = me.theme_chooser.as_ref(ctx).mode();
+                ctx.emit(WorkspaceEvent::CreateTheme(mode));
+            }
+            ThemeChooserEvent::Delete(kind) => ctx.emit(WorkspaceEvent::DeleteTheme(kind.clone())),
         });
         ctx.focus_self();
         Self {
@@ -620,6 +630,16 @@ impl Workspace {
         if self.placeholder != lines {
             self.placeholder = lines;
             ctx.notify();
+        }
+    }
+
+    /// After a dialog over the window: the keyboard goes back to the theme chooser if it is
+    /// open, else to the content.
+    pub fn focus_after_dialog(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.theme_chooser_open {
+            ctx.focus(&self.theme_chooser);
+        } else {
+            self.focus_content(ctx);
         }
     }
 

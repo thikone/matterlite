@@ -87,3 +87,42 @@ fn mattermost_keys_and_css_colors() {
     assert_eq!(parse_css_color("#abc"), Some(ColorU::from_u32(0xAABBCCFF)));
     assert_eq!(parse_css_color("blue"), None);
 }
+
+#[test]
+fn colours_by_field_name() {
+    let mut overrides = ChatColorOverrides::default();
+    overrides.set("sidebar_bg", Some(ColorU::from_u32(0x112233FF)));
+    overrides.set("no_such_colour", Some(ColorU::white()));
+    assert_eq!(
+        overrides.get("sidebar_bg"),
+        Some(ColorU::from_u32(0x112233FF))
+    );
+    assert_eq!(overrides.get("link"), None);
+    assert_eq!(overrides.get("no_such_colour"), None);
+    let theme =
+        theme(0x000000FF, 0xFFFFFFFF, 0x19AAD8FF, Details::Darker).with_chat(overrides.clone());
+    let chat = theme.chat();
+    for (field, _) in MATTERMOST_KEYS {
+        assert!(chat.get(field).is_some(), "{field}");
+    }
+    assert_eq!(chat.get("sidebar_bg"), Some(ColorU::from_u32(0x112233FF)));
+    overrides.set("sidebar_bg", None);
+    assert!(overrides.is_empty());
+}
+
+#[test]
+fn fill_stops() {
+    let solid = Fill::Solid(ColorU::black());
+    assert_eq!(solid.stops(), vec![ColorU::black()]);
+    assert_eq!(solid.with_stop(0, ColorU::white()), Fill::white());
+    assert_eq!(solid.with_stop(1, ColorU::white()), solid);
+    let gradient = Fill::VerticalGradient(crate::ui::theme::VerticalGradient::new(
+        ColorU::black(),
+        ColorU::white(),
+    ));
+    let changed = gradient.with_stop(1, ColorU::from_u32(0x112233FF));
+    assert_eq!(
+        changed.stops(),
+        vec![ColorU::black(), ColorU::from_u32(0x112233FF)]
+    );
+}

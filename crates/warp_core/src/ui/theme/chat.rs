@@ -56,6 +56,32 @@ macro_rules! chat_colors {
             pub fn is_empty(&self) -> bool {
                 $(self.$field.is_none())&&*
             }
+
+            /// The colour set for `field` (a name in [`MATTERMOST_KEYS`]).
+            pub fn get(&self, field: &str) -> Option<ColorU> {
+                match field {
+                    $(stringify!($field) => self.$field,)*
+                    _ => None,
+                }
+            }
+
+            /// Sets `field`'s colour, or clears it (derived again); an unknown field is ignored.
+            pub fn set(&mut self, field: &str, color: Option<ColorU>) {
+                match field {
+                    $(stringify!($field) => self.$field = color,)*
+                    _ => {}
+                }
+            }
+        }
+
+        impl ChatColors {
+            /// `field`'s colour (a name in [`MATTERMOST_KEYS`]).
+            pub fn get(&self, field: &str) -> Option<ColorU> {
+                match field {
+                    $(stringify!($field) => Some(self.$field),)*
+                    _ => None,
+                }
+            }
         }
 
         /// Chat colour fields and their Mattermost theme keys.
