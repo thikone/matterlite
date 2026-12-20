@@ -105,6 +105,8 @@ fn main() -> anyhow::Result<()> {
         ml_workspace::init(ctx);
         ml_chat::init(ctx);
         ml_chat::settings_pages::set_app_version(VERSION);
+        // After every binding is registered: puts the keys from `keybindings.yaml` on them.
+        ml_workspace::keybindings::init(ctx);
         tray::init(ctx);
         ctx.add_window(
             AddWindowOptions {

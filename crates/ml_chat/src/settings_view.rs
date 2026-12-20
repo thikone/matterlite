@@ -20,6 +20,7 @@ use ml_editor::{
 };
 use ml_themes::display::DisplaySettings;
 use ml_themes::{ThemeChooserMode, ThemeSettings};
+use ml_workspace::keybindings::{self, Keybindings};
 use ml_workspace::settings_page::{
     MAX_PAGE_WIDTH, PAGE_PADDING, SIDEBAR_WIDTH, dropdown_button, dropdown_menu, nav_item,
     page_title, setting_row, stepper, sub_header, switch, text_button, with_dropdown_menu,
@@ -31,11 +32,11 @@ use warpui::elements::{
     Container, CrossAxisAlignment, Flex, MainAxisSize, MouseStateHandle, ParentElement,
     ScrollbarWidth, Shrinkable, Text,
 };
-use warpui::keymap::{Context, FixedBinding};
+use warpui::keymap::{Context, FixedBinding, Keystroke};
 use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{
-    AppContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView, View,
-    ViewContext, ViewHandle,
+    AppContext, BlurContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView,
+    View, ViewContext, ViewHandle,
 };
 
 use crate::llm_editor::{LlmEditor, LlmEditorEvent};
@@ -43,9 +44,10 @@ use crate::settings::{ChatSettings, HistorySettings, OfflineSettings, SenseSetti
 use crate::settings_pages::{
     self, Change, Control, Effect, Row, SettingKey, SettingsPage, page_sections,
 };
+use crate::settings_shortcuts::{self, Recording, ShortcutChoice, ShortcutsPage};
 use crate::{Session, SessionEvent};
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum SettingsViewAction {
     SelectPage(SettingsPage),
     /// Up/Down in the sidebar.
@@ -59,6 +61,12 @@ pub enum SettingsViewAction {
     ConfirmPrune(bool),
     /// The row's deletion (Storage) confirmed or cancelled.
     Confirm(bool),
+    /// Record new keys for the shortcut (Keyboard shortcuts).
+    RecordShortcut(&'static str),
+    /// Keys pressed while recording.
+    ShortcutKey(Keystroke),
+    /// The recording row's buttons.
+    Shortcut(ShortcutChoice),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -109,6 +117,8 @@ pub struct SettingsView {
     llm_editor: Option<ViewHandle<LlmEditor>>,
     /// The text settings' fields (`settings_account::TEXT_KEYS`).
     text_fields: HashMap<SettingKey, ViewHandle<EditorView>>,
+    /// The Keyboard shortcuts page.
+    pub(crate) shortcuts: ShortcutsPage,
 }
 
 /// An open dropdown.
@@ -137,6 +147,9 @@ impl SettingsView {
         ctx.subscribe_to_model(&VimSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&SelectionSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&DisplaySettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        if ctx.has_singleton_model::<Keybindings>() {
+            ctx.subscribe_to_model(&Keybindings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        }
         // The Sense page lists the shown account's chats and its language-model consent.
         if ctx.has_singleton_model::<Session>() {
             ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
@@ -244,6 +257,13 @@ impl SettingsView {
             confirm: None,
             llm_editor: None,
             text_fields,
+            shortcuts: ShortcutsPage {
+                rows: ml_workspace::keybindings::shortcuts(ctx)
+                    .into_iter()
+                    .map(|shortcut| (shortcut.name, MouseStateHandle::default()))
+                    .collect(),
+                ..Default::default()
+            },
         }
     }
 
@@ -330,6 +350,8 @@ impl SettingsView {
 
     pub fn select_page(&mut self, page: SettingsPage, ctx: &mut ViewContext<Self>) {
         if self.page != page {
+            self.stop_recording(ctx);
+            self.shortcuts.error = None;
             self.page = page;
             self.dropdown = None;
             self.confirm_apply = false;
@@ -383,6 +405,60 @@ impl SettingsView {
         };
         if let Some((page, _)) = pages.get(next) {
             self.select_page(*page, ctx);
+        }
+    }
+
+    /// Starts recording new keys for the shortcut: the window's shortcuts are off until it
+    /// ends, so the keys come here (Warp's `disable_key_bindings_dispatching`).
+    fn record_shortcut(&mut self, name: &'static str, ctx: &mut ViewContext<Self>) {
+        if self.shortcuts.recording.is_some() {
+            return;
+        }
+        self.shortcuts.error = None;
+        self.shortcuts.recording = Some(Recording {
+            name,
+            pending: None,
+        });
+        ctx.focus_self();
+        ctx.disable_key_bindings_dispatching();
+        ctx.notify();
+    }
+
+    fn shortcut_key(&mut self, keystroke: Keystroke, ctx: &mut ViewContext<Self>) {
+        let Some(recording) = &mut self.shortcuts.recording else {
+            return;
+        };
+        if keystroke.is_unmodified_key("escape") {
+            self.stop_recording(ctx);
+        } else {
+            recording.pending = Some(keystroke);
+        }
+        ctx.notify();
+    }
+
+    fn shortcut_choice(&mut self, choice: ShortcutChoice, ctx: &mut ViewContext<Self>) {
+        let Some(recording) = self.shortcuts.recording.clone() else {
+            return;
+        };
+        self.stop_recording(ctx);
+        let saved = match choice {
+            ShortcutChoice::Save => match recording.pending {
+                Some(keys) => keybindings::set(ctx, recording.name, Some(keys)),
+                None => Ok(()),
+            },
+            ShortcutChoice::Clear => keybindings::set(ctx, recording.name, None),
+            ShortcutChoice::Default => keybindings::reset(ctx, recording.name),
+            ShortcutChoice::Cancel => Ok(()),
+        };
+        self.shortcuts.error = saved.err();
+        ctx.notify();
+    }
+
+    /// Ends the recording, if any, and turns the window's shortcuts back on.
+    fn stop_recording(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.shortcuts.recording.take().is_some() {
+            ctx.enable_key_bindings_dispatching();
+            ctx.notify();
         }
     }
 
@@ -618,6 +694,12 @@ impl SettingsView {
             .with_uniform_padding(PAGE_PADDING)
             .finish();
         }
+        if self.page == SettingsPage::Shortcuts {
+            return self.scrolled(
+                settings_shortcuts::render(&self.shortcuts, &self.query, appearance, app),
+                appearance,
+            );
+        }
         let sections = page_sections(self.page, &self.query, app);
         let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
         if sections.is_empty() {
@@ -645,8 +727,14 @@ impl SettingsView {
                 }
             }
         }
+        self.scrolled(column.finish(), appearance)
+    }
+
+    /// The page, at most [`MAX_PAGE_WIDTH`] wide, in the page's scroll.
+    fn scrolled(&self, column: Box<dyn Element>, appearance: &Appearance) -> Box<dyn Element> {
+        let theme = appearance.theme();
         let page = Align::new(
-            ConstrainedBox::new(column.finish())
+            ConstrainedBox::new(column)
                 .with_max_width(MAX_PAGE_WIDTH)
                 .finish(),
         )
@@ -676,8 +764,17 @@ impl View for SettingsView {
     }
 
     fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
-        if focus_ctx.is_self_focused() {
+        // While recording keys the view keeps the focus.
+        if focus_ctx.is_self_focused() && self.shortcuts.recording.is_none() {
             self.search.update(ctx, |search, ctx| search.focus(ctx));
+        }
+    }
+
+    fn on_blur(&mut self, blur_ctx: &BlurContext, ctx: &mut ViewContext<Self>) {
+        // Focus going elsewhere (another tab, the search box) ends the recording, so the
+        // window's shortcuts never stay off.
+        if blur_ctx.is_self_blurred() {
+            self.stop_recording(ctx);
         }
     }
 
@@ -696,7 +793,10 @@ impl TypedActionView for SettingsView {
     type Action = SettingsViewAction;
 
     fn handle_action(&mut self, action: &SettingsViewAction, ctx: &mut ViewContext<Self>) {
-        match *action {
+        match action.clone() {
+            SettingsViewAction::RecordShortcut(name) => self.record_shortcut(name, ctx),
+            SettingsViewAction::ShortcutKey(keystroke) => self.shortcut_key(keystroke, ctx),
+            SettingsViewAction::Shortcut(choice) => self.shortcut_choice(choice, ctx),
             SettingsViewAction::SelectPage(page) => self.select_page(page, ctx),
             SettingsViewAction::StepPage(forward) => self.step_page(forward, ctx),
             SettingsViewAction::OpenDropdown(key) => {

@@ -80,6 +80,7 @@ pub enum SettingsPage {
     Notifications,
     Window,
     TextEditing,
+    Shortcuts,
     Sense,
     OfflineSync,
     Storage,
@@ -99,6 +100,7 @@ impl SettingsPage {
             Self::Notifications => "Alerts",
             Self::Window => "Window",
             Self::TextEditing => "Text editing",
+            Self::Shortcuts => "Keyboard shortcuts",
             Self::Sense => "Sense",
             Self::OfflineSync => "Offline & sync",
             Self::Storage => "Storage",
@@ -314,6 +316,9 @@ pub fn page_sections(page: SettingsPage, query: &str, app: &AppContext) -> Vec<S
 
 /// How many settings on `page` match `query`.
 pub fn match_count(page: SettingsPage, query: &str, app: &AppContext) -> usize {
+    if page == SettingsPage::Shortcuts {
+        return crate::settings_shortcuts::match_count(query, app);
+    }
     page_sections(page, query, app)
         .iter()
         .map(|section| section.rows.len())
@@ -484,6 +489,8 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
             }]
         }
         SettingsPage::TextEditing => text_editing_page(app),
+        // Drawn by `settings_shortcuts`.
+        SettingsPage::Shortcuts => Vec::new(),
         SettingsPage::Sense => sense_page(app),
         SettingsPage::OfflineSync => crate::settings_sync::offline_page(app),
         SettingsPage::Storage => crate::settings_storage::storage_page(app),

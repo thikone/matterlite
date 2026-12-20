@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use ml_workspace::keybindings::{self, group};
 use ml_workspace::{AccountBadge, Banner, ConnectionStatus, Workspace, WorkspaceEvent};
 use mm_sync::{ConnectionState, ServerChange};
 use ui_components::{Component as _, Options as _, button, dialog};
@@ -17,7 +18,7 @@ use warpui::elements::{
     Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, Radius, Rect,
     Stack, Text,
 };
-use warpui::keymap::{Context, FixedBinding};
+use warpui::keymap::{Context, EditableBinding, FixedBinding};
 use warpui::{
     AppContext, Element, Entity, SingletonEntity as _, TypedActionView, View, ViewContext,
     ViewHandle,
@@ -47,6 +48,7 @@ use crate::login_view::LoginView;
 use crate::search_pane::{SearchEvent, SearchPane};
 use crate::session::{Active, Session, SessionEvent, SessionState};
 use crate::settings::ChatSettings;
+use crate::settings_pages::SettingsPage;
 use crate::settings_view::{SettingsView, SettingsViewEvent};
 use crate::switcher_view::{SwitcherEvent, SwitcherView};
 use crate::tabs::{ChatKey, ChatTabs, DEFAULT_MAX_TABS, FileRole, FileTab, Tab, thread_title};
@@ -118,13 +120,7 @@ pub enum RootAction {
 
 pub(crate) fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
-    let step = |keys: &str, delta: isize, unread_only: bool| {
-        FixedBinding::new(
-            keys,
-            RootAction::StepChat { delta, unread_only },
-            id!("RootView") & !id!(DIALOG_OPEN),
-        )
-    };
+    let root = || id!("RootView") & !id!(DIALOG_OPEN);
     app.register_fixed_bindings([
         FixedBinding::new(
             "escape",
@@ -146,39 +142,87 @@ pub(crate) fn init(app: &mut AppContext) {
             RootAction::StepImage(1),
             id!("RootView") & id!(LIGHTBOX_OPEN),
         ),
-        FixedBinding::new(
-            "cmdorctrl-k",
-            RootAction::OpenSwitcher,
-            id!("RootView") & !id!(DIALOG_OPEN),
-        ),
-        // The Calendar's own Ctrl+=/-/0 come first while it has the focus.
-        FixedBinding::new("cmdorctrl-=", RootAction::Zoom(Some(true)), id!("RootView")),
+        // A second key for zooming in, as browsers have.
         FixedBinding::new("cmdorctrl-+", RootAction::Zoom(Some(true)), id!("RootView")),
-        FixedBinding::new(
-            "cmdorctrl--",
-            RootAction::Zoom(Some(false)),
-            id!("RootView"),
+    ]);
+    let step = |name: &'static str, description: &str, keys: &str, delta, unread_only| {
+        EditableBinding::new(
+            name,
+            keybindings::described(description),
+            RootAction::StepChat { delta, unread_only },
+        )
+        .with_context_predicate(root())
+        .with_group(group::CHATS)
+        .with_key_binding(keys)
+    };
+    // The Calendar's own Ctrl+=/-/0 come first while it has the focus.
+    let zoom = |name: &'static str, description: &str, keys: &str, zoom| {
+        EditableBinding::new(
+            name,
+            keybindings::described(description),
+            RootAction::Zoom(zoom),
+        )
+        .with_context_predicate(id!("RootView"))
+        .with_group(group::WINDOW)
+        .with_key_binding(keys)
+    };
+    app.register_editable_bindings([
+        zoom("window:zoom_in", "Zoom in", "cmdorctrl-=", Some(true)),
+        zoom("window:zoom_out", "Zoom out", "cmdorctrl--", Some(false)),
+        zoom(
+            "window:reset_zoom",
+            "Actual size (100 %)",
+            "cmdorctrl-0",
+            None,
         ),
-        FixedBinding::new("cmdorctrl-0", RootAction::Zoom(None), id!("RootView")),
-        FixedBinding::new(
-            "cmdorctrl-shift-M",
+        EditableBinding::new(
+            keybindings::SWITCHER,
+            keybindings::described("Open the chat switcher"),
+            RootAction::OpenSwitcher,
+        )
+        .with_context_predicate(root())
+        .with_group(group::CHATS)
+        .with_key_binding("cmdorctrl-k"),
+        step("chats:previous", "Previous chat", "alt-up", -1, false),
+        step("chats:next", "Next chat", "alt-down", 1, false),
+        step(
+            "chats:previous_unread",
+            "Previous unread chat",
+            "alt-shift-up",
+            -1,
+            true,
+        ),
+        step(
+            "chats:next_unread",
+            "Next unread chat",
+            "alt-shift-down",
+            1,
+            true,
+        ),
+        EditableBinding::new(
+            "chats:toggle_map",
+            keybindings::described("Show or hide MapWrap"),
             RootAction::ToggleMap,
-            id!("RootView") & !id!(DIALOG_OPEN),
-        ),
-        step("alt-up", -1, false),
-        step("alt-down", 1, false),
-        step("alt-shift-up", -1, true),
-        step("alt-shift-down", 1, true),
+        )
+        .with_context_predicate(root())
+        .with_group(group::CHATS)
+        .with_key_binding("cmdorctrl-shift-M"),
     ]);
     // AltGr is Ctrl+Alt on Windows, but the characters it types arrive as themselves (`{`,
     // `€`), so these don't take them.
-    app.register_fixed_bindings((1..=9).map(|number| {
-        FixedBinding::new(
-            format!("cmdorctrl-alt-{number}"),
-            RootAction::ShowAccount(number),
-            id!("RootView") & !id!(DIALOG_OPEN),
-        )
-    }));
+    app.register_editable_bindings(keybindings::SHOW_ACCOUNT.into_iter().enumerate().map(
+        |(index, name)| {
+            let number = index + 1;
+            EditableBinding::new(
+                name,
+                keybindings::described(format!("Show account {number}")),
+                RootAction::ShowAccount(number),
+            )
+            .with_context_predicate(root())
+            .with_group(group::WINDOW)
+            .with_key_binding(format!("cmdorctrl-alt-{number}"))
+        },
+    ));
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -1448,6 +1492,14 @@ impl RootView {
             }
             WorkspaceEvent::NewTab => self.open_switcher(ctx),
             WorkspaceEvent::OpenSettings => self.open_settings(ctx),
+            WorkspaceEvent::OpenShortcuts => {
+                self.open_settings(ctx);
+                if let Some(settings) = &self.settings {
+                    settings.update(ctx, |settings, ctx| {
+                        settings.select_page(SettingsPage::Shortcuts, ctx)
+                    });
+                }
+            }
             WorkspaceEvent::SettingsClosed => self.settings = None,
             WorkspaceEvent::BannerAction => {
                 if let Some(command) = self.banner_action.clone() {

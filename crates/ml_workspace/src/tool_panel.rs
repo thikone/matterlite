@@ -68,6 +68,18 @@ impl ToolPanelTab {
         }
     }
 
+    /// The name of the shortcut that shows or hides the tab (`keybindings.yaml`).
+    pub fn binding_name(self) -> &'static str {
+        match self {
+            Self::Chats => "window:panel_chats",
+            Self::Activity => "window:panel_activity",
+            Self::Channel => "window:panel_channel",
+            Self::History => "window:panel_history",
+            Self::Files => "window:panel_files",
+            Self::Search => "window:panel_search",
+        }
+    }
+
     /// The 1-based position used by the `Alt+N` shortcut.
     pub fn number(self) -> usize {
         all::<Self>()

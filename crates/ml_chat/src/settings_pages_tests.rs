@@ -46,7 +46,10 @@ fn every_page_has_settings_and_each_setting_is_on_one_page() {
         initialize_app(&mut app, &dir.path().join("settings.toml"));
         let mut seen = HashSet::new();
         app.read(|app| {
-            for page in enum_iterator::all::<SettingsPage>() {
+            // The Keyboard shortcuts page draws the shortcuts, not rows.
+            for page in
+                enum_iterator::all::<SettingsPage>().filter(|page| *page != SettingsPage::Shortcuts)
+            {
                 let sections = page_sections(page, "", app);
                 assert!(!sections.is_empty(), "{page:?} is empty");
                 for row in sections.into_iter().flat_map(|section| section.rows) {

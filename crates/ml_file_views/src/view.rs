@@ -18,6 +18,7 @@
 use std::path::{Path, PathBuf};
 
 use ml_editor::vim_registers::{VimSettings, mode_label};
+use ml_workspace::keybindings::{self, group};
 use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView};
 use rangemap::RangeSet;
 use string_offset::CharOffset;
@@ -42,7 +43,7 @@ use warpui::elements::{
     Scrollable, ScrollableElement, ScrollbarWidth, Shrinkable, Text,
 };
 use warpui::event::ModifiersState;
-use warpui::keymap::{FixedBinding, Keystroke};
+use warpui::keymap::{EditableBinding, FixedBinding, Keystroke};
 use warpui::platform::Cursor;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::units::Pixels;
@@ -110,23 +111,45 @@ pub fn init(app: &mut AppContext) {
             FileViewAction::Sideways { right: true },
             id!("FileView") & !id!(EDITING),
         ),
-        FixedBinding::new("cmdorctrl-f", FileViewAction::Find, id!("FileView")),
-        FixedBinding::new(
-            "cmdorctrl-s",
-            FileViewAction::SaveAs,
-            id!("FileView") & id!(EDITING),
+    ]);
+    let binding = |name: &'static str, description: &str, action: FileViewAction, keys: &str| {
+        EditableBinding::new(name, keybindings::described(description), action)
+            .with_context_predicate(id!("FileView"))
+            .with_group(group::FILE_VIEWER)
+            .with_key_binding(keys)
+    };
+    app.register_editable_bindings([
+        binding(
+            "file_viewer:find",
+            "Find in the file",
+            FileViewAction::Find,
+            "cmdorctrl-f",
         ),
-        FixedBinding::new("cmdorctrl-g", FileViewAction::GoToLine, id!("FileView")),
-        FixedBinding::new(
-            "f3",
+        binding(
+            "file_viewer:find_next",
+            "Next match",
             FileViewAction::FindStep { next: true },
-            id!("FileView"),
+            "f3",
         ),
-        FixedBinding::new(
-            "shift-f3",
+        binding(
+            "file_viewer:find_previous",
+            "Previous match",
             FileViewAction::FindStep { next: false },
-            id!("FileView"),
+            "shift-f3",
         ),
+        binding(
+            "file_viewer:go_to_line",
+            "Go to line",
+            FileViewAction::GoToLine,
+            "cmdorctrl-g",
+        ),
+        binding(
+            "file_viewer:save_as",
+            "Save a copy (while editing)",
+            FileViewAction::SaveAs,
+            "cmdorctrl-s",
+        )
+        .with_context_predicate(id!("FileView") & id!(EDITING)),
     ]);
     let editing = |keys: &str, key: EditKey| {
         FixedBinding::new(

@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 
 use ml_editor::{EditorView, Event as EditorEvent};
 use ml_themes::ChatColors;
+use ml_workspace::keybindings::{self, group};
 use mm_model::{ChannelId, ChannelType, Post, PostId, TeamId};
 use mm_render::MessageDoc;
 use mm_store::{Key, PostActions, Span, Store, StoreDelta, dm_partner};
@@ -45,7 +46,7 @@ use warpui::elements::{
 };
 use warpui::fonts::{FamilyId, Properties, Weight};
 use warpui::image_cache::CacheOption;
-use warpui::keymap::FixedBinding;
+use warpui::keymap::{EditableBinding, FixedBinding};
 use warpui::platform::Cursor;
 use warpui::ui_components::components::UiComponent as _;
 use warpui::{
@@ -234,20 +235,31 @@ pub(crate) fn init(app: &mut AppContext) {
         FixedBinding::new("escape", ChannelAction::MarkRead, id!("ChannelView")),
         FixedBinding::new("pageup", ChannelAction::PageUp, id!("ChannelView")),
         FixedBinding::new("pagedown", ChannelAction::PageDown, id!("ChannelView")),
-        FixedBinding::new(
-            "alt-pageup",
+    ]);
+    let binding = |name: &'static str, description: &str, action: ChannelAction, keys: &str| {
+        EditableBinding::new(name, keybindings::described(description), action)
+            .with_context_predicate(id!("ChannelView"))
+            .with_group(group::CHAT)
+            .with_key_binding(keys)
+    };
+    app.register_editable_bindings([
+        binding(
+            "chat:previous_segment",
+            "Previous segment (Sense)",
             ChannelAction::Segment { forward: false },
-            id!("ChannelView"),
+            "alt-pageup",
         ),
-        FixedBinding::new(
-            "alt-pagedown",
+        binding(
+            "chat:next_segment",
+            "Next segment (Sense)",
             ChannelAction::Segment { forward: true },
-            id!("ChannelView"),
+            "alt-pagedown",
         ),
-        FixedBinding::new(
-            "cmdorctrl-end",
+        binding(
+            "chat:jump_to_newest",
+            "Jump to the newest message",
             ChannelAction::JumpToNewest,
-            id!("ChannelView"),
+            "cmdorctrl-end",
         ),
     ]);
 }

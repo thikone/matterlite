@@ -5,6 +5,7 @@
 
 mod buttons;
 mod drop_target;
+pub mod keybindings;
 mod right_panel;
 pub mod search_bar;
 pub mod settings_page;

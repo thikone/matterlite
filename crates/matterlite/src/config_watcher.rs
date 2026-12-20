@@ -2,9 +2,11 @@
 // Modelled on warp-terminal `app/src/warp_managed_paths_watcher.rs`, `app/src/user_config/native.rs`
 // and `handle_warp_config_change` in `app/src/settings/init.rs` @ 5bb7bcc6a (watch the config
 // directory, reload settings.toml and the custom themes when they change); the code is new.
+// Reloading keybindings.yaml follows warp-terminal `app/src/keyboard.rs` @ 5bb7bcc6a.
 
-//! Hot reload of the config directory: edits to `settings.toml` apply while MatterLite runs, and
-//! custom themes are re-read when files in the themes directory change.
+//! Hot reload of the config directory: edits to `settings.toml` and `keybindings.yaml` apply
+//! while MatterLite runs, and custom themes are re-read when files in the themes directory
+//! change.
 //!
 //! A `settings.toml` that doesn't parse (for example while it is being written) leaves the
 //! current settings in place. A value that doesn't fit its setting is logged and that setting
@@ -27,6 +29,7 @@ const DEBOUNCE: Duration = Duration::from_millis(500);
 pub struct ConfigWatcher {
     _watcher: ModelHandle<BulkFilesystemWatcher>,
     settings_file: PathBuf,
+    keybindings_file: PathBuf,
     themes_dir: PathBuf,
 }
 
@@ -53,6 +56,7 @@ impl ConfigWatcher {
         Self {
             _watcher: watcher,
             settings_file: paths::settings_file_path(),
+            keybindings_file: paths::keybindings_file_path(),
             themes_dir: paths::themes_dir(),
         }
     }
@@ -60,6 +64,10 @@ impl ConfigWatcher {
     fn handle_event(&mut self, event: &BulkFilesystemWatcherEvent, ctx: &mut ModelContext<Self>) {
         if touches_path(event, &self.settings_file) {
             reload_settings(ctx);
+        }
+        if touches_path(event, &self.keybindings_file) {
+            log::info!("{} changed; reloading it", self.keybindings_file.display());
+            ml_workspace::keybindings::reload(ctx);
         }
         if touches_dir(event, &self.themes_dir) {
             log::info!("Custom themes changed; reloading them");

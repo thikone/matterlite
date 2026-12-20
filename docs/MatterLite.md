@@ -1139,7 +1139,13 @@ plus the chat palette `ChatColors` that comes with the active theme.
 ### 10.5 Keyboard
 
 Warp's keymap system (`warpui_core::keymap`, `keybindings.yaml`). Defaults combine Warp and
-the webapp:
+the webapp.
+
+Commands can be given other keys on Settings → Keyboard shortcuts, or in
+`config/keybindings.yaml`, which applies at once when edited (M9 step 5,
+`ml_workspace::keybindings`). `Esc`, arrows and Enter in lists, PageUp/PageDown in a chat and
+the file viewer's editing keys are fixed.
+
 
 | Keys | Action |
 |---|---|

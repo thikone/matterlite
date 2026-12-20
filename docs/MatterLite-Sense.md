@@ -1085,7 +1085,8 @@ current meaning (mark read, close the right panel).
 
 As built (M5 step 5): `Alt+PageUp`/`Alt+PageDown` are fixed bindings of the chat view;
 `Ctrl/Cmd+Shift+M` isn't bound yet. A divider's chip also sets and clears the focus. M9 step 2
-binds `Ctrl/Cmd+Shift+M` on the root view; it toggles `sense.show_map`.
+binds `Ctrl/Cmd+Shift+M` on the root view; it toggles `sense.show_map`. M9 step 5 makes all
+three editable (`chat:previous_segment`, `chat:next_segment`, `chats:toggle_map`).
 
 ---
 

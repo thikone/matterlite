@@ -1,0 +1,157 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use ml_workspace::keybindings::{self, group};
+use warpui::platform::WindowStyle;
+use warpui::{App, TypedActionView as _};
+
+use super::*;
+use crate::settings_pages::SettingsPage;
+use crate::settings_view::SettingsView;
+
+fn keys(text: &str) -> Vec<Keystroke> {
+    text.split_whitespace()
+        .map(|key| Keystroke::parse(key).unwrap())
+        .collect()
+}
+
+fn shortcut(description: &str, group: &'static str, now: &str) -> Shortcut {
+    Shortcut {
+        name: "test:shortcut",
+        description: description.to_owned(),
+        group,
+        keys: Some(keys(now)),
+        default_keys: Some(keys(now)),
+    }
+}
+
+#[test]
+fn shortcuts_are_found_by_name_group_or_keys() {
+    let switcher = shortcut("Open the chat switcher", group::CHATS, "ctrl-k");
+    assert!(matches(&switcher, "switcher"));
+    assert!(matches(&switcher, "CHAT open"));
+    assert!(matches(&switcher, "chats"));
+    assert!(matches(&switcher, "ctrl k"));
+    assert!(matches(&switcher, "Ctrl+K"));
+    assert!(!matches(&switcher, "ctrl j"));
+    assert!(!matches(&switcher, "alt"));
+    // A single character is a key, not part of a word.
+    assert!(!matches(&switcher, "w"));
+
+    let segment = shortcut("Next segment (Sense)", group::CHAT, "alt-pagedown");
+    assert!(matches(&segment, "alt pgdn"));
+    assert!(matches(&segment, "pagedown"));
+    let panel = shortcut("Show or hide the tool panel", group::WINDOW, "ctrl-shift-|");
+    assert!(matches(&panel, "ctrl shift \\"));
+}
+
+/// Every binding MatterLite registers, as the app does.
+fn register_all(app: &mut App) {
+    let dir = tempfile::tempdir().unwrap();
+    crate::settings_pages::tests::initialize_app(app, &dir.path().join("settings.toml"));
+    app.update(ml_workspace::init);
+    app.update(crate::root_view::init);
+    app.update(crate::channel_view::init);
+    app.update(crate::history_pane::init);
+    app.update(crate::edit_history::init);
+    app.update(crate::settings_view::init);
+    app.update(ml_file_views::init);
+}
+
+#[test]
+fn the_default_shortcuts_have_no_conflicts() {
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            for name in [
+                keybindings::SWITCHER,
+                "window:zoom_in",
+                "chat:jump_to_newest",
+                "calendar:go_to_date",
+                "file_viewer:find",
+            ] {
+                assert!(list.iter().any(|shortcut| shortcut.name == name), "{name}");
+            }
+            for shortcut in &list {
+                if let Some(keys) = &shortcut.keys {
+                    let found: Vec<_> = keybindings::conflicts(&list, shortcut.name, keys)
+                        .into_iter()
+                        .map(|other| other.name)
+                        .collect();
+                    assert!(found.is_empty(), "{} clashes with {found:?}", shortcut.name);
+                }
+            }
+            // Each group shows, in the page's order.
+            let mut groups: Vec<&str> = list.iter().map(|shortcut| shortcut.group).collect();
+            groups.dedup();
+            assert_eq!(groups, keybindings::GROUPS);
+        });
+    });
+}
+
+#[test]
+fn a_recorded_key_is_saved_and_esc_cancels() {
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.add_singleton_model(|_| Appearance::mock());
+        let (window, view) = app.add_window(WindowStyle::NotStealFocus, SettingsView::new);
+        let act = |app: &mut App, action: SettingsViewAction| {
+            view.update(app, |view, ctx| view.handle_action(&action, ctx))
+        };
+        view.update(&mut app, |view, ctx| {
+            view.select_page(SettingsPage::Shortcuts, ctx)
+        });
+        let switcher = keybindings::SWITCHER;
+
+        act(&mut app, SettingsViewAction::RecordShortcut(switcher));
+        assert!(!app.key_bindings_dispatching_enabled(window));
+        act(
+            &mut app,
+            SettingsViewAction::ShortcutKey(keys("ctrl-shift-P")[0].clone()),
+        );
+        act(&mut app, SettingsViewAction::Shortcut(ShortcutChoice::Save));
+        assert!(app.key_bindings_dispatching_enabled(window));
+        app.read(|ctx| {
+            assert_eq!(keybindings::keys(ctx, switcher), Some(keys("ctrl-shift-P")));
+            assert_eq!(
+                crate::settings_pages::match_count(SettingsPage::Shortcuts, "ctrl shift p", ctx),
+                1
+            );
+        });
+
+        // Esc ends the recording and changes nothing.
+        act(&mut app, SettingsViewAction::RecordShortcut(switcher));
+        act(
+            &mut app,
+            SettingsViewAction::ShortcutKey(keys("ctrl-j")[0].clone()),
+        );
+        act(
+            &mut app,
+            SettingsViewAction::ShortcutKey(keys("escape")[0].clone()),
+        );
+        assert!(app.key_bindings_dispatching_enabled(window));
+        view.read(&app, |view, _| assert!(view.shortcuts.recording.is_none()));
+        app.read(|ctx| assert_eq!(keybindings::keys(ctx, switcher), Some(keys("ctrl-shift-P"))));
+
+        // Clear, then Default.
+        act(&mut app, SettingsViewAction::RecordShortcut(switcher));
+        act(
+            &mut app,
+            SettingsViewAction::Shortcut(ShortcutChoice::Clear),
+        );
+        app.read(|ctx| assert_eq!(keybindings::keys(ctx, switcher), None));
+        act(&mut app, SettingsViewAction::RecordShortcut(switcher));
+        act(
+            &mut app,
+            SettingsViewAction::Shortcut(ShortcutChoice::Default),
+        );
+        app.read(|ctx| assert_eq!(keybindings::keys(ctx, switcher), Some(keys("cmdorctrl-k"))));
+
+        // Leaving the page ends a recording too.
+        act(&mut app, SettingsViewAction::RecordShortcut(switcher));
+        view.update(&mut app, |view, ctx| {
+            view.select_page(SettingsPage::Appearance, ctx)
+        });
+        assert!(app.key_bindings_dispatching_enabled(window));
+    });
+}

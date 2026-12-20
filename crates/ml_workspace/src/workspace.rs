@@ -14,16 +14,18 @@ use warpui::elements::{
     Align, Border, ChildView, ConstrainedBox, Container, CrossAxisAlignment, Flex, MainAxisSize,
     MouseStateHandle, ParentElement, Rect, Shrinkable, Stack, Text,
 };
-use warpui::keymap::{Context, FixedBinding};
+use warpui::keymap::{Context, EditableBinding, FixedBinding};
 use warpui::{
     AppContext, Element, Entity, SingletonEntity as _, TypedActionView, View, ViewContext,
     ViewHandle,
 };
 
+use crate::keybindings::{self, group};
 use crate::right_panel::RightPanel;
 use crate::tab_bar::{
     AccountBadge, AccountEntry, AccountMenu, AccountMenuItem, ChatTab, SettingsMenu,
-    SettingsMenuItem, TabBadge, TabBar, TabLeading, TabMenu, TabMenuItem, TabSpec, render_tab_bar,
+    SettingsMenuItem, ShortcutLabels, TabBadge, TabBar, TabLeading, TabMenu, TabMenuItem, TabSpec,
+    render_tab_bar,
 };
 use crate::tool_panel::{ToolPanel, ToolPanelEvent, ToolPanelTab};
 use crate::window_controls::{self, ButtonsSide, WindowButton, WindowButtonStates, WindowFrame};
@@ -143,68 +145,121 @@ pub enum WorkspaceEvent {
     OpenSettings,
     /// The Settings tab was closed; the workspace already removed it.
     SettingsClosed,
+    /// Open the Settings tab on its Keyboard shortcuts page (the settings menu).
+    OpenShortcuts,
 }
 
-/// Registers the workspace keybindings (MatterLite.md §10.5).
+/// Registers the workspace keybindings (MatterLite.md §10.5); all but Esc can be changed
+/// (`keybindings.yaml`).
 pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
 
     app.add_singleton_model(WindowFrame::new);
 
     let workspace = || id!("Workspace");
+    let binding = |name: &'static str, description: String, action: WorkspaceAction, keys: &str| {
+        EditableBinding::new(name, keybindings::described(description), action)
+            .with_context_predicate(workspace())
+            .with_key_binding(keys)
+    };
     let mut bindings = Vec::new();
     for tab in enum_iterator::all::<ToolPanelTab>() {
-        bindings.push(FixedBinding::new(
-            format!("alt-{}", tab.number()),
-            WorkspaceAction::ShowToolPanelTab(tab),
-            workspace(),
-        ));
-    }
-    for number in 1..=9 {
-        bindings.push(FixedBinding::new(
-            format!("cmdorctrl-{number}"),
-            WorkspaceAction::ActivateTabByNumber(number),
-            workspace(),
-        ));
+        bindings.push(
+            binding(
+                tab.binding_name(),
+                format!("Show or hide the {} panel", tab.title()),
+                WorkspaceAction::ShowToolPanelTab(tab),
+                &format!("alt-{}", tab.number()),
+            )
+            .with_group(group::WINDOW),
+        );
     }
     bindings.extend([
-        FixedBinding::new("ctrl-tab", WorkspaceAction::ActivateNextTab, workspace()),
-        FixedBinding::new(
-            "ctrl-shift-tab",
-            WorkspaceAction::ActivatePrevTab,
-            workspace(),
-        ),
-        FixedBinding::new("cmdorctrl-t", WorkspaceAction::NewTab, workspace()),
-        // Server-wide search (MatterLite.md §10.5), as Alt+6.
-        FixedBinding::new(
-            "cmdorctrl-shift-F",
-            WorkspaceAction::ShowToolPanelTab(ToolPanelTab::Search),
-            workspace(),
-        ),
-        FixedBinding::new(
-            TOOL_PANEL_KEY,
+        binding(
+            keybindings::TOOL_PANEL,
+            "Show or hide the tool panel".into(),
             WorkspaceAction::ToggleToolPanel,
-            workspace(),
-        ),
-        FixedBinding::new("cmdorctrl-w", WorkspaceAction::CloseActiveTab, workspace()),
-        FixedBinding::new(
-            "cmdorctrl-shift-T",
-            WorkspaceAction::ReopenClosedTab,
-            workspace(),
-        ),
-        FixedBinding::new(
-            THEME_CHOOSER_KEY,
+            TOOL_PANEL_KEY,
+        )
+        .with_group(group::WINDOW),
+        binding(
+            keybindings::THEMES,
+            "Show or hide the themes".into(),
             WorkspaceAction::ToggleThemeChooser,
-            workspace(),
-        ),
-        FixedBinding::new("cmdorctrl-,", WorkspaceAction::OpenSettings, workspace()),
-        FixedBinding::new(
-            "escape",
-            WorkspaceAction::CloseRightPanel,
-            workspace() & id!(RIGHT_PANEL_OPEN),
-        ),
+            THEME_CHOOSER_KEY,
+        )
+        .with_group(group::WINDOW),
+        binding(
+            keybindings::SETTINGS,
+            "Open settings".into(),
+            WorkspaceAction::OpenSettings,
+            "cmdorctrl-,",
+        )
+        .with_group(group::WINDOW),
+        binding(
+            "tabs:new",
+            "New tab".into(),
+            WorkspaceAction::NewTab,
+            "cmdorctrl-t",
+        )
+        .with_group(group::TABS),
+        binding(
+            "tabs:close",
+            "Close the tab".into(),
+            WorkspaceAction::CloseActiveTab,
+            "cmdorctrl-w",
+        )
+        .with_group(group::TABS),
+        binding(
+            "tabs:reopen_closed",
+            "Reopen the closed tab".into(),
+            WorkspaceAction::ReopenClosedTab,
+            "cmdorctrl-shift-T",
+        )
+        .with_group(group::TABS),
+        binding(
+            "tabs:next",
+            "Next tab".into(),
+            WorkspaceAction::ActivateNextTab,
+            "ctrl-tab",
+        )
+        .with_group(group::TABS),
+        binding(
+            "tabs:previous",
+            "Previous tab".into(),
+            WorkspaceAction::ActivatePrevTab,
+            "ctrl-shift-tab",
+        )
+        .with_group(group::TABS),
     ]);
-    app.register_fixed_bindings(bindings);
+    for (index, name) in keybindings::GO_TO_TAB.into_iter().enumerate() {
+        let number = index + 1;
+        bindings.push(
+            binding(
+                name,
+                format!("Go to tab {number}"),
+                WorkspaceAction::ActivateTabByNumber(number),
+                &format!("cmdorctrl-{number}"),
+            )
+            .with_group(group::TABS),
+        );
+    }
+    // Server-wide search (MatterLite.md §10.5), as Alt+6.
+    bindings.push(
+        binding(
+            "chats:search_server",
+            "Search messages on the server".into(),
+            WorkspaceAction::ShowToolPanelTab(ToolPanelTab::Search),
+            "cmdorctrl-shift-F",
+        )
+        .with_group(group::CHATS),
+    );
+    app.register_editable_bindings(bindings);
+    app.register_fixed_bindings([FixedBinding::new(
+        "escape",
+        WorkspaceAction::CloseRightPanel,
+        workspace() & id!(RIGHT_PANEL_OPEN),
+    )]);
 }
 
 pub struct Workspace {
@@ -244,6 +299,12 @@ impl Workspace {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&WindowFrame::handle(ctx), |_, _, _, ctx| ctx.notify());
+        // The tooltips and menus show the shortcuts as bound now.
+        if ctx.has_singleton_model::<keybindings::Keybindings>() {
+            ctx.subscribe_to_model(&keybindings::Keybindings::handle(ctx), |_, _, _, ctx| {
+                ctx.notify()
+            });
+        }
         let tool_panel = ctx.add_typed_action_view(ToolPanel::new);
         ctx.subscribe_to_view(&tool_panel, |me, _, event, ctx| match event {
             ToolPanelEvent::ReturnFocus => me.focus_content(ctx),
@@ -781,6 +842,7 @@ impl View for Workspace {
                     settings_mouse_state: &self.settings_mouse_state,
                     settings_menu: self.settings_menu.as_ref(),
                     zoom: ml_themes::display::zoom_level(app),
+                    keys: &ShortcutLabels::new(app),
                     account: self
                         .account
                         .as_ref()
@@ -886,6 +948,7 @@ impl TypedActionView for Workspace {
                 ctx.notify();
                 match item {
                     SettingsMenuItem::Settings => ctx.emit(WorkspaceEvent::OpenSettings),
+                    SettingsMenuItem::Shortcuts => ctx.emit(WorkspaceEvent::OpenShortcuts),
                     SettingsMenuItem::Themes => self.toggle_theme_chooser(ctx),
                 }
             }

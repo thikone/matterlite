@@ -12,7 +12,6 @@ use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::Fill as ThemeFill;
 use warp_core::ui::theme::color::internal_colors;
-use warpui::Element;
 use warpui::color::ColorU;
 use warpui::elements::{
     Align, Border, ChildAnchor, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
@@ -23,8 +22,10 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
+use warpui::{AppContext, Element};
 
 use crate::buttons::icon_button_with_color;
+use crate::keybindings;
 use crate::{TAB_BAR_HEIGHT, WorkspaceAction};
 
 const TAB_MIN_WIDTH: f32 = 90.;
@@ -45,27 +46,28 @@ const CLOSE_BUTTON_INSET: f32 = 6.;
 /// The close button's fill over the title, in percent of `surface_3`.
 const CLOSE_BUTTON_OPACITY: u8 = 60;
 
-/// Shortcut labels for the tab bar's tooltips (the bindings are in `workspace::init`).
-const NEW_TAB_KEY_LABEL: &str = if cfg!(target_os = "macos") {
-    "⌘K"
-} else {
-    "Ctrl+K"
-};
-const TOOL_PANEL_KEY_LABEL: &str = if cfg!(target_os = "macos") {
-    "⌘\\"
-} else {
-    "Ctrl+Shift+\\"
-};
-pub(crate) const SETTINGS_KEY_LABEL: &str = if cfg!(target_os = "macos") {
-    "⌘,"
-} else {
-    "Ctrl+,"
-};
-pub(crate) const THEMES_KEY_LABEL: &str = if cfg!(target_os = "macos") {
-    "⌘⌃T"
-} else {
-    "Ctrl+Alt+Shift+T"
-};
+/// The shortcuts the tab bar's tooltips and menus show, as bound now (`keybindings.yaml`).
+#[derive(Default)]
+pub(crate) struct ShortcutLabels {
+    pub switcher: Option<String>,
+    pub tool_panel: Option<String>,
+    pub settings: Option<String>,
+    pub themes: Option<String>,
+    /// Showing the account at each position in the account menu.
+    pub accounts: [Option<String>; 9],
+}
+
+impl ShortcutLabels {
+    pub fn new(app: &AppContext) -> Self {
+        Self {
+            switcher: keybindings::label(app, keybindings::SWITCHER),
+            tool_panel: keybindings::label(app, keybindings::TOOL_PANEL),
+            settings: keybindings::label(app, keybindings::SETTINGS),
+            themes: keybindings::label(app, keybindings::THEMES),
+            accounts: keybindings::SHOW_ACCOUNT.map(|name| keybindings::label(app, name)),
+        }
+    }
+}
 
 fn tab_position_id(index: usize) -> String {
     format!("ml_workspace:tab:{index}")
@@ -222,12 +224,14 @@ pub enum SettingsMenuItem {
     Settings,
     /// Open or close the theme chooser.
     Themes,
+    /// Open the Settings tab on its Keyboard shortcuts page.
+    Shortcuts,
 }
 
-/// The open settings menu: its two items, then the zoom row's −, level and +.
+/// The open settings menu: its three items, then the zoom row's −, level and +.
 #[derive(Default)]
 pub(crate) struct SettingsMenu {
-    pub states: [MouseStateHandle; 2],
+    pub states: [MouseStateHandle; 3],
     pub zoom_states: [MouseStateHandle; 3],
 }
 
@@ -240,16 +244,6 @@ struct TabTarget {
     menu: Option<WorkspaceAction>,
     /// The tab is the last one, so no tab slides into its place when it closes.
     is_last: bool,
-}
-
-/// The shortcut that shows the account at `number` (1–9) in the account menu
-/// (`workspace::init`).
-fn account_key_label(number: usize) -> String {
-    if cfg!(target_os = "macos") {
-        format!("⌘⌥{number}")
-    } else {
-        format!("Ctrl+Alt+{number}")
-    }
 }
 
 const ACCOUNT_BUTTON_SIZE: f32 = 22.;
@@ -276,6 +270,8 @@ pub(crate) struct TabBar<'a> {
     pub settings_menu: Option<&'a SettingsMenu>,
     /// The zoom level in percent, for the settings menu.
     pub zoom: u16,
+    /// The shortcuts the tooltips and menus show.
+    pub keys: &'a ShortcutLabels,
     pub account: Option<(&'a AccountBadge, &'a MouseStateHandle)>,
     /// The account menu, open under the account button.
     pub account_menu: Option<&'a AccountMenu>,
@@ -346,6 +342,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         settings_mouse_state,
         settings_menu,
         zoom,
+        keys,
         account,
         account_menu,
         window_buttons,
@@ -423,7 +420,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         tool_panel_mouse_state,
         tool_panel_open,
         Some("Tools panel"),
-        Some(TOOL_PANEL_KEY_LABEL),
+        keys.tool_panel.as_deref(),
         WorkspaceAction::ToggleToolPanel,
     );
     let new_tab_button = tab_bar_icon_button(
@@ -432,7 +429,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         new_tab_mouse_state,
         false,
         Some("Open a chat"),
-        Some(NEW_TAB_KEY_LABEL),
+        keys.switcher.as_deref(),
         WorkspaceAction::NewTab,
     );
 
@@ -456,7 +453,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         if let Some(menu) = account_menu {
             let mut stack = Stack::new().with_child(button);
             stack.add_positioned_overlay_child(
-                render_account_menu(menu, appearance),
+                render_account_menu(menu, keys, appearance),
                 OffsetPositioning::offset_from_parent(
                     vec2f(0., 6.),
                     ParentOffsetBounds::WindowByPosition,
@@ -480,7 +477,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
     if let Some(menu) = settings_menu {
         let mut stack = Stack::new().with_child(settings_button);
         stack.add_positioned_overlay_child(
-            render_settings_menu(menu, zoom, appearance),
+            render_settings_menu(menu, zoom, keys, appearance),
             OffsetPositioning::offset_from_parent(
                 vec2f(0., 6.),
                 ParentOffsetBounds::WindowByPosition,
@@ -889,6 +886,7 @@ fn render_tab_menu(menu: &TabMenu, pinned: bool, appearance: &Appearance) -> Box
 fn render_settings_menu(
     menu: &SettingsMenu,
     zoom: u16,
+    keys: &ShortcutLabels,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -899,8 +897,21 @@ fn render_settings_menu(
     let font = appearance.ui_font_family();
     let size = appearance.ui_font_size();
     let items = [
-        (SettingsMenuItem::Settings, "Settings", SETTINGS_KEY_LABEL),
-        (SettingsMenuItem::Themes, "Themes", THEMES_KEY_LABEL),
+        (
+            SettingsMenuItem::Settings,
+            "Settings",
+            keys.settings.clone().unwrap_or_default(),
+        ),
+        (
+            SettingsMenuItem::Themes,
+            "Themes",
+            keys.themes.clone().unwrap_or_default(),
+        ),
+        (
+            SettingsMenuItem::Shortcuts,
+            "Keyboard shortcuts",
+            String::new(),
+        ),
     ];
     let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     for ((item, label, shortcut), mouse_state) in items.into_iter().zip(&menu.states) {
@@ -919,7 +930,7 @@ fn render_settings_menu(
                         .finish(),
                     )
                     .with_child(
-                        Text::new_inline(shortcut.to_owned(), font, 11.)
+                        Text::new_inline(shortcut.clone(), font, 11.)
                             .with_color(sub)
                             .finish(),
                     )
@@ -1036,7 +1047,11 @@ fn render_zoom_row(menu: &SettingsMenu, zoom: u16, appearance: &Appearance) -> B
 
 /// The account menu: each account with its unread mark and shortcut, the shown one marked by a
 /// bar, then adding an account and the shown account's details.
-fn render_account_menu(menu: &AccountMenu, appearance: &Appearance) -> Box<dyn Element> {
+fn render_account_menu(
+    menu: &AccountMenu,
+    keys: &ShortcutLabels,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
     let theme = appearance.theme();
     let background = theme.surface_1();
     let main = theme.main_text_color(background).into_solid();
@@ -1050,7 +1065,7 @@ fn render_account_menu(menu: &AccountMenu, appearance: &Appearance) -> Box<dyn E
     let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     for (index, (entry, mouse_state)) in menu.entries.iter().zip(&menu.entry_states).enumerate() {
         let entry = entry.clone();
-        let shortcut = (index < 9).then(|| account_key_label(index + 1));
+        let shortcut = keys.accounts.get(index).cloned().flatten();
         column.add_child(
             Hoverable::new(mouse_state.clone(), move |state| {
                 let circle = ConstrainedBox::new(

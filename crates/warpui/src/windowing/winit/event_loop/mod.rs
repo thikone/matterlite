@@ -1065,15 +1065,21 @@ impl EventLoop {
                 // that include the cmd key because they are assumed to be
                 // intended as OS-level or application-level shortcuts. This matches the behavior
                 // on macOS.)
-                let cmd_pressed = match &event {
-                    crate::event::Event::KeyDown { keystroke, .. } => keystroke.cmd,
+                //
+                // MatterLite: the same for Ctrl without Alt, which is a shortcut on Windows and
+                // Linux; otherwise a Ctrl+letter no shortcut takes (one the user unbound) types
+                // its letter. Ctrl+Alt is AltGr on Windows and still types.
+                let shortcut_pressed = match &event {
+                    crate::event::Event::KeyDown { keystroke, .. } => {
+                        keystroke.cmd || (keystroke.ctrl && !keystroke.alt)
+                    }
                     _ => false,
                 };
 
                 let mut window_callbacks = self.callbacks.for_window(window.as_ref());
                 let result = window_callbacks.dispatch_event(event);
                 if !result.handled
-                    && !cmd_pressed
+                    && !shortcut_pressed
                     && let Some(chars) = chars
                 {
                     window_callbacks.dispatch_event(TypedCharacters { chars });

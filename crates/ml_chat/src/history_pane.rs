@@ -2382,58 +2382,104 @@ fn level_key(channel: &ChannelId) -> String {
 
 /// The Calendar's keys (MatterLite-Calendar.md §14), while it is shown.
 pub(crate) fn init(app: &mut AppContext) {
-    use warpui::keymap::FixedBinding;
+    use ml_workspace::keybindings::{self, group};
     use warpui::keymap::macros::*;
+    use warpui::keymap::{EditableBinding, FixedBinding};
     let calendar = || id!("HistoryPane") & id!(CALENDAR_SHOWN);
-    app.register_fixed_bindings([
-        FixedBinding::new("left", HistoryAction::MoveDay(-1), calendar()),
-        FixedBinding::new("right", HistoryAction::MoveDay(1), calendar()),
-        FixedBinding::new("up", HistoryAction::MoveDay(-7), calendar()),
-        FixedBinding::new("down", HistoryAction::MoveDay(7), calendar()),
-        FixedBinding::new(
-            "pageup",
+    let binding = |name: &'static str, description: &str, action: HistoryAction, keys: &str| {
+        EditableBinding::new(name, keybindings::described(description), action)
+            .with_context_predicate(calendar())
+            .with_group(group::CALENDAR)
+            .with_key_binding(keys)
+    };
+    app.register_editable_bindings([
+        binding(
+            "calendar:previous_day",
+            "Previous day",
+            HistoryAction::MoveDay(-1),
+            "left",
+        ),
+        binding(
+            "calendar:next_day",
+            "Next day",
+            HistoryAction::MoveDay(1),
+            "right",
+        ),
+        binding(
+            "calendar:previous_week",
+            "A week back",
+            HistoryAction::MoveDay(-7),
+            "up",
+        ),
+        binding(
+            "calendar:next_week",
+            "A week forward",
+            HistoryAction::MoveDay(7),
+            "down",
+        ),
+        binding(
+            "calendar:previous_page",
+            "A page back",
             HistoryAction::MovePage { forward: false },
-            calendar(),
+            "pageup",
         ),
-        FixedBinding::new(
-            "pagedown",
+        binding(
+            "calendar:next_page",
+            "A page forward",
             HistoryAction::MovePage { forward: true },
-            calendar(),
+            "pagedown",
         ),
-        FixedBinding::new("home", HistoryAction::Today, calendar()),
-        FixedBinding::new("enter", HistoryAction::OpenSelected, calendar()),
-        FixedBinding::new(
-            "cmdorctrl-=",
+        binding("calendar:today", "Today", HistoryAction::Today, "home"),
+        binding(
+            "calendar:open_day",
+            "Open the selected day in the chat",
+            HistoryAction::OpenSelected,
+            "enter",
+        ),
+        binding(
+            "calendar:zoom_in",
+            "Zoom the Calendar in",
             HistoryAction::Zoom { out: false },
-            calendar(),
+            "cmdorctrl-=",
         ),
-        FixedBinding::new("cmdorctrl--", HistoryAction::Zoom { out: true }, calendar()),
-        FixedBinding::new(
-            "cmdorctrl-0",
+        binding(
+            "calendar:zoom_out",
+            "Zoom the Calendar out",
+            HistoryAction::Zoom { out: true },
+            "cmdorctrl--",
+        ),
+        binding(
+            "calendar:week_level",
+            "Calendar week level",
             HistoryAction::SetLevel(Level::Week),
-            calendar(),
+            "cmdorctrl-0",
         ),
-        FixedBinding::new(
-            "alt-pageup",
+        binding(
+            "calendar:previous_marked",
+            "Previous focused or matching day",
             HistoryAction::StepMarked { forward: false },
-            calendar(),
+            "alt-pageup",
         ),
-        FixedBinding::new(
-            "alt-pagedown",
+        binding(
+            "calendar:next_marked",
+            "Next focused or matching day",
             HistoryAction::StepMarked { forward: true },
-            calendar(),
+            "alt-pagedown",
         ),
-        FixedBinding::new(
-            "cmdorctrl-shift-G",
+        EditableBinding::new(
+            "calendar:go_to_date",
+            keybindings::described("Go to date"),
             HistoryAction::GoToDate,
-            id!("HistoryPane"),
-        ),
-        FixedBinding::new(
-            "escape",
-            HistoryAction::ClearRange,
-            id!("HistoryPane") & id!(RANGE_SET),
-        ),
+        )
+        .with_context_predicate(id!("HistoryPane"))
+        .with_group(group::CALENDAR)
+        .with_key_binding("cmdorctrl-shift-G"),
     ]);
+    app.register_fixed_bindings([FixedBinding::new(
+        "escape",
+        HistoryAction::ClearRange,
+        id!("HistoryPane") & id!(RANGE_SET),
+    )]);
 }
 
 fn open_key(channel: &ChannelId) -> String {
