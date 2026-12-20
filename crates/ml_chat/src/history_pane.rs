@@ -475,6 +475,8 @@ impl HistoryPane {
                 }
             }
             SessionEvent::Reloaded | SessionEvent::SenseModes => me.refresh(ctx),
+            // The account's folder is about to go (Settings → Storage, Delete everything).
+            SessionEvent::CacheClosing | SessionEvent::StateChanged => me.reader = None,
             SessionEvent::SenseUpdated(channel) | SessionEvent::FocusChanged(channel)
                 if me.channel.as_ref() == Some(channel) =>
             {

@@ -45,6 +45,7 @@ pub mod session;
 pub mod settings;
 mod settings_account;
 pub mod settings_pages;
+mod settings_storage;
 mod settings_sync;
 mod settings_view;
 mod slash;

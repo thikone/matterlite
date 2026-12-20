@@ -82,6 +82,7 @@ pub enum SettingsPage {
     TextEditing,
     Sense,
     OfflineSync,
+    Storage,
     About,
     /// The Mattermost account's settings (M9 step 3), saved to the server.
     Display,
@@ -100,6 +101,7 @@ impl SettingsPage {
             Self::TextEditing => "Text editing",
             Self::Sense => "Sense",
             Self::OfflineSync => "Offline & sync",
+            Self::Storage => "Storage",
             Self::About => "About",
             Self::Display => "Display",
             Self::Sidebar => "Sidebar",
@@ -202,6 +204,17 @@ pub enum SettingKey {
     DownloadLimit,
     AttachmentQuota,
     ExtractText,
+    // Storage (M9 step 4c).
+    StorageAccount,
+    StorageMessages,
+    StorageAttachments,
+    StorageImages,
+    StorageEverything,
+    /// A chat in the Storage page's list, by its place.
+    ChatStorage(u8),
+    /// A stored account that isn't running, by its place.
+    OtherAccount(u8),
+    DeleteUnused,
 }
 
 /// The control at a row's right.
@@ -270,6 +283,8 @@ pub enum Effect {
     SetUpLlm,
     /// Ask before giving every chat the mode for new chats.
     ConfirmApplyToAll,
+    /// Ask before doing what this row's button does (Storage's deletions).
+    Confirm(SettingKey),
     /// Ask before a smaller history window (option `index`) deletes `messages` cached ones.
     ConfirmPrune { index: usize, messages: usize },
 }
@@ -471,6 +486,7 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
         SettingsPage::TextEditing => text_editing_page(app),
         SettingsPage::Sense => sense_page(app),
         SettingsPage::OfflineSync => crate::settings_sync::offline_page(app),
+        SettingsPage::Storage => crate::settings_storage::storage_page(app),
         SettingsPage::Display => crate::settings_account::display_page(app),
         SettingsPage::Sidebar => crate::settings_account::sidebar_page(app),
         SettingsPage::AccountNotifications => crate::settings_account::notifications_page(app),
@@ -960,7 +976,7 @@ fn number_chat_rows(rows: Vec<Row>, searching: bool, app: &AppContext) -> Vec<Ro
     let mut slot = 0u8;
     rows.into_iter()
         .filter_map(|mut row| {
-            if row.chat.is_none() {
+            if row.chat.is_none() || !matches!(row.key, SettingKey::ChatMode(_)) {
                 return Some(row);
             }
             let own = match &row.control {
@@ -1019,6 +1035,9 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
         && let Some(messages) = crate::settings_sync::history_prunes(index, app)
     {
         return Some(Effect::ConfirmPrune { index, messages });
+    }
+    if let Some(effect) = crate::settings_storage::apply(key, change, app) {
+        return effect;
     }
     if crate::settings_account::apply(key, change, app)
         || crate::settings_sync::apply(key, change, app)

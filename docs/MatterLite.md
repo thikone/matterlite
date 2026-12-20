@@ -960,9 +960,10 @@ CREATE TABLE outbox (pending_post_id TEXT PRIMARY KEY, channel_id TEXT, root_id 
   server gets its own directory and never sees the previous user's cache. Before
   logging in, the login screen lists **stored accounts** (server, user, size, last used),
   each with **Delete local data**.
-- **Settings → Storage**: per-account usage (messages, files, index), with Clear
-  attachments, Clear history, Delete everything for this account, and an optional
-  **"Delete local data for accounts not used for N days"** (default off).
+- **Settings → Storage** (M9 step 4c): per-account usage (messages, files, index) and per
+  chat, with Clear attachments, Clear history, Delete everything for this account (it then
+  syncs again, still signed in), the other stored accounts, and an optional **"Delete local
+  data for accounts not used for N days"** (default off; only accounts signed out).
 - **Portable mode**: the same rules apply inside `data/`. Copying the folder to another
   machine keeps the cache, but the Windows token (DPAPI) won't decrypt there, so it asks
   for login and then reuses the cache.

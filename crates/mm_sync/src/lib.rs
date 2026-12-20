@@ -483,6 +483,13 @@ pub enum Command {
     ResumeSync,
     /// Plans the eager sync again now ("Sync now").
     SyncNow,
+    /// Settings → Storage (M9 step 4c): deletes the downloaded attachments of a chat, or of
+    /// every chat, from this computer. They stay listed and searchable (`evicted`) and are
+    /// downloaded again when opened. Answered with [`Event::StorageChanged`].
+    ClearAttachments(Option<ChannelId>),
+    /// Settings → Storage: deletes every cached message (pending ones stay) and fetches the
+    /// history again as the sync settings say. Answered with [`Event::StorageChanged`].
+    ClearHistory,
     /// New Offline & sync settings (M9 step 4a), applied at once: a wider window or looser
     /// download limits fetch what they now allow, a smaller quota evicts files.
     SetSync(SyncSettings),
@@ -690,6 +697,9 @@ pub enum Event {
     LoggedOut,
     /// A command or a request failed.
     Error(String),
+    /// What the account keeps on disk changed ([`Command::ClearAttachments`],
+    /// [`Command::ClearHistory`]): written, so it can be measured again.
+    StorageChanged,
     Stopped,
 }
 

@@ -1389,6 +1389,37 @@ impl Engine {
                 self.emit_sync_status(true).await;
             }
             Command::SetSync(settings) => self.set_sync(settings).await,
+            Command::ClearAttachments(channel) => {
+                self.clear_attachments(channel.as_ref());
+                self.storage_changed().await;
+            }
+            Command::ClearHistory => {
+                let deltas = self.store.write().expect("store lock").clear_history();
+                let removed = deltas
+                    .iter()
+                    .map(|delta| match delta {
+                        StoreDelta::PostsRemoved(posts) => posts.len(),
+                        _ => 0,
+                    })
+                    .sum::<usize>();
+                log::info!("cache: history cleared ({removed} messages)");
+                self.emit_changes(deltas).await;
+                if let Some(writer) = &self.writer {
+                    let _ = writer.vacuum();
+                }
+                // The chat on screen first, then everything as the settings say.
+                if let Some(channel) = self.open_channel.clone() {
+                    self.enqueue(
+                        Priority::Interactive,
+                        Job::Open {
+                            channel,
+                            unread: false,
+                        },
+                    );
+                }
+                self.plan_eager();
+                self.storage_changed().await;
+            }
             Command::ReconnectNow => {
                 if let Some(ws) = &self.ws {
                     ws.reconnect_now();
@@ -3279,6 +3310,53 @@ impl Engine {
         {
             let _ = writer.vacuum();
         }
+    }
+
+    /// Deletes downloaded attachments (of one chat, or all) from the disk; they become
+    /// `evicted`, keeping their row and text. Thumbnails stay, and so do files downloading now.
+    fn clear_attachments(&mut self, channel: Option<&ChannelId>) {
+        let (Some(dir), Some(reader)) = (self.account_dir.clone(), self.files_reader.as_mut())
+        else {
+            return;
+        };
+        // Uploads without a post (a file bookmark) count too.
+        let files: Vec<mm_cache::StoredFile> =
+            mm_cache::files_in(reader, &[mm_cache::DlState::Done], i64::from(u32::MAX))
+                .unwrap_or_else(|error| {
+                    log::error!("clearing attachments: {error}");
+                    Vec::new()
+                })
+                .into_iter()
+                .filter(|file| channel.is_none_or(|channel| file.info.channel_id == *channel))
+                .collect();
+        let mut ops = Vec::new();
+        for file in files.iter().filter(|file| {
+            !self.files.is_running(&file.info.id) && !self.texts.is_running(&file.info.id)
+        }) {
+            let _ = std::fs::remove_file(files::file_path(&dir, &file.info));
+            ops.push(Op::SetFileDownload(mm_cache::FileDownload {
+                id: file.info.id.clone(),
+                state: mm_cache::DlState::Evicted,
+                local_path: None,
+                error: None,
+                attempts: file.dl_attempts,
+                sha256: file.sha256.clone(),
+            }));
+        }
+        log::info!("files: {} attachments cleared", ops.len());
+        if let Some(writer) = &self.writer {
+            let _ = writer.send(ops);
+        }
+    }
+
+    /// Tells the UI once the writes are committed.
+    async fn storage_changed(&mut self) {
+        if let Some(writer) = &self.writer
+            && let Err(error) = writer.flush()
+        {
+            log::error!("cache: {error}");
+        }
+        self.emit(Event::StorageChanged).await;
     }
 
     /// Files skipped for the old download settings that the new ones take: pending again.

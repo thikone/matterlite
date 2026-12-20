@@ -206,7 +206,7 @@ impl FilesPane {
         });
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
-            SessionEvent::StateChanged => {
+            SessionEvent::StateChanged | SessionEvent::CacheClosing => {
                 me.reader = None;
                 me.files.clear();
                 me.open_loaded = false;

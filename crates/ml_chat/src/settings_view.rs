@@ -57,6 +57,8 @@ pub enum SettingsViewAction {
     ApplyToAll(bool),
     /// A smaller history window confirmed (`true`, deleting the older messages) or cancelled.
     ConfirmPrune(bool),
+    /// The row's deletion (Storage) confirmed or cancelled.
+    Confirm(bool),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -101,6 +103,8 @@ pub struct SettingsView {
     /// A smaller history window waiting for the answer: its option and the messages it
     /// deletes.
     confirm_prune: Option<(usize, usize)>,
+    /// The row whose deletion waits for the answer (Storage).
+    confirm: Option<SettingKey>,
     /// The language model's setup, in place of the page.
     llm_editor: Option<ViewHandle<LlmEditor>>,
     /// The text settings' fields (`settings_account::TEXT_KEYS`).
@@ -161,12 +165,18 @@ impl SettingsView {
                 }
                 // Offline & sync shows the background sync's progress.
                 SessionEvent::StatusChanged if me.page == SettingsPage::OfflineSync => ctx.notify(),
+                SessionEvent::StorageMeasured if me.page == SettingsPage::Storage => ctx.notify(),
                 SessionEvent::StatusChanged if me.page.is_account() => {
                     me.sync_text_fields(false, ctx);
                     ctx.notify()
                 }
                 SessionEvent::StateChanged | SessionEvent::Reloaded => {
                     me.sync_text_fields(false, ctx);
+                    // Another account, or this one started afresh: measured again.
+                    if me.page == SettingsPage::Storage {
+                        Session::handle(ctx)
+                            .update(ctx, |session, ctx| session.measure_storage(ctx));
+                    }
                     ctx.notify()
                 }
                 _ => {}
@@ -231,6 +241,7 @@ impl SettingsView {
             confirm_apply: false,
             confirm_states: Default::default(),
             confirm_prune: None,
+            confirm: None,
             llm_editor: None,
             text_fields,
         }
@@ -323,7 +334,11 @@ impl SettingsView {
             self.dropdown = None;
             self.confirm_apply = false;
             self.confirm_prune = None;
+            self.confirm = None;
             self.llm_editor = None;
+            if page == SettingsPage::Storage && ctx.has_singleton_model::<Session>() {
+                Session::handle(ctx).update(ctx, |session, ctx| session.measure_storage(ctx));
+            }
             self.scroll_state = ClippedScrollStateHandle::default();
             if page == SettingsPage::AccountNotifications {
                 self.sync_text_fields(true, ctx);
@@ -371,7 +386,12 @@ impl SettingsView {
         }
     }
 
-    fn render_control(&self, row: &Row, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_control(
+        &self,
+        row: &Row,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
         let key = row.key;
         let enabled = row.enabled;
         if key == SettingKey::ApplyToAll && self.confirm_apply {
@@ -390,6 +410,27 @@ impl SettingsView {
                     "Apply to all",
                     true,
                     SettingsViewAction::ApplyToAll(true),
+                ))
+                .finish();
+        }
+        if self.confirm == Some(key)
+            && let Some(label) = crate::settings_storage::confirm_label(key, app)
+        {
+            return Flex::row()
+                .with_spacing(8.)
+                .with_child(text_button(
+                    appearance,
+                    &self.confirm_states[0],
+                    "Cancel",
+                    true,
+                    SettingsViewAction::Confirm(false),
+                ))
+                .with_child(text_button(
+                    appearance,
+                    &self.confirm_states[1],
+                    &label,
+                    true,
+                    SettingsViewAction::Confirm(true),
                 ))
                 .finish();
         }
@@ -598,7 +639,7 @@ impl SettingsView {
                         appearance,
                         &row.label,
                         &row.description,
-                        self.render_control(row, appearance),
+                        self.render_control(row, appearance, app),
                         row.enabled,
                     ));
                 }
@@ -677,6 +718,14 @@ impl TypedActionView for SettingsView {
                 });
                 ctx.notify();
             }
+            SettingsViewAction::Confirm(confirmed) => {
+                if let Some(key) = self.confirm.take()
+                    && confirmed
+                {
+                    crate::settings_storage::confirmed(key, ctx);
+                }
+                ctx.notify();
+            }
             SettingsViewAction::ConfirmPrune(confirmed) => {
                 if let Some((index, _)) = self.confirm_prune.take()
                     && confirmed
@@ -712,6 +761,7 @@ impl TypedActionView for SettingsView {
                     }
                     Some(Effect::SetUpLlm) => self.open_llm_editor(ctx),
                     Some(Effect::ConfirmApplyToAll) => self.confirm_apply = true,
+                    Some(Effect::Confirm(key)) => self.confirm = Some(key),
                     Some(Effect::ConfirmPrune { index, messages }) => {
                         self.confirm_prune = Some((index, messages))
                     }

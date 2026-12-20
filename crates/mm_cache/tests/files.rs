@@ -255,3 +255,53 @@ fn eviction_takes_the_least_recently_opened_and_the_sweep_keeps_live_ids() {
     live.sort();
     assert_eq!(live, ["f1", "f2", "f4"]);
 }
+
+#[test]
+fn storage_usage_counts_each_chats_messages_and_downloaded_files() {
+    let (dir, mut cache) = open();
+    let mut other = post("p333", &[("f9", 1000)], &[]);
+    other.channel_id = "other".into();
+    cache
+        .apply(&[
+            Op::PutPost(post("p1", &[("f1", 10), ("f2", 20)], &[])),
+            Op::PutPost(post("p22", &[], &[])),
+            Op::PutPost(other),
+            Op::SetFileDownload(FileDownload {
+                id: "f1".into(),
+                state: DlState::Done,
+                local_path: Some("f1/f1.txt".into()),
+                error: None,
+                attempts: 1,
+                sha256: None,
+            }),
+        ])
+        .unwrap();
+    drop(cache);
+    std::fs::create_dir_all(dir.path().join("files/f1")).unwrap();
+    std::fs::write(dir.path().join("files/f1/f1.txt"), [0u8; 10]).unwrap();
+    std::fs::create_dir_all(dir.path().join("images/avatars")).unwrap();
+    std::fs::write(dir.path().join("images/avatars/bob"), [0u8; 7]).unwrap();
+
+    let usage = mm_cache::storage_usage(dir.path()).unwrap();
+    assert_eq!(usage.messages, 3);
+    assert_eq!(usage.downloaded, 1);
+    assert_eq!(usage.downloaded_bytes, 10);
+    assert_eq!(usage.files, 10);
+    assert_eq!(usage.images, 7);
+    assert!(usage.database > 0);
+    assert!(usage.total >= usage.database + usage.files + usage.images);
+    // `ch` has the downloaded file: first. `other`'s file isn't downloaded.
+    let chats: Vec<_> = usage
+        .chats
+        .iter()
+        .map(|chat| {
+            (
+                chat.channel.as_str(),
+                chat.messages,
+                chat.files,
+                chat.file_bytes,
+            )
+        })
+        .collect();
+    assert_eq!(chats, [("ch", 2, 1, 10), ("other", 1, 0, 0)]);
+}

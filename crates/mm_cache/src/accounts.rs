@@ -71,24 +71,11 @@ fn read_account(dir: &Path) -> Result<Option<StoredAccount>, CacheError> {
         dir: dir.to_owned(),
         server_url,
         user,
-        size: dir_size(dir),
+        size: crate::usage::dir_size(dir),
         last_used,
         unsent,
         access_token,
     }))
-}
-
-fn dir_size(dir: &Path) -> u64 {
-    std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .filter_map(Result::ok)
-        .map(|entry| match entry.metadata() {
-            Ok(meta) if meta.is_dir() => dir_size(&entry.path()),
-            Ok(meta) => meta.len(),
-            Err(_) => 0,
-        })
-        .sum()
 }
 
 /// Deletes one account's local data. Its engine must not be running.

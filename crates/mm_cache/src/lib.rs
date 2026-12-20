@@ -21,6 +21,7 @@ mod ops;
 mod schema;
 mod search;
 mod sense;
+mod usage;
 mod writer;
 
 use std::collections::HashMap;
@@ -44,6 +45,7 @@ pub use files::{DlState, FileCount, FileDownload, StoredFile};
 pub use lifecycle::{FormerChat, OutboxEntry};
 pub use ops::{Op, Owner, kv, metadata_ops, ops_for, snapshot_ops};
 pub use search::{SearchHit, fts_query};
+pub use usage::{ChatUsage, StorageUsage, storage_usage};
 pub use writer::{BATCH_OPS, BATCH_WINDOW, Writer};
 
 /// A read-only connection ([`open_reader`]).

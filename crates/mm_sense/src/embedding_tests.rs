@@ -96,3 +96,21 @@ fn the_bundled_model_matches_the_python_vectors() {
     // A message far longer than 128 tokens is cut, not refused.
     assert_eq!(embedder.embed(&"word ".repeat(500)).unwrap().len(), DIM);
 }
+
+/// One process, several embedders (a second account, an account started again): ONNX Runtime
+/// allows one environment per process, so they share it.
+#[test]
+#[ignore = "needs the models folder: script/fetch-models (or MATTERLITE_MODELS)"]
+fn the_model_loads_again_in_the_same_process() {
+    let dir = std::env::var_os("MATTERLITE_MODELS")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../models"));
+    let first = Embedder::load(&dir, 1).unwrap();
+    let mut second = Embedder::load(&dir, 1).unwrap();
+    drop(first);
+    let mut third = Embedder::load(&dir, 1).unwrap();
+    assert_eq!(
+        second.embed("hello").unwrap(),
+        third.embed("hello").unwrap()
+    );
+}

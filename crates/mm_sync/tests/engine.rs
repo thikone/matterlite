@@ -1569,3 +1569,94 @@ async fn a_smaller_history_window_prunes_the_store_and_the_cache() {
     }
     engine.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attachments_and_history_can_be_cleared() {
+    let server = server().await;
+    Mock::given(method("GET"))
+        .and(path_regex(r"^/api/v4/files/[a-z0-9]+$"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![7u8; 66]))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+    let dev: ChannelId = dev_channel().into();
+    engine.send(Command::OpenChannel(dev.clone()));
+    let main_rs: mm_model::FileId = "dmwcnu6uyb8xjrju5fa7spaz3a".into();
+    let find = |store: &mm_store::Store| {
+        store
+            .posts
+            .values()
+            .filter_map(|post| post.metadata.as_ref())
+            .flat_map(|metadata| metadata.files.iter())
+            .find(|file| file.id == main_rs)
+            .cloned()
+    };
+    until_store(&engine, |store| find(store).is_some()).await;
+    let in_dev = engine
+        .store()
+        .read()
+        .unwrap()
+        .posts
+        .values()
+        .filter(|post| post.channel_id == dev)
+        .count();
+    let file = find(&engine.store().read().unwrap()).unwrap();
+    let cache = account_dir(&server, dir.path()).join("cache.sqlite");
+    let state = |id: &mm_model::FileId| {
+        let mut reader = mm_cache::open_reader(&cache).unwrap();
+        mm_cache::files_in(&mut reader, &mm_cache::DlState::ALL, 100)
+            .unwrap()
+            .into_iter()
+            .find(|stored| stored.info.id == *id)
+            .map(|stored| stored.dl_state)
+    };
+    let deadline = std::time::Instant::now() + WAIT;
+    while state(&main_rs).is_none() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the file wasn't cached"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    engine.send(Command::OpenFile(Box::new(file)));
+    let events = until(&engine, |event| matches!(event, Event::FileReady { .. })).await;
+    let Some(Event::FileReady { path, .. }) = events.last() else {
+        panic!("{events:#?}");
+    };
+    while state(&main_rs) != Some(mm_cache::DlState::Done) {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the download wasn't recorded"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+
+    // The chat's attachments: the file goes, its row stays.
+    engine.send(Command::ClearAttachments(Some(dev.clone())));
+    until(&engine, |event| matches!(event, Event::StorageChanged)).await;
+    assert!(!path.exists());
+    assert_eq!(state(&main_rs), Some(mm_cache::DlState::Evicted));
+
+    // The history: everything goes, then #dev is fetched again.
+    engine.send(Command::ClearHistory);
+    until(&engine, |event| matches!(event, Event::StorageChanged)).await;
+    let usage = mm_cache::storage_usage(&account_dir(&server, dir.path())).unwrap();
+    let dev_messages = usage
+        .chats
+        .iter()
+        .find(|chat| chat.channel == dev)
+        .map_or(0, |chat| chat.messages);
+    assert!(dev_messages < in_dev as i64, "{dev_messages} of {in_dev}");
+    until_store(&engine, |store| {
+        store
+            .posts
+            .values()
+            .filter(|post| post.channel_id == dev)
+            .count()
+            == in_dev
+    })
+    .await;
+    engine.shutdown();
+}

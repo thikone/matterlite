@@ -421,6 +421,14 @@ pub mod offline {
             toml_path: "sync.request_rate",
             description: "How fast the background sync sends requests to the server. Fast has no limit of its own; the server's limits still apply.",
         },
+        delete_unused_days: StorageDeleteUnused {
+            type: usize,
+            default: 0,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "storage.delete_unused_days",
+            description: "At each start, the local data of accounts you're signed out of and haven't opened for this many days is deleted; 0 never. Signed-in accounts are kept.",
+        },
     ]);
 
     const DAY: u64 = 24 * 60 * 60;

@@ -112,3 +112,23 @@ fn posts_a_list_shows_stay() {
     store.mentions = Some(vec!["p2".into()]);
     assert_eq!(ids(&store.prune_plan(5 * DAY, 1)), ["p3"]);
 }
+
+#[test]
+fn clearing_the_history_keeps_only_pending_posts() {
+    let posts: Vec<Post> = (1..=3)
+        .map(|day| post(&format!("p{day}"), "", day))
+        .collect();
+    let mut store = store(&posts);
+    store
+        .threads
+        .insert("p1".into(), Timeline::from_parts(vec![], vec![], false));
+    let deltas = store.clear_history();
+    assert_eq!(
+        deltas,
+        [
+            StoreDelta::TimelineChanged("c".into()),
+            StoreDelta::PostsRemoved(vec!["p1".into(), "p2".into(), "p3".into()]),
+        ]
+    );
+    assert!(store.posts.is_empty() && store.timelines.is_empty() && store.threads.is_empty());
+}

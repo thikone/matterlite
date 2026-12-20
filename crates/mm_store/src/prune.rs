@@ -141,6 +141,33 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Settings → Storage's "Clear history" (M9 step 4c): every cached message goes, with the
+    /// timelines and threads; pending ones stay. The sync fetches them again.
+    pub fn clear_history(&mut self) -> Vec<StoreDelta> {
+        let mut removed: Vec<PostId> = self
+            .posts
+            .keys()
+            .filter(|id| !self.pending.contains_key(id.as_str()))
+            .cloned()
+            .collect();
+        removed.sort();
+        for id in &removed {
+            self.posts.remove(id);
+        }
+        self.threads.clear();
+        let mut deltas: Vec<StoreDelta> = self
+            .timelines
+            .drain()
+            .map(|(channel, _)| StoreDelta::TimelineChanged(channel))
+            .collect();
+        if !removed.is_empty() {
+            deltas.push(StoreDelta::PostsRemoved(removed));
+        }
+        deltas
+    }
+}
+
 #[cfg(test)]
 #[path = "prune_tests.rs"]
 mod tests;

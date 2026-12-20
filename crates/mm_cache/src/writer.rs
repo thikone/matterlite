@@ -157,7 +157,11 @@ fn run(conn: &mut SqliteConnection, receiver: &Receiver<Message>, errors: &Mutex
             if std::mem::take(&mut vacuum) {
                 use diesel::RunQueryDsl;
                 let started = Instant::now();
-                match diesel::sql_query("VACUUM").execute(conn) {
+                // In WAL mode the rebuilt file goes through the journal: empty it too.
+                let result = diesel::sql_query("VACUUM").execute(conn).and_then(|_| {
+                    diesel::sql_query("PRAGMA wal_checkpoint(TRUNCATE)").execute(conn)
+                });
+                match result {
                     Ok(_) => log::info!("cache: vacuumed in {:?}", started.elapsed()),
                     Err(error) => log::warn!("cache: vacuum: {error}"),
                 }

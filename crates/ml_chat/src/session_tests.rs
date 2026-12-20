@@ -380,3 +380,63 @@ fn chats_get_the_mode_for_new_chats_when_first_seen_and_keep_it() {
         assert_eq!(ChatMode::parse(mode.as_str()), Some(mode));
     }
 }
+
+#[test]
+fn signed_out_accounts_unused_for_the_set_days_are_deleted_at_start() {
+    use crate::settings::OfflineSettings;
+    use mm_cache::{Op, kv};
+    use settings::Setting as _;
+    App::test((), |mut app| async move {
+        let settings_dir = tempfile::tempdir().unwrap();
+        crate::settings_pages::tests::initialize_app(
+            &mut app,
+            &settings_dir.path().join("settings.toml"),
+        );
+        app.add_singleton_model(|_| -> secure_storage::Model {
+            Box::new(MemoryStorage::default())
+        });
+        let servers = tempfile::tempdir().unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_millis() as i64;
+        let day = 24 * 60 * 60 * 1000;
+        for (name, last_used) in [
+            ("old", now - 40 * day),
+            ("signedin", now - 40 * day),
+            ("recent", now - 10 * day),
+        ] {
+            let dir = servers.path().join(name);
+            std::fs::create_dir_all(&dir).unwrap();
+            let (mut cache, _) = mm_cache::Cache::open(&dir.join("cache.sqlite")).unwrap();
+            cache
+                .apply(&[
+                    Op::Kv(
+                        kv::ME.into(),
+                        Some(serde_json::to_string(&alice()).unwrap()),
+                    ),
+                    Op::Kv(kv::LAST_USED.into(), Some(last_used.to_string())),
+                ])
+                .unwrap();
+        }
+        app.update(|ctx| {
+            use warpui_extras::secure_storage::AppContextExt as _;
+            ctx.secure_storage()
+                .write_value(&token_key("signedin"), "token")
+                .unwrap();
+            let handle = OfflineSettings::handle(ctx);
+            handle
+                .update(ctx, |group, ctx| {
+                    group.delete_unused_days.set_value(30, ctx)
+                })
+                .unwrap();
+        });
+        let dir = servers.path().to_owned();
+        let session = app.add_singleton_model(move |_| Session::new(dir));
+        session.update(&mut app, |session, ctx| session.restore(ctx));
+        assert!(!servers.path().join("old").exists());
+        // Signed in: kept however long it wasn't opened. Opened 10 days ago: kept.
+        assert!(servers.path().join("signedin").exists());
+        assert!(servers.path().join("recent").exists());
+    })
+}

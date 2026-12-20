@@ -241,6 +241,10 @@ pub enum FileEvent {
 pub enum SessionEvent {
     /// Signed in or out.
     StateChanged,
+    /// The shown account's disk use was measured ([`Session::storage`]).
+    StorageMeasured,
+    /// The shown account's cache is about to be deleted: views close their readers of it.
+    CacheClosing,
     /// A new post gives me a desktop notification (`RootView` shows it), in this account,
     /// shown or not (M8 step 2c).
     Notify {
@@ -476,7 +480,7 @@ fn offline_sync_settings(app: &warpui::AppContext) -> mm_sync::SyncSettings {
     }
 }
 
-fn offline() -> bool {
+pub(crate) fn offline() -> bool {
     std::env::var("MATTERLITE_OFFLINE").is_ok_and(|value| value == "1")
 }
 
@@ -507,6 +511,8 @@ pub struct Session {
     /// Each chat's topic focus (MatterLite-Sense.md §6), shared by the Outline, the timeline
     /// and MapWrap.
     focus: HashMap<ChannelId, crate::outline::TopicFocus>,
+    /// The last measured disk use, by account (Settings → Storage).
+    storage: Option<(String, mm_cache::StorageUsage)>,
 }
 
 impl Session {
@@ -521,7 +527,135 @@ impl Session {
             accounts: Vec::new(),
             generation: 0,
             focus: HashMap::new(),
+            storage: None,
         }
+    }
+
+    /// The shown account's disk use, as last measured ([`Session::measure_storage`]).
+    pub fn storage(&self) -> Option<&mm_cache::StorageUsage> {
+        let active = self.active()?;
+        self.storage
+            .as_ref()
+            .filter(|(account, _)| *account == active.account_id)
+            .map(|(_, usage)| usage)
+    }
+
+    /// Measures the shown account's disk use in the background (and the stored accounts'
+    /// sizes); [`SessionEvent::StorageMeasured`] says when it is known.
+    pub fn measure_storage(&mut self, ctx: &mut ModelContext<Self>) {
+        self.refresh_accounts(ctx);
+        let Some(active) = self.active() else {
+            return;
+        };
+        let account = active.account_id.clone();
+        let dir = active.account_dir.clone();
+        let _ = ctx.spawn(
+            async move { mm_cache::storage_usage(&dir) },
+            move |me, usage, ctx| match usage {
+                Ok(usage) => {
+                    me.storage = Some((account, usage));
+                    ctx.emit(SessionEvent::StorageMeasured);
+                }
+                Err(error) => log::warn!("measuring the local data: {error}"),
+            },
+        );
+    }
+
+    /// The shown account's messages not sent yet: drafts and pending posts. Deleting its data
+    /// deletes them.
+    pub fn unsent(&self) -> usize {
+        let Some(active) = self.active() else {
+            return 0;
+        };
+        let pending = active
+            .engine
+            .store()
+            .read()
+            .map_or(0, |store| store.pending.len());
+        active.drafts.len() + pending
+    }
+
+    /// Settings → Storage's "Delete everything" (M9 step 4c): the shown account's engine stops,
+    /// its folder is deleted, and it starts again with the same login, as on a first sign-in.
+    /// False when there is no account, no saved login, or offline (which changes nothing).
+    pub fn start_fresh(&mut self, ctx: &mut ModelContext<Self>) -> bool {
+        if offline() || self.adding || self.running.is_empty() {
+            return false;
+        }
+        let active = &self.running[0];
+        let id = active.account_id.clone();
+        let token = match ctx.secure_storage().read_value(&token_key(&id)) {
+            Ok(token) if !token.is_empty() => token,
+            _ => return false,
+        };
+        let login = Login {
+            server: active.server.clone(),
+            user: active.user.clone(),
+            token: mm_model::SessionToken::new(token),
+            access_token: active.access_token,
+        };
+        let ended = self.running.remove(0);
+        let dir = ended.account_dir.clone();
+        let engine = ended.engine;
+        self.storage = None;
+        log::info!("deleting the local data of account {id} and starting again");
+        ctx.emit(SessionEvent::CacheClosing);
+        let _ = ctx.spawn(
+            async move {
+                engine.shutdown();
+                // Windows refuses to delete a file still open: readers close as the event
+                // reaches their views.
+                let mut tries = 0;
+                loop {
+                    match mm_cache::delete_account(&dir) {
+                        Err(_) if tries < 30 => {
+                            tries += 1;
+                            std::thread::sleep(std::time::Duration::from_millis(100));
+                        }
+                        result => break result,
+                    }
+                }
+            },
+            move |me, deleted, ctx| {
+                if let Err(error) = deleted {
+                    log::warn!("deleting the local data: {error}");
+                }
+                me.start(id, login, Vec::new(), true, ctx);
+            },
+        );
+        true
+    }
+
+    /// At start: the local data of accounts signed out and not opened for the days set in
+    /// Settings → Storage goes (never offline). Signed-in accounts stay, used or not.
+    fn delete_unused(&mut self, ctx: &mut ModelContext<Self>) {
+        use crate::settings::OfflineSettings;
+        if offline() || !ctx.has_singleton_model::<OfflineSettings>() {
+            return;
+        }
+        let days = *settings::Setting::value(&OfflineSettings::as_ref(ctx).delete_unused_days);
+        if days == 0 {
+            return;
+        }
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_millis() as i64);
+        let cutoff = now - days as i64 * 24 * 60 * 60 * 1000;
+        for account in self.accounts.clone() {
+            let id = account_id_of(&account.dir);
+            let signed_in = matches!(
+                ctx.secure_storage().read_value(&token_key(&id)),
+                Ok(token) if !token.is_empty()
+            );
+            if signed_in || account.last_used.is_none_or(|used| used >= cutoff) {
+                continue;
+            }
+            match mm_cache::delete_account(&account.dir) {
+                Ok(()) => log::info!("deleted account {id}, unused for {days} days"),
+                Err(error) => log::warn!("deleting unused account {id}: {error}"),
+            }
+        }
+        self.accounts = mm_cache::stored_accounts(&self.servers_dir);
     }
 
     /// A chat's topic focus.
@@ -982,6 +1116,7 @@ impl Session {
     /// of them; without any, shows the login with the most recent account filled in.
     pub fn restore(&mut self, ctx: &mut ModelContext<Self>) {
         self.accounts = mm_cache::stored_accounts(&self.servers_dir);
+        self.delete_unused(ctx);
         let Some(first) = self.accounts.first().cloned() else {
             return;
         };
@@ -1501,6 +1636,7 @@ impl Session {
                 log::info!("logged out of account {}", active.account_id);
                 self.end(generation, signed_out, ctx);
             }
+            Event::StorageChanged => self.measure_storage(ctx),
             Event::Error(message) => {
                 log::warn!("engine: {message}");
                 active.last_error = Some(message.clone());

@@ -84,6 +84,9 @@ pub struct Embedder {
 
 /// ONNX Runtime is loaded once per process; later loads reuse it (or its error).
 static RUNTIME: OnceLock<Result<(), String>> = OnceLock::new();
+/// Its environment, also once per process (a second one is refused): shared by every
+/// embedder, so a second account, or one started again, has the model too.
+static ENVIRONMENT: OnceLock<Result<ort::environment::Environment, String>> = OnceLock::new();
 
 impl Embedder {
     /// The model in `dir` (the models folder), on `threads` threads.
@@ -103,7 +106,10 @@ impl Embedder {
             })
             .clone()
             .map_err(EmbedError::Runtime)?;
-        let environment = ort::init().build().map_err(|e| runtime_error(&e))?;
+        let environment = ENVIRONMENT
+            .get_or_init(|| ort::init().build().map_err(|error| error.to_string()))
+            .clone()
+            .map_err(EmbedError::Runtime)?;
         let session = Session::builder(&environment)
             .map_err(|e| runtime_error(&e))?
             .with_optimization_level(GraphOptimizationLevel::Level3)
