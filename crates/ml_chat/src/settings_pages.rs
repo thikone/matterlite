@@ -80,6 +80,7 @@ pub enum SettingsPage {
     Notifications,
     Window,
     TextEditing,
+    Files,
     Shortcuts,
     Sense,
     OfflineSync,
@@ -100,6 +101,7 @@ impl SettingsPage {
             Self::Notifications => "Alerts",
             Self::Window => "Window",
             Self::TextEditing => "Text editing",
+            Self::Files => "Files",
             Self::Shortcuts => "Keyboard shortcuts",
             Self::Sense => "Sense",
             Self::OfflineSync => "Offline & sync",
@@ -153,6 +155,11 @@ pub enum SettingKey {
     AutocompleteSymbols,
     MiddleClickPaste,
     LinuxSelectionClipboard,
+    // Files (M9 step 7a).
+    OpenFilesIn,
+    SoftWrap,
+    LineNumbers,
+    DocumentFontSize,
     SenseEnabled,
     NewChats,
     ApplyToAll,
@@ -501,6 +508,7 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
             }]
         }
         SettingsPage::TextEditing => text_editing_page(app),
+        SettingsPage::Files => crate::settings_files::files_page(app),
         // Drawn by `settings_shortcuts`.
         SettingsPage::Shortcuts => Vec::new(),
         SettingsPage::Sense => sense_page(app),
@@ -1088,6 +1096,7 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
     }
     if crate::settings_account::apply(key, change, app)
         || crate::settings_sync::apply(key, change, app)
+        || crate::settings_files::apply(key, change, app)
     {
         return None;
     }

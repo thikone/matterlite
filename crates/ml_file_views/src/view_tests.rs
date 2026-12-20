@@ -2,7 +2,6 @@
 
 use std::fs;
 
-use settings::Setting as _;
 use warpui::platform::WindowStyle;
 use warpui::{App, ViewHandle};
 use warpui_extras::user_preferences::in_memory::InMemoryPreferences;
@@ -354,5 +353,65 @@ fn vim_search_moves_the_cursor_from_match_to_match() {
         assert_eq!(cursor(&app, &view) + 1, second.start.as_usize());
         // Nothing was typed into the text.
         view.read(&app, |view, ctx| assert!(!view.is_edited(ctx)));
+    });
+}
+
+#[test]
+fn code_wraps_when_soft_wrap_is_on() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main.rs");
+        fs::write(&path, "fn main() {}\n").unwrap();
+        let view = open(&mut app, &path);
+        let wraps = |app: &App| {
+            app.read(|ctx| {
+                let model = view.as_ref(ctx).active_model().unwrap().clone();
+                model.as_ref(ctx).wraps(ctx)
+            })
+        };
+        assert!(!wraps(&app));
+        app.update(|ctx| {
+            FileViewSettings::handle(ctx).update(ctx, |settings, ctx| {
+                settings.soft_wrap.set_value(true, ctx).unwrap();
+            })
+        });
+        assert!(wraps(&app));
+        // A file opened later wraps from the start.
+        let other = dir.path().join("notes.txt");
+        fs::write(&other, "text\n").unwrap();
+        let later = open(&mut app, &other);
+        app.read(|ctx| {
+            let model = later.as_ref(ctx).active_model().unwrap().clone();
+            assert!(model.as_ref(ctx).wraps(ctx));
+        });
+    });
+}
+
+#[test]
+fn in_the_panel_the_header_buttons_ask_the_host() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        fs::write(&path, "text\n").unwrap();
+        let view = open(&mut app, &path);
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&view, move |_, event, _| {
+                seen.borrow_mut().push(event.clone());
+            });
+        });
+        view.update(&mut app, |view, ctx| {
+            view.set_in_panel(true, ctx);
+            assert!(view.is_in_panel());
+            view.handle_action(&FileViewAction::OpenInTab, ctx);
+            view.handle_action(&FileViewAction::ClosePanel, ctx);
+        });
+        assert_eq!(
+            *events.borrow(),
+            [FileViewEvent::OpenInTab, FileViewEvent::ClosePanel]
+        );
     });
 }

@@ -5084,6 +5084,7 @@ name = "ml_file_views"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "concat-idents",
  "env_logger",
  "itertools 0.14.0",
  "languages",
@@ -5095,6 +5096,9 @@ dependencies = [
  "pathfinder_color",
  "rangemap",
  "rust-embed",
+ "schemars",
+ "serde",
+ "serde_json",
  "settings",
  "string-offset",
  "syntax_tree",

@@ -47,7 +47,7 @@ use crate::history_pane::{HistoryEvent, HistoryPane};
 use crate::login_view::LoginView;
 use crate::search_pane::{SearchEvent, SearchPane};
 use crate::session::{Active, Session, SessionEvent, SessionState};
-use crate::settings::ChatSettings;
+use crate::settings::{ChatSettings, OpenFilesIn};
 use crate::settings_pages::SettingsPage;
 use crate::settings_view::{SettingsView, SettingsViewEvent};
 use crate::switcher_view::{SwitcherEvent, SwitcherView};
@@ -72,6 +72,9 @@ struct SavedPanel {
     thread: Option<mm_model::PostId>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     width: Option<f32>,
+    /// A file shown in the panel (`files.open_in`, M9 step 7a).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    file: Option<FileTab>,
 }
 /// Keymap context while a dialog is open (Esc closes it).
 const DIALOG_OPEN: &str = "Root_DialogOpen";
@@ -279,6 +282,8 @@ pub struct RootView {
     /// keeps its state, edits included, whatever the pipeline reports).
     waiting_files: HashSet<mm_model::FileId>,
     shown_file: Option<mm_model::FileId>,
+    /// The file the right panel shows instead of the thread (`files.open_in`, M9 step 7a).
+    panel_file: Option<FileTab>,
     /// The image lightbox (§14.2): the chat's images and the one shown.
     lightbox: Option<Lightbox>,
     /// New versions of edited files being uploaded, by upload client id: the file's tab.
@@ -436,6 +441,7 @@ impl RootView {
             file_views: HashMap::new(),
             waiting_files: HashSet::new(),
             shown_file: None,
+            panel_file: None,
             lightbox: None,
             versions: HashMap::new(),
             edit_history: None,
@@ -493,6 +499,7 @@ impl RootView {
         self.tabs = ChatTabs::new(max_tabs(ctx));
         self.tabs_restored = false;
         self.open_channel = None;
+        self.panel_file = None;
         if Session::as_ref(ctx).active().is_some() {
             // A fresh workspace per sign-in: nothing of another account stays on screen.
             let workspace = ctx.add_typed_action_view(Workspace::new);
@@ -878,16 +885,22 @@ impl RootView {
     ) {
         let size = std::fs::metadata(&path).map_or(0, |meta| meta.len());
         if ml_file_views::file_view_kind(&path, size).is_text() {
-            self.open_key(
-                ChatKey::File(FileTab {
-                    id: info.id.clone(),
-                    name: info.name.clone(),
-                    channel: info.channel_id.clone(),
-                    post: info.post_id.clone(),
-                    role: FileRole::Posted,
-                }),
-                ctx,
-            );
+            let file = FileTab {
+                id: info.id.clone(),
+                name: info.name.clone(),
+                channel: info.channel_id.clone(),
+                post: info.post_id.clone(),
+                role: FileRole::Posted,
+            };
+            // A file with a tab shows there; else where `files.open_in` says.
+            let key = ChatKey::File(file.clone());
+            if self.tabs.position(&key).is_none()
+                && *ChatSettings::as_ref(ctx).open_files_in.value() == OpenFilesIn::RightPanel
+            {
+                self.show_file_in_panel(file, true, ctx);
+            } else {
+                self.open_key(key, ctx);
+            }
         } else {
             self.open_externally(path, ctx);
         }
@@ -1152,6 +1165,9 @@ impl RootView {
             if self.shown_file.as_ref() == Some(id) {
                 self.shown_file = None;
             }
+            if let Some(file) = self.panel_file.clone().filter(|file| file.id == *id) {
+                self.show_file_in_panel(file, false, ctx);
+            }
             self.show_tab_content(ctx);
         }
     }
@@ -1251,8 +1267,11 @@ impl RootView {
             .iter()
             .filter_map(|tab| tab.key.file().map(|file| file.id.clone()))
             .collect();
-        self.file_views.retain(|id, _| open.contains(id));
-        self.waiting_files.retain(|id| open.contains(id));
+        let panel = self.panel_file.as_ref().map(|file| &file.id);
+        self.file_views
+            .retain(|id, _| open.contains(id) || panel == Some(id));
+        self.waiting_files
+            .retain(|id| open.contains(id) || panel == Some(id));
         let file = self.tabs.active_key().and_then(ChatKey::file).cloned();
         if file.as_ref().map(|file| &file.id) == self.shown_file.as_ref() {
             return;
@@ -1340,6 +1359,17 @@ impl RootView {
                 }
             },
             ml_file_views::FileViewEvent::EditedChanged => me.on_file_edited(&tab, ctx),
+            ml_file_views::FileViewEvent::OpenInTab => {
+                if let Some(file) = me.panel_file.clone() {
+                    // The tab takes the view as it is (edits included), then the panel closes.
+                    me.open_key(ChatKey::File(file), ctx);
+                    me.close_thread(ctx);
+                }
+            }
+            ml_file_views::FileViewEvent::ClosePanel => {
+                me.close_thread(ctx);
+                me.focus_chat(ctx);
+            }
         });
         let label = match &file.role {
             FileRole::Posted => "Send as new version",
@@ -1387,6 +1417,7 @@ impl RootView {
         else {
             return;
         };
+        self.release_panel_file(ctx);
         if let Some(thread) = &self.thread {
             thread.update(ctx, |thread, ctx| thread.set_thread(None, ctx));
         }
@@ -1400,8 +1431,9 @@ impl RootView {
         self.save_panel(ctx);
     }
 
-    /// The right panel shows the thread view again (not the edit history).
+    /// The right panel shows the thread view again (not the edit history or a file).
     fn show_thread_pane(&mut self, ctx: &mut ViewContext<Self>) {
+        self.release_panel_file(ctx);
         let (Some(thread), Some(history), Some(workspace)) = (
             self.thread.clone(),
             self.edit_history.clone(),
@@ -1417,6 +1449,58 @@ impl RootView {
         workspace.update(ctx, |workspace, ctx| {
             workspace.set_right_panel(Some(Box::new(pane)), ctx)
         });
+    }
+
+    /// Shows a file in the right panel instead of its thread or edit history (`focus`: with
+    /// the keyboard in it).
+    fn show_file_in_panel(&mut self, file: FileTab, focus: bool, ctx: &mut ViewContext<Self>) {
+        let Some(workspace) = self.workspace.clone() else {
+            return;
+        };
+        if self.panel_file.as_ref() != Some(&file) {
+            self.show_thread_pane(ctx);
+        }
+        if let Some(thread) = &self.thread {
+            thread.update(ctx, |thread, ctx| thread.set_thread(None, ctx));
+        }
+        self.panel_file = Some(file.clone());
+        let view = self.file_view(&file, ctx);
+        view.update(ctx, |view, ctx| view.set_in_panel(true, ctx));
+        let pane = ViewPane(view.clone());
+        workspace.update(ctx, |workspace, ctx| {
+            workspace.set_right_panel(Some(Box::new(pane)), ctx);
+            workspace.set_right_panel_open(true, ctx);
+        });
+        if focus {
+            ctx.focus(&view);
+        }
+        self.save_panel(ctx);
+    }
+
+    /// The right panel lets its file go, and shows the thread view again. A file with unsent
+    /// edits moves to a pinned tab in the background, so they aren't lost.
+    fn release_panel_file(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(file) = self.panel_file.take() else {
+            return;
+        };
+        let key = ChatKey::File(file.clone());
+        if let Some(view) = self.file_views.get(&file.id).cloned() {
+            view.update(ctx, |view, ctx| view.set_in_panel(false, ctx));
+            if view.as_ref(ctx).is_edited(ctx) && self.tabs.position(&key).is_none() {
+                self.tabs.keep(key.clone());
+                self.after_tabs_change(ctx);
+            }
+        }
+        if self.tabs.position(&key).is_none() {
+            self.file_views.remove(&file.id);
+            self.waiting_files.remove(&file.id);
+        }
+        if let (Some(thread), Some(workspace)) = (self.thread.clone(), self.workspace.clone()) {
+            let pane = ViewPane(thread);
+            workspace.update(ctx, |workspace, ctx| {
+                workspace.set_right_panel(Some(Box::new(pane)), ctx)
+            });
+        }
     }
 
     /// Closes the right panel's thread or edit history (the panel itself too).
@@ -1444,6 +1528,10 @@ impl RootView {
         let saved = SavedPanel {
             thread: thread.as_ref(ctx).thread().cloned(),
             width: Some(workspace.as_ref(ctx).right_panel_width(ctx)),
+            file: self
+                .panel_file
+                .clone()
+                .filter(|_| workspace.as_ref(ctx).is_right_panel_open()),
         };
         if let Ok(json) = serde_json::to_string(&saved) {
             Session::handle(ctx).update(ctx, |session, _| {
@@ -1478,6 +1566,13 @@ impl RootView {
         }
         if let Some(root) = known {
             self.open_thread(root, false, ctx);
+        } else if let Some(file) = saved.file.filter(|file| {
+            Session::as_ref(ctx)
+                .store()
+                .and_then(|store| store.read().ok())
+                .is_some_and(|store| store.channels.contains_key(&file.channel))
+        }) {
+            self.show_file_in_panel(file, false, ctx);
         }
     }
 

@@ -19,7 +19,7 @@ use std::path::{Path, PathBuf};
 
 use ml_editor::vim_registers::{VimSettings, mode_label};
 use ml_workspace::keybindings::{self, group};
-use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView};
+use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView, icon_button_with_color};
 use rangemap::RangeSet;
 use string_offset::CharOffset;
 use vim::vim::{Direction, VimMode, VimModel, VimSubscriber as _};
@@ -35,7 +35,7 @@ use warp_editor::render::model::Location;
 use warp_editor::search::{SearchEvent, Searcher};
 use warpui::ViewHandle;
 use warpui::elements::new_scrollable::{
-    AxisConfiguration, DualAxisConfig, NewScrollable, NewScrollableElement as _,
+    AxisConfiguration, DualAxisConfig, NewScrollable, NewScrollableElement, SingleAxisConfig,
 };
 use warpui::elements::{
     Align, Border, ChildView, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Fill, Flex,
@@ -55,7 +55,10 @@ use warpui::{
 use crate::file_type::{FileViewKind, file_view_kind};
 use crate::gutter::{LineNumbers, gutter_width};
 use crate::model::{DocumentFormat, EditKey, FileViewModel, FileViewModelEvent};
-use crate::styles::{code_text_styles, document_text_styles};
+use crate::settings::FileViewSettings;
+use crate::styles::{code_text_styles, document_text_styles_at};
+use settings::Setting as _;
+use warp_core::ui::icons::Icon;
 
 const HEADER_HEIGHT: f32 = 34.;
 const HEADER_PADDING: f32 = 12.;
@@ -77,6 +80,10 @@ pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
 
     ml_editor::vim_registers::init(app);
+    // Registered once, also where a test registers the settings first.
+    if !app.has_singleton_model::<FileViewSettings>() {
+        FileViewSettings::register(app);
+    }
 
     app.register_fixed_bindings([
         FixedBinding::new("cmdorctrl-c", FileViewAction::Copy, id!("FileView")),
@@ -273,6 +280,10 @@ pub enum FileViewAction {
     Discard,
     /// "Send as new version": the host uploads the text and posts it.
     SendNewVersion,
+    /// In the right panel: "Open in tab".
+    OpenInTab,
+    /// In the right panel: close it.
+    ClosePanel,
 }
 
 /// What the host does for the view.
@@ -288,6 +299,10 @@ pub enum FileViewEvent {
     SendNewVersion { name: String, text: String },
     /// The text was edited, or its edits were saved or discarded (for the tab's mark).
     EditedChanged,
+    /// Shown in the right panel: the file moves to a tab of its own.
+    OpenInTab,
+    /// Shown in the right panel: the panel closes.
+    ClosePanel,
 }
 
 /// The find bar and its searcher (over the model shown when it opened).
@@ -326,6 +341,10 @@ pub struct FileView {
     edit_mouse_state: MouseStateHandle,
     discard_mouse_state: MouseStateHandle,
     send_mouse_state: MouseStateHandle,
+    /// Shown in the right panel (M9 step 7a): "Open in tab" and close buttons.
+    in_panel: bool,
+    tab_mouse_state: MouseStateHandle,
+    close_mouse_state: MouseStateHandle,
     /// What "Send as new version" says, when the host takes the edited text (none: hidden).
     send_label: Option<String>,
     /// The last edited state reported.
@@ -365,6 +384,11 @@ impl FileView {
             ctx.notify();
         });
         ctx.subscribe_to_model(&VimSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&FileViewSettings::handle(ctx), |me, _, _, ctx| {
+            me.update_styles(ctx);
+            me.apply_soft_wrap(ctx);
+            ctx.notify();
+        });
 
         Self {
             path,
@@ -381,6 +405,9 @@ impl FileView {
             edit_mouse_state: Default::default(),
             discard_mouse_state: Default::default(),
             send_mouse_state: Default::default(),
+            in_panel: false,
+            tab_mouse_state: Default::default(),
+            close_mouse_state: Default::default(),
             send_label: None,
             edited: false,
             horizontal_scroll_state: Default::default(),
@@ -426,6 +453,9 @@ impl FileView {
             edit_mouse_state: Default::default(),
             discard_mouse_state: Default::default(),
             send_mouse_state: Default::default(),
+            in_panel: false,
+            tab_mouse_state: Default::default(),
+            close_mouse_state: Default::default(),
             send_label: None,
             edited: false,
             horizontal_scroll_state: Default::default(),
@@ -794,17 +824,13 @@ impl FileView {
         text: &str,
         ctx: &mut ViewContext<Self>,
     ) -> ModelHandle<FileViewModel> {
-        let styles = {
-            let appearance = Appearance::as_ref(ctx);
-            match format {
-                DocumentFormat::PlainText => code_text_styles(appearance),
-                DocumentFormat::Markdown | DocumentFormat::Notebook => {
-                    document_text_styles(appearance)
-                }
-            }
-        };
+        let styles = styles_for(format, ctx);
+        let wrap = *FileViewSettings::as_ref(ctx).soft_wrap.value();
         let model = ctx.add_model(|ctx| FileViewModel::new(format, styles, ctx));
         model.update(ctx, |model, ctx| {
+            if wrap {
+                model.set_soft_wrap(true, ctx);
+            }
             match (format, language_path) {
                 (DocumentFormat::PlainText, Some(path)) => {
                     model.set_language_for_path(path, ctx);
@@ -826,6 +852,19 @@ impl FileView {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Shown in the right panel: the header gets "Open in tab" and close buttons, and its
+    /// other buttons move to a second row.
+    pub fn set_in_panel(&mut self, in_panel: bool, ctx: &mut ViewContext<Self>) {
+        if self.in_panel != in_panel {
+            self.in_panel = in_panel;
+            ctx.notify();
+        }
+    }
+
+    pub fn is_in_panel(&self) -> bool {
+        self.in_panel
     }
 
     pub fn kind(&self) -> FileViewKind {
@@ -873,14 +912,29 @@ impl FileView {
             .chain(raw.clone())
             .collect();
         for model in models {
-            let styles = {
-                let appearance = Appearance::as_ref(ctx);
-                match model.as_ref(ctx).format() {
-                    DocumentFormat::PlainText => code_text_styles(appearance),
-                    _ => document_text_styles(appearance),
-                }
-            };
+            let styles = styles_for(model.as_ref(ctx).format(), ctx);
             model.update(ctx, |model, ctx| model.update_styles(styles, ctx));
+        }
+    }
+
+    /// Code and text follow `files.soft_wrap`.
+    fn apply_soft_wrap(&mut self, ctx: &mut ViewContext<Self>) {
+        let Content::Document { primary, raw, .. } = &self.content else {
+            return;
+        };
+        let wrap = *FileViewSettings::as_ref(ctx).soft_wrap.value();
+        let models: Vec<_> = std::iter::once(primary.clone())
+            .chain(raw.clone())
+            .filter(|model| {
+                let model = model.as_ref(ctx);
+                model.format() == DocumentFormat::PlainText && model.wraps(ctx) != wrap
+            })
+            .collect();
+        for model in models {
+            model.update(ctx, |model, ctx| model.set_soft_wrap(wrap, ctx));
+        }
+        if wrap {
+            self.horizontal_scroll_state = Default::default();
         }
     }
 
@@ -1070,7 +1124,49 @@ impl FileView {
                 FileViewAction::SaveAs,
             ));
         }
-        row.add_child(buttons.finish());
+        let mut second_row = None;
+        if self.in_panel {
+            // The panel is narrow: its own buttons at the right, the file's on a row below.
+            let icon = |state: &MouseStateHandle, icon: Icon, tip: &str, action: FileViewAction| {
+                let tooltip = appearance
+                    .ui_builder()
+                    .tool_tip(tip.to_owned())
+                    .build()
+                    .finish();
+                icon_button_with_color(
+                    appearance,
+                    icon,
+                    false,
+                    state.clone(),
+                    theme.sub_text_color(theme.background()),
+                )
+                .with_tooltip(move || tooltip)
+                .build()
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                .with_cursor(Cursor::PointingHand)
+                .finish()
+            };
+            row.add_child(
+                Flex::row()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(icon(
+                        &self.tab_mouse_state,
+                        Icon::LinkExternal,
+                        "Open in tab",
+                        FileViewAction::OpenInTab,
+                    ))
+                    .with_child(icon(
+                        &self.close_mouse_state,
+                        Icon::X,
+                        "Close",
+                        FileViewAction::ClosePanel,
+                    ))
+                    .finish(),
+            );
+            second_row = Some(buttons.finish());
+        } else {
+            row.add_child(buttons.finish());
+        }
 
         let mut header = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -1079,6 +1175,13 @@ impl FileView {
                     .with_height(HEADER_HEIGHT)
                     .finish(),
             );
+        if let Some(buttons) = second_row {
+            header.add_child(
+                Container::new(Align::new(buttons).left().finish())
+                    .with_padding_bottom(6.)
+                    .finish(),
+            );
+        }
         let bar = self
             .find
             .as_ref()
@@ -1174,30 +1277,52 @@ impl FileView {
             vim_visual_tails,
         );
         if is_code {
-            // Line numbers, and sideways scrolling for long lines.
-            let lines = model.as_ref(app).line_count(app);
-            let font_size = appearance.monospace_font_size();
-            let numbered = LineNumbers::new(
-                rich_text,
-                render_state,
-                gutter_width(lines, font_size),
-                appearance.monospace_font_family(),
-                font_size,
-                theme.disabled_text_color(theme.background()).into_solid(),
-            );
-            return Clipped::new(
+            // Line numbers (`files.line_numbers`), and sideways scrolling for long lines unless
+            // they wrap (`files.soft_wrap`).
+            let settings = FileViewSettings::as_ref(app);
+            let child = if *settings.line_numbers.value() {
+                let lines = model.as_ref(app).line_count(app);
+                let font_size = appearance.monospace_font_size();
+                LineNumbers::new(
+                    rich_text,
+                    render_state,
+                    gutter_width(lines, font_size),
+                    appearance.monospace_font_family(),
+                    font_size,
+                    theme.disabled_text_color(theme.background()).into_solid(),
+                )
+                .finish_scrollable()
+            } else {
+                NewScrollableElement::finish_scrollable(rich_text)
+            };
+            let nonactive = theme.disabled_text_color(theme.background()).into();
+            let active = theme.main_text_color(theme.background()).into();
+            let scrollable = if model.as_ref(app).wraps(app) {
+                NewScrollable::vertical(
+                    SingleAxisConfig::Manual {
+                        handle: self.scroll_state.clone(),
+                        child,
+                    },
+                    nonactive,
+                    active,
+                    Fill::None,
+                )
+            } else {
                 NewScrollable::horizontal_and_vertical(
                     DualAxisConfig::Manual {
                         horizontal: AxisConfiguration::Manual(self.horizontal_scroll_state.clone()),
                         vertical: AxisConfiguration::Manual(self.scroll_state.clone()),
-                        child: numbered.finish_scrollable(),
+                        child,
                     },
-                    theme.disabled_text_color(theme.background()).into(),
-                    theme.main_text_color(theme.background()).into(),
+                    nonactive,
+                    active,
                     Fill::None,
                 )
-                .with_propagate_mousewheel_if_not_handled(true)
-                .finish(),
+            };
+            return Clipped::new(
+                scrollable
+                    .with_propagate_mousewheel_if_not_handled(true)
+                    .finish(),
             )
             .finish();
         }
@@ -1215,6 +1340,21 @@ impl FileView {
             .finish(),
         )
         .finish()
+    }
+}
+
+/// The text styles for a document of `format`, from the theme and `files.document_font_size`.
+fn styles_for(
+    format: DocumentFormat,
+    app: &AppContext,
+) -> warp_editor::render::model::RichTextStyles {
+    let appearance = Appearance::as_ref(app);
+    match format {
+        DocumentFormat::PlainText => code_text_styles(appearance),
+        DocumentFormat::Markdown | DocumentFormat::Notebook => document_text_styles_at(
+            appearance,
+            FileViewSettings::as_ref(app).document_font_size(),
+        ),
     }
 }
 
@@ -1366,6 +1506,8 @@ impl TypedActionView for FileView {
                 ctx.notify();
             }
             FileViewAction::Discard => self.discard(ctx),
+            FileViewAction::OpenInTab => ctx.emit(FileViewEvent::OpenInTab),
+            FileViewAction::ClosePanel => ctx.emit(FileViewEvent::ClosePanel),
             FileViewAction::SendNewVersion => {
                 if let Some(text) = self.text(ctx) {
                     let name = self

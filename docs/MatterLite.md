@@ -1706,10 +1706,15 @@ Warp's own viewers and editors instead of handing everything to external apps. P
 | Binary / unknown / too large (e.g. text > 20 MB) | "Open with system app" (`open` / `FileTarget::SystemGeneric`) or "Save as…" (`native-dialog`) |
 
 4. Viewers open as a **file tab** in the tab bar (next to the chat tabs, with a file icon),
-   or in the **right panel** next to the chat, chosen in settings. These are Warp's
-   `EditorLayout::{NewTab, SplitPane}` options; once split panes land, "SplitPane" opens the
-   file beside the chat in the same tab. Opened from the Files explorer (§10.9) or from a
-   file card in a message.
+   or in the **right panel** next to the chat: Settings › Files › "Open files in"
+   (`files.open_in`, M9 step 7a). These are Warp's `EditorLayout::{NewTab, SplitPane}`
+   options; once split panes land, "SplitPane" opens the file beside the chat in the same
+   tab. Opened from the Files explorer (§10.9) or from a file card in a message.
+   - In the panel the viewer's header has "Open in tab" and close buttons. A file with
+     unsent edits isn't lost when the panel shows something else: it moves to a pinned tab.
+   - The same page sets soft wrap, line numbers and the text size of rendered documents.
+     Code uses the monospace font (Appearance), and Vim mode (Text editing) applies to the
+     viewer's editing too.
 
 **Editing**
 

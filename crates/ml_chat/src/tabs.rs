@@ -228,6 +228,28 @@ impl ChatTabs {
         }
     }
 
+    /// Adds a pinned tab without showing it (a file with unsent edits that the right panel let
+    /// go). A tab it has already stays as it is.
+    pub fn keep(&mut self, key: ChatKey) {
+        if self.position(&key).is_some() {
+            return;
+        }
+        let at = self.pinned_count();
+        self.tabs.insert(
+            at,
+            Tab {
+                key,
+                pinned: true,
+                used: 0,
+            },
+        );
+        if let Some(active) = self.active
+            && active >= at
+        {
+            self.active = Some(active + 1);
+        }
+    }
+
     pub fn activate(&mut self, index: usize) {
         if index < self.tabs.len() {
             self.clock += 1;

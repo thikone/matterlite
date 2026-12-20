@@ -7,7 +7,42 @@ use settings::macros::define_settings_group;
 
 use crate::tabs::DEFAULT_MAX_TABS;
 
+/// Where a file from a chat opens (`files.open_in`, MatterLite.md §14.2; Warp's
+/// `EditorLayout`).
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+    settings_value::SettingsValue,
+)]
+#[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "Where a file from a chat opens.",
+    rename_all = "snake_case"
+)]
+pub enum OpenFilesIn {
+    /// A tab of its own.
+    #[default]
+    NewTab,
+    /// The right panel, beside the chat.
+    RightPanel,
+}
+
 define_settings_group!(ChatSettings, settings: [
+    open_files_in: OpenFilesInSetting {
+        type: OpenFilesIn,
+        default: OpenFilesIn::NewTab,
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "files.open_in",
+        description: "Where text, code, Markdown and notebook files from chats open: a tab of their own, or the right panel beside the chat.",
+    },
     max_open_tabs: MaxOpenTabs {
         type: usize,
         default: DEFAULT_MAX_TABS,

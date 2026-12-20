@@ -153,6 +153,10 @@ impl SettingsView {
         ctx.subscribe_to_model(&VimSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&SelectionSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&DisplaySettings::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(
+            &ml_file_views::FileViewSettings::handle(ctx),
+            |_, _, _, ctx| ctx.notify(),
+        );
         if ctx.has_singleton_model::<Keybindings>() {
             ctx.subscribe_to_model(&Keybindings::handle(ctx), |_, _, _, ctx| ctx.notify());
         }

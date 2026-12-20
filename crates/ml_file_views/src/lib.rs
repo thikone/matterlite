@@ -8,9 +8,11 @@
 pub mod file_type;
 pub mod gutter;
 pub mod model;
+pub mod settings;
 pub mod styles;
 pub mod view;
 
 pub use file_type::{FileViewKind, file_view_kind};
 pub use model::{DocumentFormat, EditKey, FileViewModel};
+pub use settings::FileViewSettings;
 pub use view::{FileView, FileViewAction, FileViewEvent, init};

@@ -195,3 +195,18 @@ fn files_have_tabs_that_are_saved_with_their_names() {
     assert_eq!(names(&restored), ["a", "file:f1*"]);
     assert_eq!(restored.active_key(), Some(&file));
 }
+
+#[test]
+fn a_kept_tab_is_pinned_without_being_shown() {
+    let mut tabs = ChatTabs::new(2);
+    tabs.open(id("a"));
+    tabs.open(id("b"));
+    tabs.toggle_pin(0);
+    assert_eq!(names(&tabs), ["^a", "b*"]);
+    tabs.keep(id("f"));
+    // After the pinned tabs; the shown tab stays the same and the cap closes nothing.
+    assert_eq!(names(&tabs), ["^a", "^f", "b*"]);
+    // A tab it has already stays as it is.
+    tabs.keep(id("b"));
+    assert_eq!(names(&tabs), ["^a", "^f", "b*"]);
+}

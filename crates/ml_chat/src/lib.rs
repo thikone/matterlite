@@ -44,6 +44,7 @@ mod search_suggest;
 pub mod session;
 pub mod settings;
 mod settings_account;
+mod settings_files;
 pub mod settings_pages;
 mod settings_shortcuts;
 mod settings_storage;

@@ -27,6 +27,7 @@ pub(crate) fn initialize_app(app: &mut App, path: &Path) {
     app.update(SenseSettings::register);
     app.update(HistorySettings::register);
     app.update(crate::settings::OfflineSettings::register);
+    app.update(ml_file_views::FileViewSettings::register);
 }
 
 fn find_row(app: &App, page: SettingsPage, key: SettingKey) -> Row {

@@ -85,7 +85,8 @@ impl<V: EditorView> Element for LineNumbers<V> {
         let state = self.render_state.as_ref(app);
         let mut numbers = Vec::new();
         for block in self.editor.blocks().unwrap_or_default() {
-            let Some(line) = state.start_line_index(&**block) else {
+            // The block's place, not its first visual line: wrapped lines keep one number.
+            let Some(line) = state.block_index(&**block) else {
                 continue;
             };
             let height = state
@@ -94,13 +95,9 @@ impl<V: EditorView> Element for LineNumbers<V> {
             let mut number = ConstrainedBox::new(
                 Container::new(
                     Align::new(
-                        Text::new_inline(
-                            (line.as_usize() + 1).to_string(),
-                            self.font,
-                            self.font_size,
-                        )
-                        .with_color(self.color)
-                        .finish(),
+                        Text::new_inline((line + 1).to_string(), self.font, self.font_size)
+                            .with_color(self.color)
+                            .finish(),
                     )
                     .right()
                     .finish(),

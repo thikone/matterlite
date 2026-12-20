@@ -52,11 +52,15 @@ fn markdown_table_style(
 
 /// Styles for rendered Markdown and Jupyter documents.
 pub fn document_text_styles(appearance: &Appearance) -> RichTextStyles {
+    document_text_styles_at(appearance, DOCUMENT_FONT_SIZE)
+}
+
+/// Styles for rendered documents with text of `font_size` (`files.document_font_size`).
+pub fn document_text_styles_at(appearance: &Appearance, font_size: f32) -> RichTextStyles {
     let line_height_ratio = DOCUMENT_LINE_HEIGHT_RATIO;
     let baseline_ratio = DOCUMENT_BASELINE_RATIO;
     let theme = appearance.theme();
     let inline_font_color: ColorU = theme.terminal_colors().normal.red.into();
-    let font_size = DOCUMENT_FONT_SIZE;
 
     let base_text = ParagraphStyles {
         font_size,

@@ -153,6 +153,31 @@ impl FileViewModel {
         }
     }
 
+    /// Code and text wrap to the viewport (`files.soft_wrap`) or keep their lines and scroll
+    /// sideways. Rendered documents always wrap.
+    pub fn set_soft_wrap(&mut self, wrap: bool, ctx: &mut ModelContext<Self>) {
+        if self.format != DocumentFormat::PlainText {
+            return;
+        }
+        let setting = if wrap {
+            WidthSetting::FitViewport
+        } else {
+            WidthSetting::InfiniteWidth
+        };
+        self.render_state.update(ctx, |render_state, _| {
+            render_state.set_width_setting(setting)
+        });
+        self.rebuild_layout(ctx);
+    }
+
+    /// Whether the lines wrap to the viewport.
+    pub fn wraps(&self, app: &AppContext) -> bool {
+        !self
+            .render_state
+            .as_ref(app)
+            .container_scrolls_horizontally()
+    }
+
     pub fn is_editing(&self) -> bool {
         self.editing
     }

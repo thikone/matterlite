@@ -342,6 +342,15 @@ impl<'a> RenderContentTreeRef<'a> {
         }
     }
 
+    /// How many blocks come before the block starting at `offset` (MatterLite: a code file's
+    /// line number, also when its lines wrap).
+    pub fn block_index_at_offset(&self, offset: CharOffset) -> Option<usize> {
+        let mut cursor = self.0.cursor::<CharOffset, LayoutSummary>();
+        cursor
+            .seek(&offset, SeekBias::Right)
+            .then(|| cursor.start().item_count)
+    }
+
     /// The full line range of the first collapsed hidden section, or `None` if
     /// there are none. Resolves the range the same way a hidden-section bar
     /// does — the `Hidden` block's `start_line` plus its hidden line count —
@@ -2683,6 +2692,12 @@ impl RenderState {
         self
     }
 
+    /// Changes how wide the content is laid out (MatterLite: the file viewer's soft wrap). The
+    /// caller lays the content out again.
+    pub fn set_width_setting(&mut self, setting: WidthSetting) {
+        self.width_setting = setting;
+    }
+
     /// Whether the surrounding container for this render state already provides horizontal
     /// scrolling over its full content area. Blocks that would otherwise introduce a nested
     /// horizontal scroll (for example, wide Markdown tables) should render at full intrinsic
@@ -4124,6 +4139,13 @@ impl RenderState {
         let content = self.content();
         let offset = block.viewport_item().block_offset();
         Some(content.block_at_offset(offset)?.start_line)
+    }
+
+    /// The block's place among the blocks (MatterLite: the line number of a code file, whose
+    /// blocks are its lines, also when they wrap to several visual lines).
+    pub fn block_index(&self, block: &dyn RenderableBlock) -> Option<usize> {
+        self.content()
+            .block_index_at_offset(block.viewport_item().block_offset())
     }
 
     /// The line height of the first line. Different from `first_line_bounds`, this does not

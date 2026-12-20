@@ -1,0 +1,75 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+
+use warpui::App;
+
+use super::*;
+use crate::settings_pages::tests::initialize_app;
+use crate::settings_pages::{SettingsPage, apply as apply_setting, page_sections};
+
+fn control(app: &App, key: SettingKey) -> Control {
+    app.read(|app| {
+        page_sections(SettingsPage::Files, "", app)
+            .into_iter()
+            .flat_map(|section| section.rows)
+            .find(|row| row.key == key)
+            .map(|row| row.control)
+            .unwrap_or_else(|| panic!("no row {key:?}"))
+    })
+}
+
+#[test]
+fn the_files_page_writes_its_settings() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        initialize_app(&mut app, &path);
+        assert!(matches!(
+            control(&app, SettingKey::OpenFilesIn),
+            Control::Choice { selected: 0, .. }
+        ));
+        assert_eq!(control(&app, SettingKey::SoftWrap), Control::Toggle(false));
+        assert_eq!(
+            control(&app, SettingKey::LineNumbers),
+            Control::Toggle(true)
+        );
+
+        app.update(|app| {
+            apply_setting(SettingKey::OpenFilesIn, Change::Choose(1), app);
+            apply_setting(SettingKey::SoftWrap, Change::Toggle, app);
+            apply_setting(SettingKey::LineNumbers, Change::Toggle, app);
+            apply_setting(SettingKey::DocumentFontSize, Change::Step(true), app);
+        });
+        app.read(|app| {
+            assert_eq!(
+                *ChatSettings::as_ref(app).open_files_in.value(),
+                OpenFilesIn::RightPanel
+            );
+            let viewer = FileViewSettings::as_ref(app);
+            assert!(*viewer.soft_wrap.value());
+            assert!(!*viewer.line_numbers.value());
+            assert_eq!(viewer.document_font_size(), 15.);
+        });
+        let toml = std::fs::read_to_string(&path).unwrap();
+        assert!(toml.contains("open_in = \"right_panel\""), "{toml}");
+        assert!(toml.contains("soft_wrap = true"), "{toml}");
+        assert!(toml.contains("line_numbers = false"), "{toml}");
+        assert!(toml.contains("document_font_size = 15"), "{toml}");
+    });
+}
+
+#[test]
+fn the_text_size_stays_within_its_bounds() {
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        app.update(|app| {
+            for _ in 0..40 {
+                apply_setting(SettingKey::DocumentFontSize, Change::Step(false), app);
+            }
+        });
+        assert!(matches!(
+            control(&app, SettingKey::DocumentFontSize),
+            Control::Number { value, .. } if value == usize::from(DOCUMENT_FONT_SIZES.0)
+        ));
+    });
+}
