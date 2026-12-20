@@ -66,6 +66,8 @@ pub enum ThemeChooserEvent {
     CreateFromImage,
     /// A custom theme's delete button: ask before deleting it.
     Delete(ThemeKind),
+    /// A theme's edit button: edit its colours (M9 step 6b).
+    Edit(ThemeKind),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -149,6 +151,7 @@ pub enum ThemeChooserAction {
     ReloadThemes,
     CreateFromImage,
     Delete(ThemeKind),
+    Edit(ThemeKind),
 }
 
 pub fn init(app: &mut AppContext) {
@@ -733,6 +736,7 @@ impl TypedActionView for ThemeChooser {
             ReloadThemes => self.reload_themes(ctx),
             CreateFromImage => ctx.emit(ThemeChooserEvent::CreateFromImage),
             Delete(kind) => ctx.emit(ThemeChooserEvent::Delete(kind.clone())),
+            Edit(kind) => ctx.emit(ThemeChooserEvent::Edit(kind.clone())),
         }
     }
 }
@@ -819,20 +823,30 @@ impl ThemeChooserItem {
                     )
                     .finish(),
                 );
-            // Warp's delete button: on a custom theme, while the pointer is over it.
-            if matches!(self.kind, ThemeKind::Custom(_) | ThemeKind::CustomBase16(_))
-                && state.is_hovered()
-            {
-                let kind = self.kind.clone();
+            // While the pointer is over a theme: edit its colours (M9 step 6b), and Warp's
+            // delete button on a custom theme.
+            if state.is_hovered() {
+                let custom = matches!(self.kind, ThemeKind::Custom(_) | ThemeKind::CustomBase16(_));
                 name_text.add_child(
                     Container::new(item_button(
-                        warp_core::ui::Icon::Trash,
+                        warp_core::ui::Icon::Pencil,
                         text_color,
-                        ThemeChooserAction::Delete(kind),
+                        ThemeChooserAction::Edit(self.kind.clone()),
                     ))
-                    .with_margin_right(THEME_NAME_MARGIN_LEFT)
+                    .with_margin_right(if custom { 10. } else { THEME_NAME_MARGIN_LEFT })
                     .finish(),
                 );
+                if custom {
+                    name_text.add_child(
+                        Container::new(item_button(
+                            warp_core::ui::Icon::Trash,
+                            text_color,
+                            ThemeChooserAction::Delete(self.kind.clone()),
+                        ))
+                        .with_margin_right(THEME_NAME_MARGIN_LEFT)
+                        .finish(),
+                    );
+                }
             }
             let name_text = ConstrainedBox::new(name_text.finish())
                 .with_height(ITEM_BUTTON_SIZE)

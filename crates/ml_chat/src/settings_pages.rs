@@ -131,6 +131,10 @@ pub enum SettingKey {
     MonospaceFontSize,
     LightTheme,
     DarkTheme,
+    /// The colour editor on the active theme (M9 step 6b).
+    EditTheme,
+    /// A theme from an image (M9 step 6a).
+    CreateTheme,
     CursorType,
     CursorBlink,
     MaxOpenTabs,
@@ -281,6 +285,10 @@ pub enum Change {
 pub enum Effect {
     /// Open the theme chooser for this theme.
     ChooseTheme(ThemeChooserMode),
+    /// Open the colour editor on the active theme.
+    EditTheme,
+    /// Open "Create new theme from image" for this theme setting.
+    CreateTheme(ThemeChooserMode),
     /// Open the language model's setup.
     SetUpLlm,
     /// Ask before giving every chat the mode for new chats.
@@ -581,6 +589,30 @@ fn appearance_page(app: &AppContext) -> Vec<Section> {
             },
         );
     }
+    theme_rows.push(Row {
+        key: SettingKey::EditTheme,
+        label: "Theme colours".into(),
+        description: "Change the theme's colours and chat colours, shown as you change them. \
+                      A built-in theme is saved as a copy in the themes folder."
+            .to_owned(),
+        control: Control::Button {
+            value: String::new(),
+            label: "Edit colours…",
+        },
+        enabled: true,
+        chat: None,
+    });
+    theme_rows.push(Row {
+        key: SettingKey::CreateTheme,
+        label: "Theme from an image".into(),
+        description: "Make a theme from an image's colours (PNG or JPEG).".to_owned(),
+        control: Control::Button {
+            value: String::new(),
+            label: "Choose image…",
+        },
+        enabled: true,
+        chat: None,
+    });
     vec![
         Section {
             title: "Themes",
@@ -1078,6 +1110,10 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
         }
         (SettingKey::DarkTheme, Change::Press) => {
             return Some(Effect::ChooseTheme(ThemeChooserMode::SystemDark));
+        }
+        (SettingKey::EditTheme, Change::Press) => return Some(Effect::EditTheme),
+        (SettingKey::CreateTheme, Change::Press) => {
+            return Some(Effect::CreateTheme(ThemeChooserMode::for_active_theme(app)));
         }
         (SettingKey::SyncWithOs, Change::Toggle) => toggle!(ThemeSettings, use_system_theme),
         (SettingKey::CursorType, Change::Choose(index)) => {

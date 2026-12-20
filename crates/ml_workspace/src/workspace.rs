@@ -7,7 +7,8 @@
 //! right panel. A Settings tab (M9) can follow the chat tabs; its view comes from the owner.
 
 use ml_themes::theme_chooser::{ThemeChooserAction, ThemeChooserMode};
-use ml_themes::{ThemeChooser, ThemeChooserEvent, ThemeKind};
+use ml_themes::theme_editor::{ThemeEditor, ThemeEditorEvent};
+use ml_themes::{AppearanceManager, ThemeChooser, ThemeChooserEvent, ThemeKind};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::color::internal_colors;
 use warpui::elements::{
@@ -34,6 +35,8 @@ use crate::window_controls::{self, ButtonsSide, WindowButton, WindowButtonStates
 const RIGHT_PANEL_OPEN: &str = "Workspace_RightPanelOpen";
 /// Warp's width for the theme chooser panel; fits the 190-px previews.
 const THEME_CHOOSER_WIDTH: f32 = 240.;
+/// The colour editor takes the chooser's place, a little wider (M9 step 6b).
+const THEME_EDITOR_WIDTH: f32 = 290.;
 /// Opens or closes the theme chooser. Warp has no default key for it; this one is free on all
 /// platforms and leaves Ctrl/Cmd+T for new tabs.
 const THEME_CHOOSER_KEY: &str = if cfg!(target_os = "macos") {
@@ -279,6 +282,9 @@ pub struct Workspace {
     right_panel_open: bool,
     theme_chooser: ViewHandle<ThemeChooser>,
     theme_chooser_open: bool,
+    /// The colour editor, shown instead of the chooser while it is open.
+    theme_editor: ViewHandle<ThemeEditor>,
+    theme_editor_open: bool,
     account: Option<AccountBadge>,
     account_mouse_state: MouseStateHandle,
     settings_menu: Option<SettingsMenu>,
@@ -331,6 +337,25 @@ impl Workspace {
                 ctx.emit(WorkspaceEvent::CreateTheme(mode));
             }
             ThemeChooserEvent::Delete(kind) => ctx.emit(WorkspaceEvent::DeleteTheme(kind.clone())),
+            ThemeChooserEvent::Edit(kind) => {
+                let kind = kind.clone();
+                me.edit_theme(&kind, ctx);
+            }
+        });
+        let theme_editor = ctx.add_typed_action_view(ThemeEditor::new);
+        ctx.subscribe_to_view(&theme_editor, |me, _, event, ctx| match event {
+            // Saved or cancelled: back to the chooser.
+            ThemeEditorEvent::Close => {
+                if me.theme_editor_open {
+                    me.theme_editor_open = false;
+                    if me.theme_chooser_open {
+                        ctx.focus(&me.theme_chooser);
+                    } else {
+                        ctx.focus_self();
+                    }
+                    ctx.notify();
+                }
+            }
         });
         ctx.focus_self();
         Self {
@@ -345,6 +370,8 @@ impl Workspace {
             right_panel_open: false,
             theme_chooser,
             theme_chooser_open: false,
+            theme_editor,
+            theme_editor_open: false,
             account: None,
             account_mouse_state: MouseStateHandle::default(),
             settings_menu: None,
@@ -633,10 +660,30 @@ impl Workspace {
         }
     }
 
+    /// Opens the colour editor on `kind`'s theme, in the chooser's place (M9 step 6b).
+    fn edit_theme(&mut self, kind: &ThemeKind, ctx: &mut ViewContext<Self>) {
+        let mode = self.theme_chooser.as_ref(ctx).mode();
+        let theme = AppearanceManager::as_ref(ctx).themes().theme(kind);
+        self.theme_editor
+            .update(ctx, |editor, ctx| editor.open(kind, theme, mode, ctx));
+        self.theme_editor_open = true;
+        ctx.focus(&self.theme_editor);
+        ctx.notify();
+    }
+
+    /// Opens the chooser and the colour editor on the active theme (Settings › Appearance).
+    pub fn open_theme_editor(&mut self, ctx: &mut ViewContext<Self>) {
+        self.open_theme_chooser(None, ctx);
+        let kind = self.theme_chooser.as_ref(ctx).mode().into_theme_kind(ctx);
+        self.edit_theme(&kind, ctx);
+    }
+
     /// After a dialog over the window: the keyboard goes back to the theme chooser if it is
     /// open, else to the content.
     pub fn focus_after_dialog(&mut self, ctx: &mut ViewContext<Self>) {
-        if self.theme_chooser_open {
+        if self.theme_editor_open {
+            ctx.focus(&self.theme_editor);
+        } else if self.theme_chooser_open {
             ctx.focus(&self.theme_chooser);
         } else {
             self.focus_content(ctx);
@@ -660,6 +707,10 @@ impl Workspace {
     fn close_theme_chooser(&mut self, ctx: &mut ViewContext<Self>) {
         if !self.theme_chooser_open {
             return;
+        }
+        if self.theme_editor_open {
+            self.theme_editor
+                .update(ctx, |editor, ctx| editor.cancel(ctx));
         }
         self.theme_chooser_open = false;
         self.theme_chooser.update(ctx, |chooser, ctx| {
@@ -818,14 +869,21 @@ impl View for Workspace {
         // As in Warp, the chooser opens beside the other panels instead of replacing them, so
         // the tool panel shows each previewed theme too.
         if self.theme_chooser_open {
-            body.add_child(
-                Container::new(
-                    ConstrainedBox::new(ChildView::new(&self.theme_chooser).finish())
-                        .with_width(THEME_CHOOSER_WIDTH)
-                        .finish(),
+            let (panel, width) = if self.theme_editor_open {
+                (
+                    ChildView::new(&self.theme_editor).finish(),
+                    THEME_EDITOR_WIDTH,
                 )
-                .with_border(Border::right(1.).with_border_fill(divider))
-                .finish(),
+            } else {
+                (
+                    ChildView::new(&self.theme_chooser).finish(),
+                    THEME_CHOOSER_WIDTH,
+                )
+            };
+            body.add_child(
+                Container::new(ConstrainedBox::new(panel).with_width(width).finish())
+                    .with_border(Border::right(1.).with_border_fill(divider))
+                    .finish(),
             );
         }
         if self.tool_panel_open {

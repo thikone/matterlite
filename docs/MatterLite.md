@@ -1437,7 +1437,9 @@ the Mattermost themes, and a chat palette for the colors a terminal theme doesn'
   small chat drawn in the theme's colours (`ml_themes::preview`) instead of Warp's terminal
   listing. Up/Down apply and save at once. A reload button re-reads the custom themes.
   The **theme creator** (the chooser's +) builds a theme from an image, and custom themes
-  can be deleted from the chooser (M9 step 6a, [`M9.md`](M9.md)).
+  can be deleted from the chooser (M9 step 6a). The **colour editor** (a theme's pencil, or
+  Settings › Appearance) changes the base colours and the chat palette with the change
+  shown live, and saves the theme as YAML (M9 step 6b, [`M9.md`](M9.md)).
 - **Syntax highlighting colors come from the theme's ANSI colors**:
   `syntax_highlighting_color_map` in `app/src/code/editor/model.rs` maps keyword → magenta,
   function → blue, string/number → green, type → red, comment → yellow, … into

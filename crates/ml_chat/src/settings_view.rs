@@ -70,9 +70,15 @@ pub enum SettingsViewAction {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+// The theme tools are its only events so far.
+#[allow(clippy::enum_variant_names)]
 pub enum SettingsViewEvent {
     /// Open the theme chooser for this theme; the workspace owns it.
     ChooseTheme(ThemeChooserMode),
+    /// Open the colour editor on the active theme (in the workspace).
+    EditTheme,
+    /// Open "Create new theme from image" (the root view shows it).
+    CreateTheme(ThemeChooserMode),
 }
 
 pub(crate) fn init(app: &mut AppContext) {
@@ -858,6 +864,10 @@ impl TypedActionView for SettingsView {
                 match settings_pages::apply(key, change, ctx) {
                     Some(Effect::ChooseTheme(mode)) => {
                         ctx.emit(SettingsViewEvent::ChooseTheme(mode))
+                    }
+                    Some(Effect::EditTheme) => ctx.emit(SettingsViewEvent::EditTheme),
+                    Some(Effect::CreateTheme(mode)) => {
+                        ctx.emit(SettingsViewEvent::CreateTheme(mode))
                     }
                     Some(Effect::SetUpLlm) => self.open_llm_editor(ctx),
                     Some(Effect::ConfirmApplyToAll) => self.confirm_apply = true,

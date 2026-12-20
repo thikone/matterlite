@@ -16,6 +16,7 @@ pub mod theme;
 pub mod theme_chooser;
 pub mod theme_creator;
 pub mod theme_creator_dialog;
+pub mod theme_editor;
 pub mod theme_files;
 
 pub use appearance::{Appearance, AppearanceEvent, AppearanceManager, AppearanceManagerEvent};

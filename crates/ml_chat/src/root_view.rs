@@ -1592,6 +1592,13 @@ impl RootView {
                             });
                         }
                     }
+                    SettingsViewEvent::EditTheme => {
+                        if let Some(workspace) = &me.workspace {
+                            workspace
+                                .update(ctx, |workspace, ctx| workspace.open_theme_editor(ctx));
+                        }
+                    }
+                    SettingsViewEvent::CreateTheme(mode) => me.open_theme_creator(mode, ctx),
                 });
                 self.settings = Some(settings.clone());
                 settings

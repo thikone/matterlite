@@ -103,6 +103,7 @@ fn main() -> anyhow::Result<()> {
         ml_editor::init(ctx);
         ml_themes::theme_chooser::init(ctx);
         ml_themes::theme_creator_dialog::init(ctx);
+        ml_themes::theme_editor::init(ctx);
         ml_workspace::init(ctx);
         ml_chat::init(ctx);
         ml_chat::settings_pages::set_app_version(VERSION);

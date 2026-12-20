@@ -173,10 +173,27 @@ fn syncing_with_the_system_offers_a_light_and_a_dark_theme() {
                     .collect()
             })
         };
-        assert_eq!(keys(&app), [SettingKey::Theme, SettingKey::SyncWithOs]);
+        assert_eq!(
+            keys(&app),
+            [
+                SettingKey::Theme,
+                SettingKey::SyncWithOs,
+                SettingKey::EditTheme,
+                SettingKey::CreateTheme
+            ]
+        );
         assert_eq!(
             app.update(|app| apply(SettingKey::Theme, Change::Press, app)),
             Some(Effect::ChooseTheme(ThemeChooserMode::SystemAgnostic))
+        );
+        // The theme tools (M9 step 6).
+        assert_eq!(
+            app.update(|app| apply(SettingKey::EditTheme, Change::Press, app)),
+            Some(Effect::EditTheme)
+        );
+        assert_eq!(
+            app.update(|app| apply(SettingKey::CreateTheme, Change::Press, app)),
+            Some(Effect::CreateTheme(ThemeChooserMode::SystemAgnostic))
         );
 
         app.update(|app| apply(SettingKey::SyncWithOs, Change::Toggle, app));
@@ -185,7 +202,9 @@ fn syncing_with_the_system_offers_a_light_and_a_dark_theme() {
             [
                 SettingKey::SyncWithOs,
                 SettingKey::LightTheme,
-                SettingKey::DarkTheme
+                SettingKey::DarkTheme,
+                SettingKey::EditTheme,
+                SettingKey::CreateTheme
             ]
         );
         assert_eq!(
