@@ -19,6 +19,7 @@ use warpui::elements::{
     MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
     ParentOffsetBounds, Radius, SavePosition, Shrinkable, Stack, Text,
 };
+use warpui::elements::{DragAxis, Draggable, DraggableState};
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
@@ -69,7 +70,7 @@ impl ShortcutLabels {
     }
 }
 
-fn tab_position_id(index: usize) -> String {
+pub(crate) fn tab_position_id(index: usize) -> String {
     format!("ml_workspace:tab:{index}")
 }
 const SETTINGS_TAB_POSITION_ID: &str = "ml_workspace:tab:settings";
@@ -86,6 +87,8 @@ pub struct TabSpec {
     pub pinned: bool,
     /// Someone is typing in the chat: "typing…" after the title.
     pub typing: bool,
+    /// Shown under the tab after a moment (M9 step 8a); empty: the title.
+    pub tooltip: String,
 }
 
 /// The mark left of the title.
@@ -110,11 +113,15 @@ pub enum TabBadge {
     Mentions(i64),
 }
 
-/// One chat tab. Its mouse states live here so hover survives re-renders.
+/// One chat tab. Its mouse and drag states live here so hover and a drag survive re-renders
+/// (and move with the tab when it moves).
 pub struct ChatTab {
     pub spec: TabSpec,
     pub(crate) mouse_state: MouseStateHandle,
     pub(crate) close_mouse_state: MouseStateHandle,
+    pub(crate) draggable_state: DraggableState,
+    /// Hovered a moment: the tab's tooltip.
+    pub(crate) tooltip_mouse_state: MouseStateHandle,
 }
 
 impl ChatTab {
@@ -123,6 +130,8 @@ impl ChatTab {
             spec,
             mouse_state: MouseStateHandle::default(),
             close_mouse_state: MouseStateHandle::default(),
+            draggable_state: DraggableState::default(),
+            tooltip_mouse_state: MouseStateHandle::default(),
         }
     }
 }
@@ -131,15 +140,29 @@ impl ChatTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabMenuItem {
     TogglePin,
+    /// One place left or right, within the tab's group (M9 step 8a).
+    MoveLeft,
+    MoveRight,
     Close,
     CloseOthers,
+    CloseToRight,
     Reopen,
 }
 
 #[derive(Default)]
 pub(crate) struct TabMenu {
     pub index: usize,
-    pub mouse_states: [MouseStateHandle; 4],
+    pub mouse_states: [MouseStateHandle; 7],
+}
+
+/// Which of the menu's moves and closes apply to its tab.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct TabMenuOptions {
+    pub pinned: bool,
+    pub left: bool,
+    pub right: bool,
+    /// Unpinned tabs right of it, to close.
+    pub tabs_right: bool,
 }
 
 /// The signed-in account, shown at the right end of the tab bar.
@@ -254,7 +277,8 @@ const STATUS_DOT_SIZE: f32 = 8.;
 pub(crate) struct TabBar<'a> {
     pub tabs: &'a [ChatTab],
     pub active: Option<usize>,
-    pub menu: Option<&'a TabMenu>,
+    /// The open tab menu, and what it offers.
+    pub menu: Option<(&'a TabMenu, TabMenuOptions)>,
     /// While the pointer is on a tab's close button, the tabs of its kind (pinned or not) keep
     /// that tab's width, so after a close the next tab's button slides under the pointer
     /// (Warp's `hover_fixed_width`). Pinned tabs are narrower and grouped on the left, so the
@@ -360,15 +384,11 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
             menu: Some(WorkspaceAction::OpenTabMenu(index)),
             is_last: index == last,
         };
-        let mut element = SavePosition::new(
-            render_tab(tab, &target, Some(index) == active, index == 0, appearance),
-            &target.position_id,
-        )
-        .finish();
-        if let Some(menu) = menu.filter(|menu| menu.index == index) {
+        let mut element = render_tab(tab, &target, Some(index) == active, index == 0, appearance);
+        if let Some((menu, options)) = menu.filter(|(menu, _)| menu.index == index) {
             let mut stack = Stack::new().with_child(element);
             stack.add_positioned_overlay_child(
-                render_tab_menu(menu, tab.spec.pinned, appearance),
+                render_tab_menu(menu, options, appearance),
                 OffsetPositioning::offset_from_parent(
                     vec2f(0., 2.),
                     ParentOffsetBounds::WindowByPosition,
@@ -390,7 +410,22 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
                     TAB_MAX_WIDTH
                 }),
         };
-        row.add_child(Shrinkable::new(1., sized.finish()).finish());
+        // Dragged sideways, the tab swaps places with its neighbours as it passes their
+        // middle (M9 step 8a, as Warp's tabs).
+        let draggable = Draggable::new(tab.draggable_state.clone(), sized.finish())
+            .with_drag_axis(DragAxis::HorizontalOnly)
+            .on_drag(move |ctx, _, rect, _| {
+                ctx.dispatch_typed_action(WorkspaceAction::DragTab { index, rect })
+            })
+            .on_drop(|ctx, _, _, _| ctx.dispatch_typed_action(WorkspaceAction::DropTab))
+            .finish();
+        row.add_child(
+            Shrinkable::new(
+                1.,
+                SavePosition::new(draggable, &target.position_id).finish(),
+            )
+            .finish(),
+        );
     }
     if let Some((tab, shown)) = settings_tab {
         let target = TabTarget {
@@ -761,8 +796,38 @@ fn render_tab(
         Some(menu) => hoverable.on_right_click(move |ctx, _, _| ctx.dispatch_typed_action(menu)),
         None => hoverable,
     };
-    hoverable.with_cursor(Cursor::PointingHand).finish()
+    let tab_element = hoverable.with_cursor(Cursor::PointingHand).finish();
+    // After a moment on the tab, its whole title under it (M9 step 8a): a long one is cut
+    // short in the tab. Not while the tab is dragged.
+    let title = if tab.spec.tooltip.is_empty() {
+        tab.spec.title.clone()
+    } else {
+        tab.spec.tooltip.clone()
+    };
+    let dragging = tab.draggable_state.is_dragging();
+    let tooltip = appearance.ui_builder().tool_tip(title).build().finish();
+    Hoverable::new(tab.tooltip_mouse_state.clone(), move |state| {
+        if !state.is_hovered() || dragging {
+            return tab_element;
+        }
+        let mut stack = Stack::new().with_child(tab_element);
+        stack.add_positioned_overlay_child(
+            tooltip,
+            OffsetPositioning::offset_from_parent(
+                vec2f(0., 4.),
+                ParentOffsetBounds::WindowByPosition,
+                ParentAnchor::BottomLeft,
+                ChildAnchor::TopLeft,
+            ),
+        );
+        stack.finish()
+    })
+    .with_hover_in_delay(TOOLTIP_DELAY)
+    .finish()
 }
+
+/// How long the pointer rests on a tab before its tooltip shows.
+const TOOLTIP_DELAY: std::time::Duration = std::time::Duration::from_millis(700);
 
 fn render_leading(
     leading: TabLeading,
@@ -826,7 +891,11 @@ fn dot(color: ColorU, size: f32) -> Box<dyn Element> {
     .finish()
 }
 
-fn render_tab_menu(menu: &TabMenu, pinned: bool, appearance: &Appearance) -> Box<dyn Element> {
+fn render_tab_menu(
+    menu: &TabMenu,
+    options: TabMenuOptions,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
     let theme = appearance.theme();
     let background = theme.surface_1();
     let text = theme.main_text_color(background).into_solid();
@@ -834,17 +903,33 @@ fn render_tab_menu(menu: &TabMenu, pinned: bool, appearance: &Appearance) -> Box
     let font = appearance.ui_font_family();
     let size = appearance.ui_font_size();
     let index = menu.index;
+    // Warp's tab menu, without what doesn't apply to the tab.
     let items = [
         (
             TabMenuItem::TogglePin,
-            if pinned { "Unpin tab" } else { "Pin tab" },
+            if options.pinned {
+                "Unpin tab"
+            } else {
+                "Pin tab"
+            },
+            true,
         ),
-        (TabMenuItem::Close, "Close tab"),
-        (TabMenuItem::CloseOthers, "Close other tabs"),
-        (TabMenuItem::Reopen, "Reopen closed tab"),
-    ];
+        (TabMenuItem::MoveLeft, "Move tab left", options.left),
+        (TabMenuItem::MoveRight, "Move tab right", options.right),
+        (TabMenuItem::Close, "Close tab", true),
+        (TabMenuItem::CloseOthers, "Close other tabs", true),
+        (
+            TabMenuItem::CloseToRight,
+            "Close tabs to the right",
+            options.tabs_right,
+        ),
+        (TabMenuItem::Reopen, "Reopen closed tab", true),
+    ]
+    .into_iter()
+    .filter(|(_, _, offered)| *offered)
+    .map(|(item, label, _)| (item, label));
     let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    for ((item, label), mouse_state) in items.into_iter().zip(&menu.mouse_states) {
+    for ((item, label), mouse_state) in items.zip(&menu.mouse_states) {
         column.add_child(
             Hoverable::new(mouse_state.clone(), move |state| {
                 let mut container = Container::new(

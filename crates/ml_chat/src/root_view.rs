@@ -1675,6 +1675,16 @@ impl RootView {
                 self.tabs.close_others(index);
                 self.after_tabs_change(ctx);
             }
+            WorkspaceEvent::CloseTabsToRight(index) => {
+                // Edited files are pinned, so their edits stay.
+                self.tabs.close_right(index);
+                self.after_tabs_change(ctx);
+            }
+            WorkspaceEvent::MoveTab { from, to } => {
+                // The workspace moved the tab already; the order is saved with the tabs.
+                self.tabs.move_tab(from, to);
+                self.after_tabs_change(ctx);
+            }
             WorkspaceEvent::TogglePinTab(index) => {
                 self.tabs.toggle_pin(index);
                 self.after_tabs_change(ctx);
@@ -3321,10 +3331,19 @@ fn tab_spec(
                 unread: false,
                 pinned: tab.pinned,
                 typing: false,
+                tooltip: format!("File: {}", file.name),
             };
         }
     };
-    let leading = match crate::chats::channel_icon(store, channel) {
+    let icon = crate::chats::channel_icon(store, channel);
+    let kind = match icon {
+        ChannelIcon::Public => "Public channel".to_owned(),
+        ChannelIcon::Private => "Private channel".to_owned(),
+        ChannelIcon::Archived => "Archived channel".to_owned(),
+        ChannelIcon::Group(members) => format!("Group message, {members} people"),
+        ChannelIcon::Direct(_) => "Direct message".to_owned(),
+    };
+    let leading = match icon {
         ChannelIcon::Public => TabLeading::Icon(Icon::Hash),
         ChannelIcon::Private => TabLeading::Icon(Icon::Lock),
         ChannelIcon::Archived => TabLeading::Icon(Icon::Archive),
@@ -3358,15 +3377,23 @@ fn tab_spec(
     } else {
         TabBadge::None
     };
+    let title = store
+        .channel_name(channel)
+        .unwrap_or_else(|| channel.to_string());
+    let mut tooltip = format!("{title} · {kind}");
+    match unread.mentions {
+        0 => {}
+        1 => tooltip.push_str(" · 1 mention"),
+        many => tooltip.push_str(&format!(" · {many} mentions")),
+    }
     TabSpec {
-        title: store
-            .channel_name(channel)
-            .unwrap_or_else(|| channel.to_string()),
+        title,
         leading,
         badge,
         unread: !active && unread.is_unread(),
         pinned: tab.pinned,
         typing: false,
+        tooltip,
     }
 }
 
@@ -3389,6 +3416,16 @@ fn thread_tab_spec(store: &Store, tab: &Tab, root: &mm_model::PostId, active: bo
     } else {
         TabBadge::None
     };
+    // The tab shows the start of the root post; the tooltip its whole first lines.
+    let tooltip = store.posts.get(root).map_or_else(String::new, |post| {
+        let text: String = post
+            .message
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        let text: String = text.chars().take(TOOLTIP_CHARS).collect();
+        format!("Thread: {text}")
+    });
     TabSpec {
         title,
         leading: TabLeading::Icon(Icon::MessageChatSquare),
@@ -3396,8 +3433,12 @@ fn thread_tab_spec(store: &Store, tab: &Tab, root: &mm_model::PostId, active: bo
         unread: !active && unread,
         pinned: tab.pinned,
         typing: false,
+        tooltip,
     }
 }
+
+/// A thread tab's tooltip shows at most this much of its root post.
+const TOOLTIP_CHARS: usize = 160;
 
 /// What to do with a file from the Files tab once it is on disk.
 /// The menu a picker chooses for (a message attachment's `select` of users or channels).

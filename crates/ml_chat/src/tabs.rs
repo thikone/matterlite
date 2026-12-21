@@ -301,6 +301,57 @@ impl ChatTabs {
         closed
     }
 
+    /// Closes the unpinned tabs right of this one (Warp's "Close tabs to the right"); if the
+    /// active tab was one of them, this one becomes active.
+    pub fn close_right(&mut self, index: usize) -> Vec<ChatKey> {
+        let Some(keep) = self.tabs.get(index).map(|tab| tab.key.clone()) else {
+            return Vec::new();
+        };
+        let active = self.active_key().cloned();
+        let mut closed = Vec::new();
+        let mut at = index + 1;
+        while at < self.tabs.len() {
+            if self.tabs[at].pinned {
+                at += 1;
+            } else {
+                let tab = self.tabs.remove(at);
+                closed.push(tab.key.clone());
+                self.remember_closed(tab);
+            }
+        }
+        match active.and_then(|active| self.position(&active)) {
+            Some(active) => self.active = Some(active),
+            None => {
+                let index = self.position(&keep).expect("kept");
+                self.activate(index);
+            }
+        }
+        closed
+    }
+
+    /// Moves a tab to `to` (dragged, or Move left/right), within its group: pinned tabs stay
+    /// before the others (Warp's `clamp_to_unpinned_region`). The active tab stays active.
+    /// Returns where it went, `None` if it can't move there.
+    pub fn move_tab(&mut self, from: usize, to: usize) -> Option<usize> {
+        if from >= self.tabs.len() || to >= self.tabs.len() || from == to {
+            return None;
+        }
+        let pinned = self.pinned_count();
+        let group = if self.tabs[from].pinned {
+            0..pinned
+        } else {
+            pinned..self.tabs.len()
+        };
+        if !group.contains(&to) {
+            return None;
+        }
+        let active = self.active_key().cloned();
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = active.and_then(|active| self.position(&active));
+        Some(to)
+    }
+
     /// Reopens the most recently closed tab whose chat isn't open already.
     pub fn reopen(&mut self) -> Option<ChatKey> {
         while let Some(tab) = self.closed.pop() {

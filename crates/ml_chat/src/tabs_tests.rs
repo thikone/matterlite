@@ -210,3 +210,47 @@ fn a_kept_tab_is_pinned_without_being_shown() {
     tabs.keep(id("b"));
     assert_eq!(names(&tabs), ["^a", "^f", "b*"]);
 }
+
+#[test]
+fn tabs_move_within_their_group() {
+    let mut tabs = ChatTabs::new(12);
+    for name in ["a", "b", "c", "d"] {
+        tabs.open(id(name));
+    }
+    tabs.toggle_pin(0);
+    tabs.activate(1);
+    assert_eq!(names(&tabs), ["^a", "b*", "c", "d"]);
+    // Dragged right twice: the active tab stays active.
+    assert_eq!(tabs.move_tab(1, 3), Some(3));
+    assert_eq!(names(&tabs), ["^a", "c", "d", "b*"]);
+    // An unpinned tab can't go among the pinned ones, nor a pinned one out.
+    assert_eq!(tabs.move_tab(1, 0), None);
+    assert_eq!(tabs.move_tab(0, 2), None);
+    assert_eq!(tabs.move_tab(3, 3), None);
+    assert_eq!(names(&tabs), ["^a", "c", "d", "b*"]);
+    // The order is saved with the tabs.
+    let saved = ChatTabs::from_json(&tabs.to_json(), 12, |_| true);
+    assert_eq!(names(&saved), ["^a", "c", "d", "b*"]);
+}
+
+#[test]
+fn closing_to_the_right_keeps_the_pinned_tabs() {
+    let mut tabs = ChatTabs::new(12);
+    for name in ["a", "b", "c", "d"] {
+        tabs.open(id(name));
+    }
+    tabs.toggle_pin(3);
+    tabs.activate(3);
+    assert_eq!(names(&tabs), ["^d", "a", "b", "c*"]);
+    let closed = tabs.close_right(1);
+    assert_eq!(closed, [id("b"), id("c")]);
+    // The active tab was closed: the one kept becomes active.
+    assert_eq!(names(&tabs), ["^d", "a*"]);
+    // From a pinned tab: the unpinned ones go, pinned ones stay.
+    tabs.open(id("e"));
+    tabs.activate(0);
+    assert_eq!(tabs.close_right(0), [id("a"), id("e")]);
+    assert_eq!(names(&tabs), ["^d*"]);
+    // Reopen brings them back.
+    assert_eq!(tabs.reopen(), Some(id("e")));
+}

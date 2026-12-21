@@ -69,6 +69,7 @@ fn add_workspace(app: &mut App) -> (ViewHandle<Workspace>, ModelHandle<Events>) 
         unread: false,
         pinned: false,
         typing: false,
+        tooltip: String::new(),
     };
     workspace.update(app, |workspace, ctx| {
         workspace.set_tabs(vec![spec("one"), spec("two")], Some(0), ctx)
@@ -201,5 +202,103 @@ fn the_settings_menu_zooms_and_stays_open() {
             act(&mut app, &workspace, WorkspaceAction::Zoom(Some(false)));
         }
         assert_eq!(zoom(&app), 50);
+    });
+}
+
+fn titles(app: &App, workspace: &ViewHandle<Workspace>) -> Vec<String> {
+    workspace.read(app, |workspace, _| {
+        workspace
+            .tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| {
+                let mut title = tab.spec.title.clone();
+                if tab.spec.pinned {
+                    title.insert(0, '^');
+                }
+                if workspace.active_tab == Some(index) {
+                    title.push('*');
+                }
+                title
+            })
+            .collect()
+    })
+}
+
+#[test]
+fn tabs_move_left_and_right_within_their_group() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (workspace, events) = add_workspace(&mut app);
+        let spec = |title: &str, pinned: bool| TabSpec {
+            title: title.to_owned(),
+            leading: TabLeading::None,
+            badge: TabBadge::None,
+            unread: false,
+            pinned,
+            typing: false,
+            tooltip: String::new(),
+        };
+        workspace.update(&mut app, |workspace, ctx| {
+            workspace.set_tabs(
+                vec![
+                    spec("p", true),
+                    spec("a", false),
+                    spec("b", false),
+                    spec("c", false),
+                ],
+                Some(1),
+                ctx,
+            )
+        });
+        taken(&mut app, &events);
+        // Ctrl+Shift+PgDn: the active tab one place right; it stays the active one.
+        act(&mut app, &workspace, WorkspaceAction::MoveActiveTab(true));
+        assert_eq!(titles(&app, &workspace), ["^p", "b", "a*", "c"]);
+        assert_eq!(
+            taken(&mut app, &events),
+            [WorkspaceEvent::MoveTab { from: 1, to: 2 }]
+        );
+        // Not among the pinned tabs.
+        act(&mut app, &workspace, WorkspaceAction::MoveActiveTab(false));
+        act(&mut app, &workspace, WorkspaceAction::MoveActiveTab(false));
+        assert_eq!(titles(&app, &workspace), ["^p", "a*", "b", "c"]);
+        assert_eq!(
+            taken(&mut app, &events),
+            [WorkspaceEvent::MoveTab { from: 2, to: 1 }]
+        );
+        // The menu offers what applies.
+        workspace.read(&app, |workspace, _| {
+            let options = workspace.menu_options(1);
+            assert!(!options.left && options.right && options.tabs_right && !options.pinned);
+            let options = workspace.menu_options(3);
+            assert!(options.left && !options.right && !options.tabs_right);
+            let options = workspace.menu_options(0);
+            assert!(options.pinned && !options.left && !options.right && options.tabs_right);
+        });
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::TabMenu {
+                index: 3,
+                item: TabMenuItem::MoveLeft,
+            },
+        );
+        assert_eq!(titles(&app, &workspace), ["^p", "a*", "c", "b"]);
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::TabMenu {
+                index: 1,
+                item: TabMenuItem::CloseToRight,
+            },
+        );
+        assert_eq!(
+            taken(&mut app, &events),
+            [
+                WorkspaceEvent::MoveTab { from: 3, to: 2 },
+                WorkspaceEvent::CloseTabsToRight(1)
+            ]
+        );
     });
 }

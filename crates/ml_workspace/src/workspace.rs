@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Modelled on warp-terminal `app/src/workspace/view.rs` @ 5bb7bcc6a (tab bar over a row of tool
-// panel, tab content and right panel; the theme chooser as a panel left of them); the code is
-// new.
+// panel, tab content and right panel; the theme chooser as a panel left of them; the tab drag's
+// swap past a neighbour's middle and the pinned boundary, from `on_tab_drag`,
+// `calculate_updated_tab_index` and `clamp_to_unpinned_region`); the code is new.
 
 //! The window's root view: tab bar, theme chooser (when open), tool panel, chat tab content and
 //! right panel. A Settings tab (M9) can follow the chat tabs; its view comes from the owner.
@@ -105,6 +106,15 @@ pub enum WorkspaceAction {
     },
     /// The pointer left the close button: the tabs size themselves again.
     TabHoverWidthEnd,
+    /// A chat tab is being dragged (M9 step 8a): its index when drawn, and where it is.
+    DragTab {
+        index: usize,
+        rect: pathfinder_geometry::rect::RectF,
+    },
+    /// The dragged tab was let go.
+    DropTab,
+    /// Ctrl+Shift+PgUp/PgDn: the active tab one place left (`false`) or right.
+    MoveActiveTab(bool),
 }
 
 /// A bar under the tab bar about the whole window (the connection), with an optional link.
@@ -135,6 +145,14 @@ pub enum WorkspaceEvent {
     CloseOtherTabs(usize),
     TogglePinTab(usize),
     ReopenClosedTab,
+    /// A tab moved (dragged, or Move left/right; M9 step 8a): the workspace has moved it
+    /// already, the owner moves its chat.
+    MoveTab {
+        from: usize,
+        to: usize,
+    },
+    /// "Close tabs to the right" of this one.
+    CloseTabsToRight(usize),
     /// Ctrl/Cmd+T or the + button: open a chat.
     NewTab,
     /// The banner's link was clicked.
@@ -237,6 +255,35 @@ pub fn init(app: &mut AppContext) {
             "Previous tab".into(),
             WorkspaceAction::ActivatePrevTab,
             "ctrl-shift-tab",
+        )
+        .with_group(group::TABS),
+        // Warp's and the browsers' other keys for the next and previous tab (M9 step 8a).
+        binding(
+            "tabs:next_page",
+            "Next tab (Page Down)".into(),
+            WorkspaceAction::ActivateNextTab,
+            "ctrl-pagedown",
+        )
+        .with_group(group::TABS),
+        binding(
+            "tabs:previous_page",
+            "Previous tab (Page Up)".into(),
+            WorkspaceAction::ActivatePrevTab,
+            "ctrl-pageup",
+        )
+        .with_group(group::TABS),
+        binding(
+            "tabs:move_left",
+            "Move the tab left".into(),
+            WorkspaceAction::MoveActiveTab(false),
+            "ctrl-shift-pageup",
+        )
+        .with_group(group::TABS),
+        binding(
+            "tabs:move_right",
+            "Move the tab right".into(),
+            WorkspaceAction::MoveActiveTab(true),
+            "ctrl-shift-pagedown",
         )
         .with_group(group::TABS),
     ]);
@@ -529,6 +576,7 @@ impl Workspace {
                     unread: false,
                     pinned: false,
                     typing: false,
+                    tooltip: String::new(),
                 })
             },
             |(tab, _)| tab,
@@ -763,6 +811,84 @@ impl Workspace {
     }
 
     /// The next or previous tab; the Settings tab counts as the last one.
+    /// What the tab menu offers for the tab at `index`.
+    fn menu_options(&self, index: usize) -> crate::tab_bar::TabMenuOptions {
+        crate::tab_bar::TabMenuOptions {
+            pinned: self.tabs.get(index).is_some_and(|tab| tab.spec.pinned),
+            left: index > 0 && self.can_move_tab(index, index - 1),
+            right: self.can_move_tab(index, index + 1),
+            tabs_right: self.tabs.iter().skip(index + 1).any(|tab| !tab.spec.pinned),
+        }
+    }
+
+    /// Whether a tab may go from `from` to `to`: both in the tabs, in the same group (pinned
+    /// tabs stay before the others, Warp's `clamp_to_unpinned_region`).
+    pub fn can_move_tab(&self, from: usize, to: usize) -> bool {
+        match (self.tabs.get(from), self.tabs.get(to)) {
+            (Some(a), Some(b)) => from != to && a.spec.pinned == b.spec.pinned,
+            _ => false,
+        }
+    }
+
+    /// Moves a tab one place at a time to `to` (adjacent), its states with it, and tells the
+    /// owner.
+    fn move_tab(&mut self, from: usize, to: usize, ctx: &mut ViewContext<Self>) {
+        if !self.can_move_tab(from, to) || from.abs_diff(to) != 1 {
+            return;
+        }
+        self.tabs.swap(from, to);
+        self.active_tab = self.active_tab.map(|active| match active {
+            active if active == from => to,
+            active if active == to => from,
+            active => active,
+        });
+        self.tab_menu = None;
+        ctx.emit(WorkspaceEvent::MoveTab { from, to });
+        ctx.notify();
+    }
+
+    /// A tab is being dragged: past the middle of a neighbour of its group, the two swap
+    /// (Warp's `on_tab_drag` and `calculate_updated_tab_index`, without the drags between
+    /// windows).
+    fn on_tab_drag(
+        &mut self,
+        index: usize,
+        rect: pathfinder_geometry::rect::RectF,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        // The index was captured when the tab was drawn; after a swap, events can arrive
+        // before the next frame. The dragged tab is the one whose state says so.
+        let current = if self
+            .tabs
+            .get(index)
+            .is_some_and(|tab| tab.draggable_state.is_dragging())
+        {
+            index
+        } else {
+            match self
+                .tabs
+                .iter()
+                .position(|tab| tab.draggable_state.is_dragging())
+            {
+                Some(current) => current,
+                None => return,
+            }
+        };
+        let middle = rect.center().x();
+        let position =
+            |index: usize| ctx.element_position_by_id(crate::tab_bar::tab_position_id(index));
+        let to = if current > 0 && position(current - 1).is_some_and(|left| middle < left.max_x()) {
+            current - 1
+        } else if current + 1 < self.tabs.len()
+            && position(current + 1).is_some_and(|right| middle > right.min_x())
+        {
+            current + 1
+        } else {
+            return;
+        };
+        self.move_tab(current, to, ctx);
+    }
+
     fn step_tab(&mut self, forward: bool, ctx: &mut ViewContext<Self>) {
         let len = self.tabs.len() + usize::from(self.settings.is_some());
         if len == 0 {
@@ -908,7 +1034,10 @@ impl View for Workspace {
                 TabBar {
                     tabs: &self.tabs,
                     active: self.active_tab.filter(|_| !self.is_settings_shown()),
-                    menu: self.tab_menu.as_ref(),
+                    menu: self
+                        .tab_menu
+                        .as_ref()
+                        .map(|menu| (menu, self.menu_options(menu.index))),
                     fixed_tab_width: self.fixed_tab_width,
                     tool_panel_open: self.tool_panel_open,
                     tool_panel_mouse_state: &self.tool_panel_mouse_state,
@@ -1050,12 +1179,36 @@ impl TypedActionView for Workspace {
             WorkspaceAction::TabMenu { index, item } => {
                 self.tab_menu = None;
                 ctx.notify();
-                ctx.emit(match item {
-                    TabMenuItem::TogglePin => WorkspaceEvent::TogglePinTab(index),
-                    TabMenuItem::Close => WorkspaceEvent::CloseTab(index),
-                    TabMenuItem::CloseOthers => WorkspaceEvent::CloseOtherTabs(index),
-                    TabMenuItem::Reopen => WorkspaceEvent::ReopenClosedTab,
-                });
+                match item {
+                    TabMenuItem::MoveLeft => {
+                        if let Some(to) = index.checked_sub(1) {
+                            self.move_tab(index, to, ctx);
+                        }
+                    }
+                    TabMenuItem::MoveRight => self.move_tab(index, index + 1, ctx),
+                    _ => ctx.emit(match item {
+                        TabMenuItem::TogglePin => WorkspaceEvent::TogglePinTab(index),
+                        TabMenuItem::Close => WorkspaceEvent::CloseTab(index),
+                        TabMenuItem::CloseOthers => WorkspaceEvent::CloseOtherTabs(index),
+                        TabMenuItem::CloseToRight => WorkspaceEvent::CloseTabsToRight(index),
+                        TabMenuItem::Reopen => WorkspaceEvent::ReopenClosedTab,
+                        TabMenuItem::MoveLeft | TabMenuItem::MoveRight => return,
+                    }),
+                }
+            }
+            WorkspaceAction::DragTab { index, rect } => self.on_tab_drag(index, rect, ctx),
+            WorkspaceAction::DropTab => ctx.notify(),
+            WorkspaceAction::MoveActiveTab(right) => {
+                if let Some(index) = self.active_tab.filter(|_| !self.is_settings_shown()) {
+                    let to = if right {
+                        Some(index + 1)
+                    } else {
+                        index.checked_sub(1)
+                    };
+                    if let Some(to) = to {
+                        self.move_tab(index, to, ctx);
+                    }
+                }
             }
             WorkspaceAction::OpenAccountMenu => ctx.emit(WorkspaceEvent::AccountMenu),
             WorkspaceAction::CloseAccountMenu => {
