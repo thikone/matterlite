@@ -88,6 +88,8 @@ pub enum SettingsPage {
     About,
     /// The Mattermost account's settings (M9 step 3), saved to the server.
     Profile,
+    /// M9 step 7d.
+    Security,
     Display,
     Sidebar,
     AccountNotifications,
@@ -109,6 +111,7 @@ impl SettingsPage {
             Self::Storage => "Storage",
             Self::About => "About",
             Self::Profile => "Profile",
+            Self::Security => "Security",
             Self::Display => "Display",
             Self::Sidebar => "Sidebar",
             Self::AccountNotifications => "Notifications",
@@ -121,6 +124,7 @@ impl SettingsPage {
         matches!(
             self,
             Self::Profile
+                | Self::Security
                 | Self::Display
                 | Self::Sidebar
                 | Self::AccountNotifications
@@ -180,6 +184,15 @@ pub enum SettingKey {
     Email,
     ProfilePicture,
     RemovePicture,
+    // Security (M9 step 7d).
+    SecurityNotice,
+    Password,
+    Mfa,
+    CreateToken,
+    /// A personal access token, by its place in the list.
+    AccessToken(u8),
+    /// A signed-in session, by its place in the list.
+    UserSession(u8),
     SenseEnabled,
     NewChats,
     ApplyToAll,
@@ -334,6 +347,12 @@ pub enum Effect {
     ChangeEmail,
     /// Pick an image for the profile picture.
     ChooseProfileImage,
+    /// The password form (M9 step 7d).
+    ChangePassword,
+    /// The MFA form: the secret's QR code (asked for) and the code.
+    SetUpMfa,
+    /// The form for a new token's description.
+    CreateToken,
 }
 
 /// The settings that match `query` on `page`, by section; all of them for an empty query.
@@ -573,6 +592,7 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
         SettingsPage::OfflineSync => crate::settings_sync::offline_page(app),
         SettingsPage::Storage => crate::settings_storage::storage_page(app),
         SettingsPage::Profile => crate::settings_profile::profile_page(app),
+        SettingsPage::Security => crate::settings_security::security_page(app),
         SettingsPage::Display => crate::settings_account::display_page(app),
         SettingsPage::Sidebar => crate::settings_account::sidebar_page(app),
         SettingsPage::AccountNotifications => crate::settings_account::notifications_page(app),
@@ -1158,6 +1178,9 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
     }
     if crate::settings_profile::is_profile_key(key) {
         return crate::settings_profile::apply(key, change, app);
+    }
+    if crate::settings_security::is_security_key(key) {
+        return crate::settings_security::apply(key, change, app);
     }
     if crate::settings_account::apply(key, change, app)
         || crate::settings_sync::apply(key, change, app)

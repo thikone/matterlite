@@ -243,6 +243,8 @@ pub enum SessionEvent {
     StateChanged,
     /// The shown account's disk use was measured ([`Session::storage`]).
     StorageMeasured,
+    /// The shown account's sessions, tokens or MFA setup changed ([`Session::security`]).
+    SecurityChanged,
     /// The shown account's cache is about to be deleted: views close their readers of it.
     CacheClosing,
     /// A new post gives me a desktop notification (`RootView` shows it), in this account,
@@ -513,6 +515,23 @@ pub struct Session {
     focus: HashMap<ChannelId, crate::outline::TopicFocus>,
     /// The last measured disk use, by account (Settings → Storage).
     storage: Option<(String, mm_cache::StorageUsage)>,
+    /// The Security page's data, by account (M9 step 7d).
+    security: Option<(String, Security)>,
+}
+
+/// What the Security page shows of an account (M9 step 7d), as the engine last reported it.
+#[derive(Clone, Debug, Default)]
+pub struct Security {
+    /// My sessions; `None` until listed.
+    pub sessions: Option<Vec<mm_model::UserSession>>,
+    /// My personal access tokens: `None` until listed, `Some(None)` when not allowed.
+    pub tokens: Option<Option<Vec<mm_model::UserAccessToken>>>,
+    /// A new MFA secret waiting for its code.
+    pub mfa_secret: Option<mm_model::MfaSecret>,
+    /// A token just created, shown once.
+    pub created: Option<mm_model::CreatedAccessToken>,
+    /// What the last change did ("Your password was changed.").
+    pub notice: Option<String>,
 }
 
 impl Session {
@@ -528,7 +547,58 @@ impl Session {
             generation: 0,
             focus: HashMap::new(),
             storage: None,
+            security: None,
         }
+    }
+
+    /// The shown account's Security page data ([`Session::load_security`]).
+    pub fn security(&self) -> Option<&Security> {
+        let active = self.active()?;
+        self.security
+            .as_ref()
+            .filter(|(account, _)| *account == active.account_id)
+            .map(|(_, security)| security)
+    }
+
+    /// Lists the shown account's sessions and tokens again; a secret or a new token shown
+    /// before is forgotten. [`SessionEvent::SecurityChanged`] says when they arrive.
+    pub fn load_security(&mut self, ctx: &mut ModelContext<Self>) {
+        let Some(active) = self.active() else {
+            return;
+        };
+        let account = active.account_id.clone();
+        active.engine.send(Command::LoadSecurity);
+        let keep = self
+            .security
+            .take()
+            .filter(|(of, _)| *of == account)
+            .map(|(_, security)| Security {
+                sessions: security.sessions,
+                tokens: security.tokens,
+                ..Security::default()
+            })
+            .unwrap_or_default();
+        self.security = Some((account, keep));
+        ctx.emit(SessionEvent::SecurityChanged);
+    }
+
+    /// Forgets the MFA secret, the new token's text and the notice (the form closed).
+    pub fn clear_security_secrets(&mut self, ctx: &mut ModelContext<Self>) {
+        if let Some((_, security)) = &mut self.security {
+            security.mfa_secret = None;
+            security.created = None;
+            security.notice = None;
+            ctx.emit(SessionEvent::SecurityChanged);
+        }
+    }
+
+    /// The shown account's security data, to change it.
+    fn security_mut(&mut self) -> Option<&mut Security> {
+        let account = self.active()?.account_id.clone();
+        if self.security.as_ref().is_none_or(|(of, _)| *of != account) {
+            self.security = Some((account, Security::default()));
+        }
+        self.security.as_mut().map(|(_, security)| security)
     }
 
     /// The shown account's disk use, as last measured ([`Session::measure_storage`]).
@@ -1637,6 +1707,37 @@ impl Session {
                 self.end(generation, signed_out, ctx);
             }
             Event::StorageChanged => self.measure_storage(ctx),
+            Event::Sessions(sessions) => {
+                if let Some(security) = self.security_mut() {
+                    security.sessions = Some(sessions);
+                }
+                ctx.emit(SessionEvent::SecurityChanged);
+            }
+            Event::AccessTokens(tokens) => {
+                if let Some(security) = self.security_mut() {
+                    security.tokens = Some(tokens);
+                }
+                ctx.emit(SessionEvent::SecurityChanged);
+            }
+            Event::MfaSecret(secret) => {
+                if let Some(security) = self.security_mut() {
+                    security.mfa_secret = Some(secret);
+                }
+                ctx.emit(SessionEvent::SecurityChanged);
+            }
+            Event::AccessTokenCreated(token) => {
+                if let Some(security) = self.security_mut() {
+                    security.created = Some(token);
+                }
+                ctx.emit(SessionEvent::SecurityChanged);
+            }
+            Event::SecurityDone(notice) => {
+                if let Some(security) = self.security_mut() {
+                    security.notice = Some(notice);
+                    security.mfa_secret = None;
+                }
+                ctx.emit(SessionEvent::SecurityChanged);
+            }
             Event::Error(message) => {
                 log::warn!("engine: {message}");
                 active.last_error = Some(message.clone());

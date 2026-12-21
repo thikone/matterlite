@@ -1718,3 +1718,91 @@ async fn profile_changes_and_the_picture_reach_the_store() {
     );
     engine.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn security_lists_and_changes() {
+    let server = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/users/me/sessions"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "s1", "token": "", "last_activity_at": 5, "props": {"browser": "Chrome/120"}},
+            {"id": "s2", "token": "", "props": {"type": "UserAccessToken"}}
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/users/me/tokens"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"id": "t1", "user_id": ALICE, "description": "CI", "is_active": true}
+        ])))
+        .mount(&server)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/users/me/tokens"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!(
+            {"id": "t2", "token": "new-token-text", "user_id": ALICE, "description": "bot"}
+        )))
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/users/me/password"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "OK"})))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+
+    engine.send(Command::LoadSecurity);
+    let events = until(&engine, |event| matches!(event, Event::AccessTokens(_))).await;
+    // A token's own session is left out: the token list shows it.
+    let sessions = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Sessions(sessions) => Some(sessions.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        sessions.iter().map(|s| s.id.as_str()).collect::<Vec<_>>(),
+        ["s1"]
+    );
+    assert!(matches!(
+        events.last(),
+        Some(Event::AccessTokens(Some(tokens))) if tokens[0].description == "CI"
+    ));
+
+    engine.send(Command::CreateAccessToken(" bot ".into()));
+    let events = until(&engine, |event| {
+        matches!(event, Event::AccessTokenCreated(_))
+    })
+    .await;
+    assert!(matches!(
+        events.last(),
+        Some(Event::AccessTokenCreated(token)) if token.token.expose() == "new-token-text"
+    ));
+    let requests = server.received_requests().await.unwrap();
+    let create = requests
+        .iter()
+        .find(|r| r.method.as_str() == "POST" && r.url.path() == "/api/v4/users/me/tokens")
+        .unwrap();
+    let body: Value = serde_json::from_slice(&create.body).unwrap();
+    assert_eq!(body, json!({"description": "bot"}));
+
+    engine.send(Command::ChangePassword {
+        current: "old".into(),
+        new: "new-password".into(),
+    });
+    until(&engine, |event| matches!(event, Event::SecurityDone(_))).await;
+    let requests = server.received_requests().await.unwrap();
+    let change = requests
+        .iter()
+        .find(|r| r.url.path() == "/api/v4/users/me/password")
+        .unwrap();
+    let body: Value = serde_json::from_slice(&change.body).unwrap();
+    assert_eq!(
+        body,
+        json!({"current_password": "old", "new_password": "new-password"})
+    );
+    engine.shutdown();
+}

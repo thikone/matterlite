@@ -24,13 +24,26 @@ use crate::server_url::ServerUrl;
 /// for small JSON answers).
 pub const TRANSFER_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-/// `MatterLite/<version> (<os>)`.
+/// `MatterLite/<version> (<system>)`, the system as browsers name it, so the server can tell
+/// the operating system of a session (its sessions list, M9 step 7d); it doesn't know the
+/// name MatterLite.
 pub fn default_user_agent() -> String {
     format!(
         "MatterLite/{} ({})",
         env!("CARGO_PKG_VERSION"),
-        std::env::consts::OS
+        user_agent_system()
     )
+}
+
+fn user_agent_system() -> &'static str {
+    match (std::env::consts::OS, std::env::consts::ARCH) {
+        ("windows", "aarch64") => "Windows NT 10.0; ARM64",
+        ("windows", _) => "Windows NT 10.0; Win64; x64",
+        ("macos", _) => "Macintosh; Intel Mac OS X 10_15_7",
+        ("linux", "aarch64") => "X11; Linux aarch64",
+        ("linux", _) => "X11; Linux x86_64",
+        (os, _) => os,
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -330,6 +343,79 @@ impl Client {
     /// `DELETE /users/me/image`: back to the picture with my initials.
     pub async fn delete_my_image(&self) -> Result<(), ApiError> {
         self.empty(self.delete(&["users", "me", "image"])).await
+    }
+
+    // Security (M9 step 7d).
+
+    /// `PUT /users/me/password`. With `ServiceSettings.TerminateSessionsOnPasswordChange`
+    /// the server signs out my other sessions.
+    pub async fn update_password(&self, current: &str, new: &str) -> Result<(), ApiError> {
+        self.empty(
+            self.put(&["users", "me", "password"])
+                .json(&serde_json::json!({ "current_password": current, "new_password": new })),
+        )
+        .await
+    }
+
+    /// `POST /users/me/mfa/generate`: a new secret, active once a code from it is confirmed.
+    pub async fn generate_mfa_secret(&self) -> Result<mm_model::MfaSecret, ApiError> {
+        self.json(self.post(&["users", "me", "mfa", "generate"]))
+            .await
+    }
+
+    /// `PUT /users/me/mfa`: turns MFA on (with a code from the secret) or off.
+    pub async fn set_mfa(&self, activate: bool, code: &str) -> Result<(), ApiError> {
+        let body = if activate {
+            serde_json::json!({ "activate": true, "code": code })
+        } else {
+            serde_json::json!({ "activate": false })
+        };
+        self.empty(self.put(&["users", "me", "mfa"]).json(&body))
+            .await
+    }
+
+    /// `GET /users/me/sessions`.
+    pub async fn my_sessions(&self) -> Result<Vec<mm_model::UserSession>, ApiError> {
+        self.json(self.get(&["users", "me", "sessions"])).await
+    }
+
+    /// `POST /users/me/sessions/revoke`: signs a session out.
+    pub async fn revoke_session(&self, session_id: &str) -> Result<(), ApiError> {
+        self.empty(
+            self.post(&["users", "me", "sessions", "revoke"])
+                .json(&serde_json::json!({ "session_id": session_id })),
+        )
+        .await
+    }
+
+    /// `GET /users/me/tokens`: my personal access tokens, without their text.
+    pub async fn my_access_tokens(&self) -> Result<Vec<mm_model::UserAccessToken>, ApiError> {
+        self.json(
+            self.get(&["users", "me", "tokens"])
+                .query(&[("per_page", "200")]),
+        )
+        .await
+    }
+
+    /// `POST /users/me/tokens`: a new token; its text is in this answer only.
+    pub async fn create_access_token(
+        &self,
+        description: &str,
+    ) -> Result<mm_model::CreatedAccessToken, ApiError> {
+        self.json(
+            self.post(&["users", "me", "tokens"])
+                .json(&serde_json::json!({ "description": description })),
+        )
+        .await
+    }
+
+    /// `POST /users/tokens/revoke`.
+    pub async fn revoke_access_token(&self, token_id: &str) -> Result<(), ApiError> {
+        self.empty(
+            self.post(&["users", "tokens", "revoke"])
+                .json(&serde_json::json!({ "token_id": token_id })),
+        )
+        .await
     }
 
     /// `POST /notifications/test`: the server's system bot sends me a direct message that

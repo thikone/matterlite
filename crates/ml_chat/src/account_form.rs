@@ -66,6 +66,8 @@ pub struct AccountForm {
     labels: Vec<&'static str>,
     fields: Vec<ViewHandle<EditorView>>,
     error: Option<String>,
+    /// A picture above the fields, by its raw asset id (the MFA secret's QR code).
+    image: Option<String>,
     submit: button::Button,
     cancel: button::Button,
 }
@@ -118,6 +120,7 @@ impl AccountForm {
             labels,
             fields,
             error: None,
+            image: None,
             submit: button::Button::default(),
             cancel: button::Button::default(),
         }
@@ -128,6 +131,21 @@ impl AccountForm {
         if let Some(field) = self.fields.first() {
             ctx.focus(field);
         }
+    }
+
+    pub fn set_note(&mut self, note: impl Into<String>, ctx: &mut ViewContext<Self>) {
+        self.note = note.into();
+        ctx.notify();
+    }
+
+    /// A picture above the fields: a raw asset already in the asset cache.
+    pub fn set_image(&mut self, asset_id: Option<String>, ctx: &mut ViewContext<Self>) {
+        self.image = asset_id;
+        ctx.notify();
+    }
+
+    pub fn image(&self) -> Option<&str> {
+        self.image.as_deref()
     }
 
     /// What's wrong, under the fields (`None`: nothing).
@@ -207,6 +225,23 @@ impl View for AccountForm {
                         .finish(),
                 )
                 .with_margin_top(4.)
+                .finish(),
+            );
+        }
+        if let Some(id) = &self.image {
+            use warpui::assets::asset_cache::AssetSource;
+            use warpui::elements::{CacheOption, ConstrainedBox, Image};
+            column.add_child(
+                Container::new(
+                    ConstrainedBox::new(
+                        Image::new(AssetSource::Raw { id: id.clone() }, CacheOption::BySize)
+                            .finish(),
+                    )
+                    .with_width(180.)
+                    .with_height(180.)
+                    .finish(),
+                )
+                .with_margin_top(10.)
                 .finish(),
             );
         }

@@ -48,6 +48,7 @@ mod settings_account;
 mod settings_files;
 pub mod settings_pages;
 mod settings_profile;
+mod settings_security;
 mod settings_shortcuts;
 mod settings_storage;
 mod settings_sync;

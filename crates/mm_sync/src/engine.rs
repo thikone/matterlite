@@ -1872,6 +1872,65 @@ impl Engine {
                     }
                 }
             }
+            Command::LoadSecurity => self.load_security().await,
+            Command::ChangePassword { current, new } => {
+                self.limiter.acquire().await;
+                match self.client.update_password(&current, &new).await {
+                    Ok(()) => {
+                        self.emit(Event::SecurityDone("Your password was changed.".into()))
+                            .await;
+                        self.load_security().await;
+                    }
+                    Err(error) => self.request_failed("Changing your password", &error).await,
+                }
+            }
+            Command::GenerateMfa => {
+                self.limiter.acquire().await;
+                match self.client.generate_mfa_secret().await {
+                    Ok(secret) => self.emit(Event::MfaSecret(secret)).await,
+                    Err(error) => self.request_failed("Setting up MFA", &error).await,
+                }
+            }
+            Command::SetMfa { activate, code } => {
+                self.limiter.acquire().await;
+                match self.client.set_mfa(activate, code.trim()).await {
+                    Ok(()) => {
+                        self.refresh_me().await;
+                        let done = if activate {
+                            "Multi-factor authentication is on."
+                        } else {
+                            "Multi-factor authentication is off."
+                        };
+                        self.emit(Event::SecurityDone(done.into())).await;
+                    }
+                    Err(error) if activate => self.request_failed("Turning MFA on", &error).await,
+                    Err(error) => self.request_failed("Turning MFA off", &error).await,
+                }
+            }
+            Command::RevokeSession(id) => {
+                self.limiter.acquire().await;
+                match self.client.revoke_session(&id).await {
+                    Ok(()) => self.load_security().await,
+                    Err(error) => self.request_failed("Signing the session out", &error).await,
+                }
+            }
+            Command::CreateAccessToken(description) => {
+                self.limiter.acquire().await;
+                match self.client.create_access_token(description.trim()).await {
+                    Ok(token) => {
+                        self.emit(Event::AccessTokenCreated(token)).await;
+                        self.load_security().await;
+                    }
+                    Err(error) => self.request_failed("Creating the token", &error).await,
+                }
+            }
+            Command::RevokeAccessToken(id) => {
+                self.limiter.acquire().await;
+                match self.client.revoke_access_token(&id).await {
+                    Ok(()) => self.load_security().await,
+                    Err(error) => self.request_failed("Revoking the token", &error).await,
+                }
+            }
             Command::RemoveProfileImage => {
                 self.limiter.acquire().await;
                 match self.client.delete_my_image().await {
@@ -2269,6 +2328,42 @@ impl Engine {
 
     /// My notification settings, shown at once and saved (the server replaces the whole set,
     /// so all of them go); put back as they were if the server refuses.
+    /// My sessions and, where the server allows them, my personal access tokens.
+    async fn load_security(&mut self) {
+        self.limiter.acquire().await;
+        match self.client.my_sessions().await {
+            Ok(sessions) => {
+                let sessions = sessions
+                    .into_iter()
+                    .filter(|session| !session.is_access_token())
+                    .collect();
+                self.emit(Event::Sessions(sessions)).await;
+            }
+            Err(error) => self.request_failed("Listing your sessions", &error).await,
+        }
+        let enabled = self
+            .store
+            .read()
+            .expect("store lock")
+            .config
+            .get("EnableUserAccessTokens")
+            == Some("true");
+        if !enabled {
+            self.emit(Event::AccessTokens(None)).await;
+            return;
+        }
+        self.limiter.acquire().await;
+        match self.client.my_access_tokens().await {
+            Ok(tokens) => self.emit(Event::AccessTokens(Some(tokens))).await,
+            // Without the permission to make tokens the list is refused: not offered.
+            Err(error) if error.status() == Some(403) => self.emit(Event::AccessTokens(None)).await,
+            Err(error) => {
+                self.request_failed("Listing your access tokens", &error)
+                    .await
+            }
+        }
+    }
+
     /// The store takes my user as the server has it now.
     async fn update_me(&mut self, user: mm_model::User) {
         let deltas = self

@@ -101,6 +101,17 @@ pub(crate) fn init(app: &mut AppContext) {
 /// A text setting's field.
 const TEXT_FIELD_WIDTH: f32 = 320.;
 
+/// What the form in place of the page is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum FormKind {
+    Email,
+    Password,
+    Mfa,
+    Token,
+    /// A new token's text, shown once.
+    NewToken,
+}
+
 pub struct SettingsView {
     page: SettingsPage,
     search: ViewHandle<SearchBarView>,
@@ -122,8 +133,10 @@ pub struct SettingsView {
     confirm: Option<SettingKey>,
     /// The language model's setup, in place of the page.
     llm_editor: Option<ViewHandle<LlmEditor>>,
-    /// A form in place of the page (M9 step 7c: the new email).
-    account_form: Option<ViewHandle<AccountForm>>,
+    /// A form in place of the page (M9 steps 7c, 7d), and what it is for.
+    account_form: Option<(FormKind, ViewHandle<AccountForm>)>,
+    /// Counts QR codes shown, for their asset ids.
+    qr_codes: usize,
     /// The text settings' fields (`settings_account::TEXT_KEYS`).
     text_fields: HashMap<SettingKey, ViewHandle<EditorView>>,
     /// The Keyboard shortcuts page.
@@ -192,6 +205,7 @@ impl SettingsView {
                 // Offline & sync shows the background sync's progress.
                 SessionEvent::StatusChanged if me.page == SettingsPage::OfflineSync => ctx.notify(),
                 SessionEvent::StorageMeasured if me.page == SettingsPage::Storage => ctx.notify(),
+                SessionEvent::SecurityChanged => me.on_security_changed(ctx),
                 SessionEvent::StatusChanged if me.page.is_account() => {
                     me.sync_text_fields(false, ctx);
                     ctx.notify()
@@ -271,6 +285,7 @@ impl SettingsView {
             confirm: None,
             llm_editor: None,
             account_form: None,
+            qr_codes: 0,
             text_fields,
             shortcuts: ShortcutsPage {
                 rows: ml_workspace::keybindings::shortcuts(ctx)
@@ -340,45 +355,181 @@ impl SettingsView {
         }
     }
 
-    /// The form for a new email and the current password, in place of the page (M9 step 7c).
-    /// It closes once the change is sent; the server's answer shows as the row's email, or as
-    /// an error.
-    fn open_email_form(&mut self, ctx: &mut ViewContext<Self>) {
-        let form = ctx.add_typed_action_view(|ctx| {
-            AccountForm::new(
-                "Change your email",
-                "Mattermost asks for your current password to change the email. If the \
-                 server verifies emails, it sends a message to the new address first.",
-                "Change email",
-                vec![
-                    Field::text("New email", ""),
-                    Field::password("Current password"),
-                ],
-                ctx,
-            )
-        });
-        ctx.subscribe_to_view(&form, |me, form, event, ctx| match event {
-            AccountFormEvent::Submit(texts) => {
-                match crate::settings_profile::submit_email(texts, ctx) {
-                    Ok(()) => {
-                        me.account_form = None;
-                        ctx.focus_self();
-                    }
+    /// A form in place of the page (M9 steps 7c, 7d). It closes once its change is sent; the
+    /// server's answer shows on the page, or as an error.
+    fn open_form(
+        &mut self,
+        kind: FormKind,
+        title: &'static str,
+        note: String,
+        action: &'static str,
+        fields: Vec<Field>,
+        ctx: &mut ViewContext<Self>,
+    ) -> ViewHandle<AccountForm> {
+        let form =
+            ctx.add_typed_action_view(|ctx| AccountForm::new(title, note, action, fields, ctx));
+        ctx.subscribe_to_view(&form, move |me, form, event, ctx| {
+            match event {
+                AccountFormEvent::Submit(texts) => match me.submit_form(kind, texts, ctx) {
+                    Ok(()) => me.close_form(ctx),
                     Err(problem) => {
                         form.update(ctx, |form, ctx| form.set_error(Some(problem), ctx))
                     }
-                }
-                ctx.notify();
+                },
+                AccountFormEvent::Cancel => me.close_form(ctx),
             }
-            AccountFormEvent::Cancel => {
-                me.account_form = None;
-                ctx.focus_self();
-                ctx.notify();
-            }
+            ctx.notify();
         });
         form.update(ctx, |form, ctx| form.focus(ctx));
-        self.account_form = Some(form);
+        self.account_form = Some((kind, form.clone()));
         ctx.notify();
+        form
+    }
+
+    fn close_form(&mut self, ctx: &mut ViewContext<Self>) {
+        if let Some((kind, _)) = self.account_form.take()
+            && matches!(kind, FormKind::Mfa | FormKind::NewToken)
+            && ctx.has_singleton_model::<Session>()
+        {
+            // The secret and the token's text are forgotten with the form.
+            Session::handle(ctx).update(ctx, |session, ctx| session.clear_security_secrets(ctx));
+        }
+        ctx.focus_self();
+        ctx.notify();
+    }
+
+    /// What a form's texts do: sent, or what's wrong.
+    fn submit_form(
+        &mut self,
+        kind: FormKind,
+        texts: &[String],
+        ctx: &mut ViewContext<Self>,
+    ) -> Result<(), String> {
+        if kind == FormKind::Email {
+            return crate::settings_profile::submit_email(texts, ctx);
+        }
+        if kind == FormKind::NewToken {
+            if let Some(token) = texts.first() {
+                ctx.clipboard()
+                    .write(warpui::clipboard::ClipboardContent::plain_text(
+                        token.clone(),
+                    ));
+            }
+            return Ok(());
+        }
+        let (session, ready) =
+            crate::settings_account::account(ctx).ok_or_else(|| "Not signed in.".to_owned())?;
+        if !ready {
+            return Err("Offline: it can't be saved now.".to_owned());
+        }
+        let command = match kind {
+            FormKind::Password => {
+                let store = session
+                    .store()
+                    .and_then(|store| store.read().ok())
+                    .ok_or_else(|| "Not signed in.".to_owned())?;
+                crate::settings_security::password_command(texts, &store)?
+            }
+            FormKind::Mfa => crate::settings_security::mfa_command(texts)?,
+            FormKind::Token => crate::settings_security::token_command(texts)?,
+            FormKind::Email | FormKind::NewToken => return Ok(()),
+        };
+        session.send(command);
+        Ok(())
+    }
+
+    /// The form for a new email and the current password (M9 step 7c).
+    fn open_email_form(&mut self, ctx: &mut ViewContext<Self>) {
+        self.open_form(
+            FormKind::Email,
+            "Change your email",
+            "Mattermost asks for your current password to change the email. If the server \
+             verifies emails, it sends a message to the new address first."
+                .to_owned(),
+            "Change email",
+            vec![
+                Field::text("New email", ""),
+                Field::password("Current password"),
+            ],
+            ctx,
+        );
+    }
+
+    /// The Security page's lists or secrets changed: the page shows them, the MFA form gets
+    /// its QR code, and a new token's text gets a form of its own.
+    fn on_security_changed(&mut self, ctx: &mut ViewContext<Self>) {
+        ctx.notify();
+        let Some(security) = Session::as_ref(ctx).security().cloned() else {
+            return;
+        };
+        match &self.account_form {
+            Some((FormKind::Mfa, form)) => {
+                if let Some(secret) = &security.mfa_secret
+                    && form.as_ref(ctx).image().is_none()
+                {
+                    let form = form.clone();
+                    self.show_mfa_secret(&form, secret, ctx);
+                }
+            }
+            None | Some((FormKind::Token, _)) => {
+                if let Some(created) = &security.created {
+                    let token = created.token.expose().to_owned();
+                    self.open_form(
+                        FormKind::NewToken,
+                        "Your new token",
+                        format!(
+                            "\"{}\" is ready. Copy it now: it isn't shown again. Revoke it \
+                             here when it is no longer needed.",
+                            created.description
+                        ),
+                        "Copy and close",
+                        vec![Field::text("Token", token)],
+                        ctx,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The new MFA secret in the form: its QR code, and the key to type in.
+    fn show_mfa_secret(
+        &mut self,
+        form: &ViewHandle<AccountForm>,
+        secret: &mm_model::MfaSecret,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        use base64::Engine as _;
+        self.qr_codes += 1;
+        let id = format!("mfa-qr-{}", self.qr_codes);
+        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(&secret.qr_code) {
+            warpui::assets::asset_cache::AssetCache::handle(ctx).update(ctx, |cache, ctx| {
+                cache.insert_raw_asset_bytes::<warpui::image_cache::ImageType>(
+                    id.clone(),
+                    &bytes,
+                    ctx,
+                )
+            });
+        }
+        let key: Vec<String> = secret
+            .secret
+            .chars()
+            .collect::<Vec<_>>()
+            .chunks(4)
+            .map(|chunk| chunk.iter().collect())
+            .collect();
+        form.update(ctx, |form, ctx| {
+            form.set_image(Some(id), ctx);
+            form.set_note(
+                format!(
+                    "Scan the code with an authenticator app (Google Authenticator, Microsoft \
+                     Authenticator, 1Password…), or type this key into it: {}. Then enter \
+                     the 6-digit code it shows.",
+                    key.join(" ")
+                ),
+                ctx,
+            );
+        });
     }
 
     /// The language model's setup, in place of the page; saved to the settings and secure
@@ -417,7 +568,12 @@ impl SettingsView {
             self.confirm_prune = None;
             self.confirm = None;
             self.llm_editor = None;
-            self.account_form = None;
+            if self.account_form.is_some() {
+                self.close_form(ctx);
+            }
+            if page == SettingsPage::Security && ctx.has_singleton_model::<Session>() {
+                Session::handle(ctx).update(ctx, |session, ctx| session.load_security(ctx));
+            }
             if page == SettingsPage::Storage && ctx.has_singleton_model::<Session>() {
                 Session::handle(ctx).update(ctx, |session, ctx| session.measure_storage(ctx));
             }
@@ -555,6 +711,7 @@ impl SettingsView {
         if self.confirm == Some(key)
             && let Some(label) = crate::settings_storage::confirm_label(key, app)
                 .or_else(|| crate::settings_themes::confirm_label(key))
+                .or_else(|| crate::settings_security::confirm_label(key))
         {
             return Flex::row()
                 .with_spacing(8.)
@@ -761,7 +918,7 @@ impl SettingsView {
             .or_else(|| {
                 self.account_form
                     .as_ref()
-                    .map(|form| ChildView::new(form).finish())
+                    .map(|(_, form)| ChildView::new(form).finish())
             });
         if let Some(form) = form {
             return Container::new(
@@ -906,6 +1063,7 @@ impl TypedActionView for SettingsView {
                 {
                     crate::settings_storage::confirmed(key, ctx);
                     crate::settings_themes::confirmed(key, ctx);
+                    crate::settings_security::confirmed(key, ctx);
                 }
                 ctx.notify();
             }
@@ -953,6 +1111,45 @@ impl TypedActionView for SettingsView {
                         self.confirm_prune = Some((index, messages))
                     }
                     Some(Effect::ChangeEmail) => self.open_email_form(ctx),
+                    Some(Effect::ChangePassword) => {
+                        let rules = Session::as_ref(ctx)
+                            .store()
+                            .and_then(|store| store.read().ok())
+                            .map(|store| crate::settings_security::password_rules(&store))
+                            .unwrap_or_default();
+                        self.open_form(
+                            FormKind::Password,
+                            "Change your password",
+                            rules,
+                            "Change password",
+                            vec![
+                                Field::password("Current password"),
+                                Field::password("New password"),
+                                Field::password("New password again"),
+                            ],
+                            ctx,
+                        );
+                    }
+                    Some(Effect::SetUpMfa) => {
+                        self.open_form(
+                            FormKind::Mfa,
+                            "Set up multi-factor authentication",
+                            "Getting a new secret from the server\u{2026}".to_owned(),
+                            "Turn on",
+                            vec![Field::text("Code", "")],
+                            ctx,
+                        );
+                    }
+                    Some(Effect::CreateToken) => {
+                        self.open_form(
+                            FormKind::Token,
+                            "Create a personal access token",
+                            "Name it after what will use it.".to_owned(),
+                            "Create token",
+                            vec![Field::text("Description", "")],
+                            ctx,
+                        );
+                    }
                     Some(Effect::ChooseProfileImage) => {
                         ctx.open_file_picker(
                             |result, ctx| match result {

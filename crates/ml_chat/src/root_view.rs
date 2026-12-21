@@ -2319,9 +2319,13 @@ impl RootView {
         }
         self.after_tabs_change(ctx);
         self.restore_panel(ctx);
-        // Back where the user left off, with the keyboard in the chat.
+        // Back where the user left off, with the keyboard in the chat; without a chat, in the
+        // workspace, so its shortcuts (Ctrl+K, Ctrl+,) work (the window focuses the root view
+        // when it opens, M9 step 7d).
         if self.tabs.active_key().is_some() {
             self.focus_chat(ctx);
+        } else if let Some(workspace) = self.workspace.clone() {
+            ctx.focus(&workspace);
         }
     }
 

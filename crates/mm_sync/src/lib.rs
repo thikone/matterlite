@@ -449,6 +449,26 @@ pub enum Command {
     SetProfileImage(std::path::PathBuf),
     /// My profile picture back to the one with my initials.
     RemoveProfileImage,
+    /// My sessions and personal access tokens, for the Security page (M9 step 7d); answered
+    /// with [`Event::Sessions`] and [`Event::AccessTokens`].
+    LoadSecurity,
+    /// Changes my password; [`Event::SecurityDone`] when it is changed.
+    ChangePassword {
+        current: String,
+        new: String,
+    },
+    /// A new MFA secret: [`Event::MfaSecret`].
+    GenerateMfa,
+    /// Turns MFA on with a code from the new secret, or off (`code` unused).
+    SetMfa {
+        activate: bool,
+        code: String,
+    },
+    /// Signs one of my sessions out.
+    RevokeSession(String),
+    /// A new personal access token: [`Event::AccessTokenCreated`], with its text.
+    CreateAccessToken(String),
+    RevokeAccessToken(String),
     /// Changes some of my notification settings for a channel, the same way.
     SetChannelNotifyProps {
         channel: ChannelId,
@@ -707,6 +727,16 @@ pub enum Event {
     /// What the account keeps on disk changed ([`Command::ClearAttachments`],
     /// [`Command::ClearHistory`]): written, so it can be measured again.
     StorageChanged,
+    /// My sessions (M9 step 7d), without personal access tokens' ones.
+    Sessions(Vec<mm_model::UserSession>),
+    /// My personal access tokens; `None`: not allowed (off on the server, or no permission).
+    AccessTokens(Option<Vec<mm_model::UserAccessToken>>),
+    /// A new MFA secret to confirm with a code.
+    MfaSecret(mm_model::MfaSecret),
+    /// A token just made: the one time its text is known.
+    AccessTokenCreated(mm_model::CreatedAccessToken),
+    /// A security change went through: what to say.
+    SecurityDone(String),
     Stopped,
 }
 

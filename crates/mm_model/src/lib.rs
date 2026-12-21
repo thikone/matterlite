@@ -19,6 +19,7 @@ pub mod ids;
 pub mod post;
 pub mod preference;
 pub mod role;
+pub mod security;
 pub mod team;
 pub mod thread;
 pub mod token;
@@ -41,6 +42,7 @@ pub use post::{
 };
 pub use preference::Preference;
 pub use role::Role;
+pub use security::{CreatedAccessToken, MfaSecret, UserAccessToken, UserSession};
 pub use team::{Team, TeamMember, TeamUnread};
 pub use thread::{ThreadList, ThreadResponse};
 pub use token::SessionToken;
