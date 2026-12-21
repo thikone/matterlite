@@ -39,6 +39,7 @@ use warpui::{
     View, ViewContext, ViewHandle,
 };
 
+use crate::account_form::{AccountForm, AccountFormEvent, Field};
 use crate::llm_editor::{LlmEditor, LlmEditorEvent};
 use crate::settings::{ChatSettings, HistorySettings, OfflineSettings, SenseSettings};
 use crate::settings_pages::{
@@ -121,6 +122,8 @@ pub struct SettingsView {
     confirm: Option<SettingKey>,
     /// The language model's setup, in place of the page.
     llm_editor: Option<ViewHandle<LlmEditor>>,
+    /// A form in place of the page (M9 step 7c: the new email).
+    account_form: Option<ViewHandle<AccountForm>>,
     /// The text settings' fields (`settings_account::TEXT_KEYS`).
     text_fields: HashMap<SettingKey, ViewHandle<EditorView>>,
     /// The Keyboard shortcuts page.
@@ -241,6 +244,7 @@ impl SettingsView {
         });
         let text_fields = crate::settings_account::TEXT_KEYS
             .into_iter()
+            .chain(crate::settings_profile::TEXT_KEYS)
             .map(|key| (key, Self::text_field(key, ctx)))
             .collect();
         Self {
@@ -266,6 +270,7 @@ impl SettingsView {
             confirm_prune: None,
             confirm: None,
             llm_editor: None,
+            account_form: None,
             text_fields,
             shortcuts: ShortcutsPage {
                 rows: ml_workspace::keybindings::shortcuts(ctx)
@@ -296,6 +301,8 @@ impl SettingsView {
                 if matches!(event, EditorEvent::Enter) {
                     ctx.focus_self();
                 }
+                // A profile field that wasn't saved says why in its row.
+                ctx.notify();
             }
             EditorEvent::Escape => {
                 ctx.focus_self();
@@ -308,8 +315,9 @@ impl SettingsView {
 
     /// Puts the saved texts in the text fields (not in one being typed in, unless `all`).
     fn sync_text_fields(&mut self, all: bool, ctx: &mut ViewContext<Self>) {
-        let rows: Vec<Row> = page_sections(SettingsPage::AccountNotifications, "", ctx)
+        let rows: Vec<Row> = [SettingsPage::AccountNotifications, SettingsPage::Profile]
             .into_iter()
+            .flat_map(|page| page_sections(page, "", ctx))
             .flat_map(|section| section.rows)
             .collect();
         for (key, editor) in &self.text_fields {
@@ -330,6 +338,47 @@ impl SettingsView {
                 });
             }
         }
+    }
+
+    /// The form for a new email and the current password, in place of the page (M9 step 7c).
+    /// It closes once the change is sent; the server's answer shows as the row's email, or as
+    /// an error.
+    fn open_email_form(&mut self, ctx: &mut ViewContext<Self>) {
+        let form = ctx.add_typed_action_view(|ctx| {
+            AccountForm::new(
+                "Change your email",
+                "Mattermost asks for your current password to change the email. If the \
+                 server verifies emails, it sends a message to the new address first.",
+                "Change email",
+                vec![
+                    Field::text("New email", ""),
+                    Field::password("Current password"),
+                ],
+                ctx,
+            )
+        });
+        ctx.subscribe_to_view(&form, |me, form, event, ctx| match event {
+            AccountFormEvent::Submit(texts) => {
+                match crate::settings_profile::submit_email(texts, ctx) {
+                    Ok(()) => {
+                        me.account_form = None;
+                        ctx.focus_self();
+                    }
+                    Err(problem) => {
+                        form.update(ctx, |form, ctx| form.set_error(Some(problem), ctx))
+                    }
+                }
+                ctx.notify();
+            }
+            AccountFormEvent::Cancel => {
+                me.account_form = None;
+                ctx.focus_self();
+                ctx.notify();
+            }
+        });
+        form.update(ctx, |form, ctx| form.focus(ctx));
+        self.account_form = Some(form);
+        ctx.notify();
     }
 
     /// The language model's setup, in place of the page; saved to the settings and secure
@@ -368,11 +417,15 @@ impl SettingsView {
             self.confirm_prune = None;
             self.confirm = None;
             self.llm_editor = None;
+            self.account_form = None;
             if page == SettingsPage::Storage && ctx.has_singleton_model::<Session>() {
                 Session::handle(ctx).update(ctx, |session, ctx| session.measure_storage(ctx));
             }
             self.scroll_state = ClippedScrollStateHandle::default();
-            if page == SettingsPage::AccountNotifications {
+            if matches!(
+                page,
+                SettingsPage::AccountNotifications | SettingsPage::Profile
+            ) {
                 self.sync_text_fields(true, ctx);
             }
             ctx.notify();
@@ -610,9 +663,18 @@ impl SettingsView {
                     ))
                     .finish()
             }
-            Control::Text { .. } => {
+            Control::Text { value, .. } => {
                 let theme = appearance.theme();
+                // A field that can't be changed (set by the login provider, or offline) shows
+                // its text only.
                 let field = match self.text_fields.get(&key) {
+                    Some(_) if !enabled => Text::new_inline(
+                        value.clone(),
+                        appearance.ui_font_family(),
+                        appearance.ui_font_size(),
+                    )
+                    .with_color(theme.sub_text_color(theme.background()).into_solid())
+                    .finish(),
                     Some(editor) => ChildView::new(editor).finish(),
                     None => warpui::elements::Empty::new().finish(),
                 };
@@ -692,10 +754,19 @@ impl SettingsView {
 
     fn render_page(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
         let theme = appearance.theme();
-        if let Some(editor) = &self.llm_editor {
+        let form = self
+            .llm_editor
+            .as_ref()
+            .map(|editor| ChildView::new(editor).finish())
+            .or_else(|| {
+                self.account_form
+                    .as_ref()
+                    .map(|form| ChildView::new(form).finish())
+            });
+        if let Some(form) = form {
             return Container::new(
                 Align::new(
-                    ConstrainedBox::new(ChildView::new(editor).finish())
+                    ConstrainedBox::new(form)
                         .with_max_width(MAX_PAGE_WIDTH)
                         .finish(),
                 )
@@ -880,6 +951,26 @@ impl TypedActionView for SettingsView {
                     Some(Effect::Confirm(key)) => self.confirm = Some(key),
                     Some(Effect::ConfirmPrune { index, messages }) => {
                         self.confirm_prune = Some((index, messages))
+                    }
+                    Some(Effect::ChangeEmail) => self.open_email_form(ctx),
+                    Some(Effect::ChooseProfileImage) => {
+                        ctx.open_file_picker(
+                            |result, ctx| match result {
+                                Ok(paths) => {
+                                    if let Some(path) = paths.into_iter().next()
+                                        && ctx.has_singleton_model::<Session>()
+                                    {
+                                        Session::as_ref(ctx)
+                                            .send(mm_sync::Command::SetProfileImage(path.into()));
+                                    }
+                                }
+                                Err(error) => log::warn!("Profile picture: {error}"),
+                            },
+                            warpui::platform::file_picker::FilePickerConfiguration::new()
+                                .set_allowed_file_types(vec![
+                                    warpui::platform::file_picker::FileType::Image,
+                                ]),
+                        );
                     }
                     Some(Effect::ChooseDownloadFolder) => {
                         ctx.open_file_picker(

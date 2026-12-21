@@ -442,6 +442,13 @@ pub enum Command {
     /// Changes some of my notification settings (M9 step 3b): shown at once, saved with
     /// `PUT /users/me/patch`, put back if the server refuses.
     SetNotifyProps(Vec<(String, String)>),
+    /// Changes my profile (M9 step 7c): the fields given, saved with `PUT /users/me/patch`
+    /// (an email change carries the current `password`); the store has the user as saved.
+    PatchProfile(serde_json::Value),
+    /// My profile picture from this image file.
+    SetProfileImage(std::path::PathBuf),
+    /// My profile picture back to the one with my initials.
+    RemoveProfileImage,
     /// Changes some of my notification settings for a channel, the same way.
     SetChannelNotifyProps {
         channel: ChannelId,

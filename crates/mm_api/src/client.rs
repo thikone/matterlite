@@ -315,6 +315,23 @@ impl Client {
             .await
     }
 
+    /// `POST /users/me/image`: my profile picture, from an image file's bytes (M9 step 7c).
+    pub async fn set_my_image(&self, bytes: Vec<u8>, name: String) -> Result<(), ApiError> {
+        let part = reqwest::multipart::Part::bytes(bytes).file_name(name);
+        let form = reqwest::multipart::Form::new().part("image", part);
+        self.empty(
+            self.post(&["users", "me", "image"])
+                .timeout(TRANSFER_TIMEOUT)
+                .multipart(form),
+        )
+        .await
+    }
+
+    /// `DELETE /users/me/image`: back to the picture with my initials.
+    pub async fn delete_my_image(&self) -> Result<(), ApiError> {
+        self.empty(self.delete(&["users", "me", "image"])).await
+    }
+
     /// `POST /notifications/test`: the server's system bot sends me a direct message that
     /// notifies whatever my settings say.
     pub async fn send_test_notification(&self) -> Result<(), ApiError> {

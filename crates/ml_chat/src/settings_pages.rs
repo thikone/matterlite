@@ -87,6 +87,7 @@ pub enum SettingsPage {
     Storage,
     About,
     /// The Mattermost account's settings (M9 step 3), saved to the server.
+    Profile,
     Display,
     Sidebar,
     AccountNotifications,
@@ -107,6 +108,7 @@ impl SettingsPage {
             Self::OfflineSync => "Offline & sync",
             Self::Storage => "Storage",
             Self::About => "About",
+            Self::Profile => "Profile",
             Self::Display => "Display",
             Self::Sidebar => "Sidebar",
             Self::AccountNotifications => "Notifications",
@@ -118,7 +120,11 @@ impl SettingsPage {
     pub fn is_account(self) -> bool {
         matches!(
             self,
-            Self::Display | Self::Sidebar | Self::AccountNotifications | Self::Advanced
+            Self::Profile
+                | Self::Display
+                | Self::Sidebar
+                | Self::AccountNotifications
+                | Self::Advanced
         )
     }
 }
@@ -165,6 +171,15 @@ pub enum SettingKey {
     LineNumbers,
     DocumentFontSize,
     DownloadFolder,
+    // Profile (M9 step 7c).
+    FirstName,
+    LastName,
+    Nickname,
+    Position,
+    Username,
+    Email,
+    ProfilePicture,
+    RemovePicture,
     SenseEnabled,
     NewChats,
     ApplyToAll,
@@ -315,6 +330,10 @@ pub enum Effect {
     ConfirmPrune { index: usize, messages: usize },
     /// Pick the download folder (M9 step 7b).
     ChooseDownloadFolder,
+    /// The form for a new email and the current password (M9 step 7c).
+    ChangeEmail,
+    /// Pick an image for the profile picture.
+    ChooseProfileImage,
 }
 
 /// The settings that match `query` on `page`, by section; all of them for an empty query.
@@ -553,6 +572,7 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
         SettingsPage::Sense => sense_page(app),
         SettingsPage::OfflineSync => crate::settings_sync::offline_page(app),
         SettingsPage::Storage => crate::settings_storage::storage_page(app),
+        SettingsPage::Profile => crate::settings_profile::profile_page(app),
         SettingsPage::Display => crate::settings_account::display_page(app),
         SettingsPage::Sidebar => crate::settings_account::sidebar_page(app),
         SettingsPage::AccountNotifications => crate::settings_account::notifications_page(app),
@@ -1135,6 +1155,9 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
     }
     if let Some(effect) = crate::settings_files::apply(key, change, app) {
         return effect;
+    }
+    if crate::settings_profile::is_profile_key(key) {
+        return crate::settings_profile::apply(key, change, app);
     }
     if crate::settings_account::apply(key, change, app)
         || crate::settings_sync::apply(key, change, app)

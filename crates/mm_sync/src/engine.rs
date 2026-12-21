@@ -1844,6 +1844,41 @@ impl Engine {
             }
             Command::SavePreferences(preferences) => self.save_preferences(preferences).await,
             Command::SetNotifyProps(props) => self.set_notify_props(props).await,
+            Command::PatchProfile(patch) => {
+                self.limiter.acquire().await;
+                match self.client.patch_me(&patch).await {
+                    Ok(user) => self.update_me(user).await,
+                    Err(error) => self.request_failed("Saving your profile", &error).await,
+                }
+            }
+            Command::SetProfileImage(path) => {
+                let name = path
+                    .file_name()
+                    .map(|name| name.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| "image".to_owned());
+                match tokio::fs::read(&path).await {
+                    Ok(bytes) => {
+                        self.limiter.acquire().await;
+                        match self.client.set_my_image(bytes, name).await {
+                            Ok(()) => self.refresh_me().await,
+                            Err(error) => {
+                                self.request_failed("Changing your picture", &error).await
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        self.emit(Event::Error(format!("Couldn't read {name}: {error}")))
+                            .await
+                    }
+                }
+            }
+            Command::RemoveProfileImage => {
+                self.limiter.acquire().await;
+                match self.client.delete_my_image().await {
+                    Ok(()) => self.refresh_me().await,
+                    Err(error) => self.request_failed("Removing your picture", &error).await,
+                }
+            }
             Command::SetTimezone(timezone) => self.set_timezone(timezone).await,
             Command::SetChannelNotifyProps { channel, props } => {
                 self.set_channel_notify_props(channel, props).await
@@ -2234,6 +2269,24 @@ impl Engine {
 
     /// My notification settings, shown at once and saved (the server replaces the whole set,
     /// so all of them go); put back as they were if the server refuses.
+    /// The store takes my user as the server has it now.
+    async fn update_me(&mut self, user: mm_model::User) {
+        let deltas = self
+            .store
+            .write()
+            .expect("store lock")
+            .add_users(vec![user]);
+        self.emit_changes(deltas).await;
+    }
+
+    async fn refresh_me(&mut self) {
+        self.limiter.acquire().await;
+        match self.client.me().await {
+            Ok(user) => self.update_me(user).await,
+            Err(error) => log::warn!("me: {error}"),
+        }
+    }
+
     async fn set_notify_props(&mut self, props: Vec<(String, String)>) {
         let before = {
             let store = self.store.read().expect("store lock");

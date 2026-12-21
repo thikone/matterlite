@@ -37,7 +37,7 @@ const IMAGE_PREVIEWS: [&str; 2] = ["Expanded", "Collapsed"];
 const CTRL_ENTER: [&str; 3] = ["On for all messages", "Only for code blocks (```)", "Off"];
 
 /// The shown account's store, and whether it is online (the settings can be saved).
-fn account(app: &AppContext) -> Option<(&Session, bool)> {
+pub(crate) fn account(app: &AppContext) -> Option<(&Session, bool)> {
     if !app.has_singleton_model::<Session>() {
         return None;
     }
@@ -94,7 +94,7 @@ fn choice(options: &[&str], selected: usize) -> Control {
 }
 
 /// A page's sections: the account line, then the settings (none while signed out).
-fn page(
+pub(crate) fn page(
     page: SettingsPage,
     app: &AppContext,
     build: impl FnOnce(&Store) -> Vec<Section>,
@@ -493,6 +493,10 @@ pub(crate) fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> bo
 
 /// Saves a text setting's new text (on Enter, or when it loses the focus).
 pub(crate) fn set_text(key: SettingKey, text: &str, app: &mut AppContext) {
+    if crate::settings_profile::is_profile_key(key) {
+        crate::settings_profile::set_text(key, text, app);
+        return;
+    }
     let Some((session, true)) = account(app) else {
         return;
     };
@@ -754,6 +758,12 @@ pub(crate) fn placeholder(key: SettingKey) -> &'static str {
         SettingKey::HighlightKeywords => "e.g. invoice, deploy",
         SettingKey::AutoReplyMessage => DEFAULT_AUTO_REPLY,
         SettingKey::ManualTimezone => "e.g. Europe/Berlin",
+        // An empty field without a placeholder would draw no line at all.
+        SettingKey::FirstName => "First name",
+        SettingKey::LastName => "Last name",
+        SettingKey::Nickname => "Nickname",
+        SettingKey::Position => "e.g. Support engineer",
+        SettingKey::Username => "username",
         _ => "",
     }
 }

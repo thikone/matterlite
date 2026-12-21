@@ -1660,3 +1660,61 @@ async fn attachments_and_history_can_be_cleared() {
     .await;
     engine.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn profile_changes_and_the_picture_reach_the_store() {
+    let server = server().await;
+    let mut me: Value = serde_json::from_str(captured!("user_me.json")).unwrap();
+    me["nickname"] = json!("Alice L.");
+    Mock::given(method("PUT"))
+        .and(path("/api/v4/users/me/patch"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&me))
+        .mount(&server)
+        .await;
+    let mut pictured = me.clone();
+    pictured["last_picture_update"] = json!(1_766_000_000_000_i64);
+    Mock::given(method("POST"))
+        .and(path("/api/v4/users/me/image"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "OK"})))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, |event| matches!(event, Event::Ready { .. })).await;
+
+    engine.send(Command::PatchProfile(json!({"nickname": "Alice L."})));
+    until_store(&engine, |store| store.users[ALICE].nickname == "Alice L.").await;
+    let requests = server.received_requests().await.unwrap();
+    let patch = requests
+        .iter()
+        .find(|r| r.url.path() == "/api/v4/users/me/patch")
+        .unwrap();
+    let body: Value = serde_json::from_slice(&patch.body).unwrap();
+    assert_eq!(body, json!({"nickname": "Alice L."}));
+
+    // The picture is uploaded as the `image` part, then my user is fetched again.
+    Mock::given(method("GET"))
+        .and(path("/api/v4/users/me"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(&pictured))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let image = dir.path().join("me.png");
+    std::fs::write(&image, b"\x89PNG fake").unwrap();
+    engine.send(Command::SetProfileImage(image));
+    until_store(&engine, |store| {
+        store.users[ALICE].last_picture_update == 1_766_000_000_000
+    })
+    .await;
+    let requests = server.received_requests().await.unwrap();
+    let upload = requests
+        .iter()
+        .find(|r| r.url.path() == "/api/v4/users/me/image")
+        .unwrap();
+    let body = String::from_utf8_lossy(&upload.body);
+    assert!(
+        body.contains("name=\"image\"; filename=\"me.png\""),
+        "{body}"
+    );
+    engine.shutdown();
+}
