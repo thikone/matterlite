@@ -1680,6 +1680,10 @@ impl RootView {
                 self.tabs.close_right(index);
                 self.after_tabs_change(ctx);
             }
+            WorkspaceEvent::RenameTab { index, ref title } => {
+                self.tabs.rename(index, Some(title.clone()));
+                self.after_tabs_change(ctx);
+            }
             WorkspaceEvent::MoveTab { from, to } => {
                 // The workspace moved the tab already; the order is saved with the tabs.
                 self.tabs.move_tab(from, to);
@@ -1703,7 +1707,14 @@ impl RootView {
 
     /// Focuses the tab of a chat or thread, or opens one.
     fn open_key(&mut self, key: ChatKey, ctx: &mut ViewContext<Self>) {
+        use settings::Setting as _;
         self.tabs.set_cap(max_tabs(ctx));
+        self.tabs.set_new_at_end(
+            *ml_workspace::tab_settings::TabSettings::as_ref(ctx)
+                .new_tab_placement
+                .value()
+                == ml_workspace::tab_settings::NewTabPlacement::AfterAllTabs,
+        );
         self.tabs.open(key);
         self.after_tabs_change(ctx);
         if let Some(workspace) = &self.workspace {
@@ -2391,6 +2402,11 @@ impl RootView {
                 .enumerate()
                 .map(|(index, tab)| {
                     let mut spec = tab_spec(&store, tab, Some(index) == active, &palette, offline);
+                    // A name of the tab's own (M9 step 8b): the tooltip still names the chat.
+                    if let Some(title) = &tab.title {
+                        spec.tooltip = format!("{title} \u{2014} {}", spec.tooltip_or_title());
+                        spec.title = title.clone();
+                    }
                     // Unsent edits: a dot before the file's name.
                     if let Some(file) = tab.key.file()
                         && self
@@ -2416,7 +2432,11 @@ impl RootView {
                 .collect(),
             None => Vec::new(),
         };
-        workspace.update(ctx, |workspace, ctx| workspace.set_tabs(specs, active, ctx));
+        let recent = self.tabs.recent_order();
+        workspace.update(ctx, |workspace, ctx| {
+            workspace.set_recent(recent);
+            workspace.set_tabs(specs, active, ctx)
+        });
     }
 
     fn open_switcher(&mut self, ctx: &mut ViewContext<Self>) {

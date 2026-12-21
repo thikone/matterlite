@@ -302,3 +302,107 @@ fn tabs_move_left_and_right_within_their_group() {
         );
     });
 }
+
+fn three_tabs(app: &mut App, workspace: &ViewHandle<Workspace>, events: &ModelHandle<Events>) {
+    let spec = |title: &str| TabSpec {
+        title: title.to_owned(),
+        leading: TabLeading::None,
+        badge: TabBadge::None,
+        unread: false,
+        pinned: false,
+        typing: false,
+        tooltip: String::new(),
+    };
+    workspace.update(app, |workspace, ctx| {
+        workspace.set_tabs(vec![spec("a"), spec("b"), spec("c")], Some(0), ctx);
+        // Shown last: a, then c, then b.
+        workspace.set_recent(vec![0, 2, 1]);
+    });
+    taken(app, events);
+}
+
+#[test]
+fn ctrl_tab_goes_through_the_recent_tabs_until_ctrl_is_let_go() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (workspace, events) = add_workspace(&mut app);
+        three_tabs(&mut app, &workspace, &events);
+        let cycle = |app: &App| {
+            workspace.read(app, |workspace, _| {
+                workspace
+                    .tab_cycle
+                    .as_ref()
+                    .map(|cycle| cycle.order[cycle.selected])
+            })
+        };
+        // The first press picks the tab shown before this one; nothing shows yet.
+        act(&mut app, &workspace, WorkspaceAction::CycleTab(true));
+        assert_eq!(cycle(&app), Some(2));
+        assert!(taken(&mut app, &events).is_empty());
+        act(&mut app, &workspace, WorkspaceAction::CycleTab(true));
+        assert_eq!(cycle(&app), Some(1));
+        act(&mut app, &workspace, WorkspaceAction::CycleTab(false));
+        assert_eq!(cycle(&app), Some(2));
+        // Ctrl let go: that tab shows.
+        act(&mut app, &workspace, WorkspaceAction::FinishTabCycle(true));
+        assert_eq!(cycle(&app), None);
+        assert_eq!(taken(&mut app, &events), [WorkspaceEvent::ActivateTab(2)]);
+        // Esc: nothing changes.
+        act(&mut app, &workspace, WorkspaceAction::CycleTab(false));
+        assert_eq!(cycle(&app), Some(1));
+        act(&mut app, &workspace, WorkspaceAction::FinishTabCycle(false));
+        assert!(taken(&mut app, &events).is_empty());
+        // "Next tab": Ctrl+Tab steps right at once.
+        app.update(|ctx| {
+            TabSettings::handle(ctx).update(ctx, |tabs, ctx| {
+                tabs.ctrl_tab
+                    .set_value(crate::tab_settings::CtrlTabBehavior::NextTab, ctx)
+                    .unwrap()
+            })
+        });
+        act(&mut app, &workspace, WorkspaceAction::CycleTab(true));
+        assert_eq!(cycle(&app), None);
+        assert_eq!(taken(&mut app, &events), [WorkspaceEvent::ActivateTab(1)]);
+    });
+}
+
+#[test]
+fn a_tab_is_renamed_in_place() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (workspace, events) = add_workspace(&mut app);
+        three_tabs(&mut app, &workspace, &events);
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::TabMenu {
+                index: 1,
+                item: TabMenuItem::Rename,
+            },
+        );
+        let editor = workspace.read(&app, |workspace, _| {
+            workspace
+                .rename
+                .as_ref()
+                .map(|(index, editor)| (*index, editor.clone()))
+        });
+        let (index, editor) = editor.expect("a field");
+        assert_eq!(index, 1);
+        assert_eq!(
+            editor.read(&app, |editor, ctx| editor.buffer_text(ctx)),
+            "b"
+        );
+        editor.update(&mut app, |editor, ctx| {
+            editor.system_reset_buffer_text("Releases", ctx);
+            editor.handle_action(&ml_editor::EditorAction::Enter, ctx);
+        });
+        assert_eq!(
+            taken(&mut app, &events),
+            [WorkspaceEvent::RenameTab {
+                index: 1,
+                title: "Releases".to_owned()
+            }]
+        );
+        assert!(workspace.read(&app, |workspace, _| workspace.rename.is_none()));
+    });
+}

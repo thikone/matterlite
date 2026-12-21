@@ -254,3 +254,29 @@ fn closing_to_the_right_keeps_the_pinned_tabs() {
     // Reopen brings them back.
     assert_eq!(tabs.reopen(), Some(id("e")));
 }
+
+#[test]
+fn tabs_keep_their_names_and_know_which_were_shown_last() {
+    let mut tabs = ChatTabs::new(12);
+    for name in ["a", "b", "c"] {
+        tabs.open(id(name));
+    }
+    tabs.activate(0);
+    // Shown: a (now), c, b.
+    assert_eq!(tabs.recent_order(), [0, 2, 1]);
+    tabs.rename(1, Some("  Releases ".into()));
+    assert_eq!(tabs.tabs()[1].title.as_deref(), Some("Releases"));
+    let saved = ChatTabs::from_json(&tabs.to_json(), 12, |_| true);
+    assert_eq!(saved.tabs()[1].title.as_deref(), Some("Releases"));
+    // An empty name gives the chat's back.
+    tabs.rename(1, Some(" ".into()));
+    assert_eq!(tabs.tabs()[1].title, None);
+    // New tabs at the end.
+    tabs.set_new_at_end(true);
+    tabs.open(id("d"));
+    assert_eq!(names(&tabs), ["a", "b", "c", "d*"]);
+    tabs.set_new_at_end(false);
+    tabs.activate(0);
+    tabs.open(id("e"));
+    assert_eq!(names(&tabs), ["a", "e*", "b", "c", "d"]);
+}

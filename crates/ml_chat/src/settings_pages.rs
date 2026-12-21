@@ -4,6 +4,9 @@
 //! settings as they are now, and the changes a row's control makes. The view
 //! ([`crate::settings_view`]) only draws them.
 
+use ml_workspace::tab_settings::{
+    CtrlTabBehavior, NewTabPlacement, TabCloseButtonPosition, TabSettings,
+};
 use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -154,6 +157,11 @@ pub enum SettingKey {
     CursorType,
     CursorBlink,
     MaxOpenTabs,
+    // Tabs (M9 step 8b).
+    NewTabPlacement,
+    TabCloseButton,
+    TabIndicators,
+    CtrlTab,
     DesktopNotifications,
     UnreadBadge,
     /// M9 step 7b.
@@ -487,6 +495,18 @@ const WEEKENDS: [(Weekends, &str); 3] = [
     (Weekends::Narrow, "Narrow"),
 ];
 pub const MAX_OPEN_TABS: (usize, usize) = (1, 50);
+const NEW_TAB_PLACEMENTS: [(NewTabPlacement, &str); 2] = [
+    (NewTabPlacement::AfterCurrentTab, "After the current tab"),
+    (NewTabPlacement::AfterAllTabs, "After all tabs"),
+];
+const CLOSE_BUTTON_SIDES: [(TabCloseButtonPosition, &str); 2] = [
+    (TabCloseButtonPosition::Right, "Right"),
+    (TabCloseButtonPosition::Left, "Left"),
+];
+const CTRL_TAB: [(CtrlTabBehavior, &str); 2] = [
+    (CtrlTabBehavior::MostRecentTab, "Recent tabs first"),
+    (CtrlTabBehavior::NextTab, "Next tab"),
+];
 pub const MAP_WIDTH: (usize, usize, usize) = (48, 160, 8);
 
 fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
@@ -494,19 +514,46 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
         SettingsPage::Appearance => appearance_page(app),
         SettingsPage::Chats => {
             let chats = ChatSettings::as_ref(app);
+            let tabs = TabSettings::as_ref(app);
             vec![Section {
                 title: "Tabs",
-                rows: vec![row(
-                    SettingKey::MaxOpenTabs,
-                    "Open chat tabs",
-                    "chats.max_open_tabs",
-                    Control::Number {
-                        value: *chats.max_open_tabs.value(),
-                        min: MAX_OPEN_TABS.0,
-                        max: MAX_OPEN_TABS.1,
-                        step: 1,
-                    },
-                )],
+                rows: vec![
+                    row(
+                        SettingKey::MaxOpenTabs,
+                        "Open chat tabs",
+                        "chats.max_open_tabs",
+                        Control::Number {
+                            value: *chats.max_open_tabs.value(),
+                            min: MAX_OPEN_TABS.0,
+                            max: MAX_OPEN_TABS.1,
+                            step: 1,
+                        },
+                    ),
+                    row(
+                        SettingKey::NewTabPlacement,
+                        "New tabs",
+                        "tabs.new_tab_placement",
+                        choice(&NEW_TAB_PLACEMENTS, tabs.new_tab_placement.value()),
+                    ),
+                    row(
+                        SettingKey::TabCloseButton,
+                        "Close button",
+                        "tabs.close_button_position",
+                        choice(&CLOSE_BUTTON_SIDES, tabs.close_button_position.value()),
+                    ),
+                    row(
+                        SettingKey::TabIndicators,
+                        "Unread marks on tabs",
+                        "tabs.show_indicators",
+                        Control::Toggle(*tabs.show_indicators.value()),
+                    ),
+                    row(
+                        SettingKey::CtrlTab,
+                        "Ctrl+Tab",
+                        "tabs.ctrl_tab",
+                        choice(&CTRL_TAB, tabs.ctrl_tab.value()),
+                    ),
+                ],
             }]
         }
         SettingsPage::Notifications => {
@@ -1265,6 +1312,22 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
                 max_open_tabs,
                 stepped(value, up, 1, MAX_OPEN_TABS)
             );
+        }
+        (SettingKey::NewTabPlacement, Change::Choose(index)) => {
+            if let Some((value, _)) = NEW_TAB_PLACEMENTS.get(index) {
+                set!(TabSettings, new_tab_placement, *value);
+            }
+        }
+        (SettingKey::TabCloseButton, Change::Choose(index)) => {
+            if let Some((value, _)) = CLOSE_BUTTON_SIDES.get(index) {
+                set!(TabSettings, close_button_position, *value);
+            }
+        }
+        (SettingKey::TabIndicators, Change::Toggle) => toggle!(TabSettings, show_indicators),
+        (SettingKey::CtrlTab, Change::Choose(index)) => {
+            if let Some((value, _)) = CTRL_TAB.get(index) {
+                set!(TabSettings, ctrl_tab, *value);
+            }
         }
         (SettingKey::DesktopNotifications, Change::Toggle) => {
             toggle!(ChatSettings, desktop_notifications)

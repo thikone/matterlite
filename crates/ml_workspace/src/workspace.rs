@@ -7,6 +7,7 @@
 //! The window's root view: tab bar, theme chooser (when open), tool panel, chat tab content and
 //! right panel. A Settings tab (M9) can follow the chat tabs; its view comes from the owner.
 
+use ml_editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
 use ml_themes::theme_chooser::{ThemeChooserAction, ThemeChooserMode};
 use ml_themes::theme_editor::{ThemeEditor, ThemeEditorEvent};
 use ml_themes::{AppearanceManager, ThemeChooser, ThemeChooserEvent, ThemeKind};
@@ -29,11 +30,22 @@ use crate::tab_bar::{
     SettingsMenuItem, ShortcutLabels, TabBadge, TabBar, TabLeading, TabMenu, TabMenuItem, TabSpec,
     render_tab_bar,
 };
+use crate::tab_settings::{CtrlTabBehavior, TabCloseButtonPosition, TabSettings};
 use crate::tool_panel::{ToolPanel, ToolPanelEvent, ToolPanelTab};
 use crate::window_controls::{self, ButtonsSide, WindowButton, WindowButtonStates, WindowFrame};
+use settings::Setting as _;
 
 /// Keymap context set while the right panel is open (Esc closes it).
 const RIGHT_PANEL_OPEN: &str = "Workspace_RightPanelOpen";
+/// Keymap context set while Ctrl+Tab goes through the recent tabs (Esc cancels, Enter picks).
+const TAB_CYCLE: &str = "Workspace_TabCycle";
+
+/// Ctrl+Tab in most-recent order (M9 step 8b, Warp's `CycleMostRecentTab`): the tabs as last
+/// shown and the one picked so far; Ctrl let go shows it.
+struct TabCycle {
+    order: Vec<usize>,
+    selected: usize,
+}
 /// Warp's width for the theme chooser panel; fits the 190-px previews.
 const THEME_CHOOSER_WIDTH: f32 = 240.;
 /// The colour editor takes the chooser's place, a little wider (M9 step 6b).
@@ -115,6 +127,12 @@ pub enum WorkspaceAction {
     DropTab,
     /// Ctrl+Shift+PgUp/PgDn: the active tab one place left (`false`) or right.
     MoveActiveTab(bool),
+    /// Ctrl+Tab (`true`) or Ctrl+Shift+Tab, as `tabs.ctrl_tab` says (M9 step 8b).
+    CycleTab(bool),
+    /// Ctrl let go (or Enter): show the tab picked; Esc (`false`): stay.
+    FinishTabCycle(bool),
+    /// "Rename tab", or a double click on a tab.
+    StartRename(usize),
 }
 
 /// A bar under the tab bar about the whole window (the connection), with an optional link.
@@ -153,6 +171,11 @@ pub enum WorkspaceEvent {
     },
     /// "Close tabs to the right" of this one.
     CloseTabsToRight(usize),
+    /// A tab's new name (M9 step 8b); empty: the chat's name again.
+    RenameTab {
+        index: usize,
+        title: String,
+    },
     /// Ctrl/Cmd+T or the + button: open a chat.
     NewTab,
     /// The banner's link was clicked.
@@ -181,6 +204,10 @@ pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
 
     app.add_singleton_model(WindowFrame::new);
+    // Registered once, also where a test registers the settings first.
+    if !app.has_singleton_model::<TabSettings>() {
+        TabSettings::register(app);
+    }
 
     let workspace = || id!("Workspace");
     let binding = |name: &'static str, description: String, action: WorkspaceAction, keys: &str| {
@@ -243,17 +270,18 @@ pub fn init(app: &mut AppContext) {
             "cmdorctrl-shift-T",
         )
         .with_group(group::TABS),
+        // As `tabs.ctrl_tab` says: the recent tabs, or the next and previous ones.
         binding(
             "tabs:next",
-            "Next tab".into(),
-            WorkspaceAction::ActivateNextTab,
+            "Next tab (recent first)".into(),
+            WorkspaceAction::CycleTab(true),
             "ctrl-tab",
         )
         .with_group(group::TABS),
         binding(
             "tabs:previous",
-            "Previous tab".into(),
-            WorkspaceAction::ActivatePrevTab,
+            "Previous tab (recent first)".into(),
+            WorkspaceAction::CycleTab(false),
             "ctrl-shift-tab",
         )
         .with_group(group::TABS),
@@ -310,11 +338,23 @@ pub fn init(app: &mut AppContext) {
         .with_group(group::CHATS),
     );
     app.register_editable_bindings(bindings);
-    app.register_fixed_bindings([FixedBinding::new(
-        "escape",
-        WorkspaceAction::CloseRightPanel,
-        workspace() & id!(RIGHT_PANEL_OPEN),
-    )]);
+    app.register_fixed_bindings([
+        FixedBinding::new(
+            "escape",
+            WorkspaceAction::CloseRightPanel,
+            workspace() & id!(RIGHT_PANEL_OPEN),
+        ),
+        FixedBinding::new(
+            "escape",
+            WorkspaceAction::FinishTabCycle(false),
+            workspace() & id!(TAB_CYCLE),
+        ),
+        FixedBinding::new(
+            "enter",
+            WorkspaceAction::FinishTabCycle(true),
+            workspace() & id!(TAB_CYCLE),
+        ),
+    ]);
 }
 
 pub struct Workspace {
@@ -351,12 +391,18 @@ pub struct Workspace {
     tool_panel_mouse_state: MouseStateHandle,
     /// See [`TabBar::fixed_tab_width`].
     fixed_tab_width: Option<(f32, bool)>,
+    /// The tabs' indices, the most recently shown first (from the owner).
+    recent: Vec<usize>,
+    tab_cycle: Option<TabCycle>,
+    /// A tab being renamed and its field.
+    rename: Option<(usize, ViewHandle<EditorView>)>,
 }
 
 impl Workspace {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&WindowFrame::handle(ctx), |_, _, _, ctx| ctx.notify());
+        ctx.subscribe_to_model(&TabSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         // The tooltips and menus show the shortcuts as bound now.
         if ctx.has_singleton_model::<keybindings::Keybindings>() {
             ctx.subscribe_to_model(&keybindings::Keybindings::handle(ctx), |_, _, _, ctx| {
@@ -433,6 +479,9 @@ impl Workspace {
             window_buttons: WindowButtonStates::default(),
             tool_panel_mouse_state: MouseStateHandle::default(),
             fixed_tab_width: None,
+            recent: Vec::new(),
+            tab_cycle: None,
+            rename: None,
         }
     }
 
@@ -665,6 +714,97 @@ impl Workspace {
             .update(ctx, |panel, ctx| panel.set_pane(tab, pane, ctx));
     }
 
+    /// The tabs' indices, the most recently shown first: Ctrl+Tab's order.
+    pub fn set_recent(&mut self, order: Vec<usize>) {
+        self.recent = order;
+    }
+
+    /// Ctrl+Tab: the recent tabs (picked when Ctrl is let go) or the next tab, as
+    /// `tabs.ctrl_tab` says.
+    fn cycle_tab(&mut self, forward: bool, ctx: &mut ViewContext<Self>) {
+        if *TabSettings::as_ref(ctx).ctrl_tab.value() == CtrlTabBehavior::NextTab {
+            self.step_tab(forward, ctx);
+            return;
+        }
+        match &mut self.tab_cycle {
+            Some(cycle) => {
+                let len = cycle.order.len();
+                cycle.selected = if forward {
+                    (cycle.selected + 1) % len
+                } else {
+                    (cycle.selected + len - 1) % len
+                };
+            }
+            None => {
+                let order: Vec<usize> = self
+                    .recent
+                    .iter()
+                    .copied()
+                    .filter(|index| *index < self.tabs.len())
+                    .collect();
+                if order.len() < 2 {
+                    self.step_tab(forward, ctx);
+                    return;
+                }
+                // The first press picks the tab shown before this one (or, backwards, the
+                // one shown longest ago).
+                let selected = if forward { 1 } else { order.len() - 1 };
+                self.tab_cycle = Some(TabCycle { order, selected });
+            }
+        }
+        ctx.notify();
+    }
+
+    fn finish_tab_cycle(&mut self, pick: bool, ctx: &mut ViewContext<Self>) {
+        let Some(cycle) = self.tab_cycle.take() else {
+            return;
+        };
+        if pick && let Some(index) = cycle.order.get(cycle.selected).copied() {
+            self.activate_tab(index, ctx);
+        }
+        ctx.notify();
+    }
+
+    /// The tab's name in a field, in place of its title: Enter or leaving the field keeps it,
+    /// Esc doesn't (M9 step 8b).
+    fn start_rename(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        let Some(title) = self.tabs.get(index).map(|tab| tab.spec.title.clone()) else {
+            return;
+        };
+        let options = SingleLineEditorOptions {
+            text: TextOptions::ui_text(None, Appearance::as_ref(ctx)),
+            ..Default::default()
+        };
+        let editor = ctx.add_typed_action_view(|ctx| EditorView::single_line(options, ctx));
+        editor.update(ctx, |editor, ctx| {
+            editor.system_reset_buffer_text(&title, ctx);
+            editor.select_all(ctx);
+        });
+        ctx.subscribe_to_view(&editor, move |me, editor, event, ctx| match event {
+            EditorEvent::Enter | EditorEvent::Blurred => {
+                if me.rename.as_ref().is_some_and(|(at, _)| *at == index) {
+                    let title = editor.as_ref(ctx).buffer_text(ctx);
+                    me.rename = None;
+                    ctx.emit(WorkspaceEvent::RenameTab { index, title });
+                    if matches!(event, EditorEvent::Enter) {
+                        me.focus_content(ctx);
+                    }
+                    ctx.notify();
+                }
+            }
+            EditorEvent::Escape => {
+                me.rename = None;
+                me.focus_content(ctx);
+                ctx.notify();
+            }
+            _ => {}
+        });
+        ctx.focus(&editor);
+        self.rename = Some((index, editor));
+        self.tab_menu = None;
+        ctx.notify();
+    }
+
     /// The tabs to show (the owner keeps their chats) and the active one.
     pub fn set_tabs(
         &mut self,
@@ -680,6 +820,21 @@ impl Workspace {
                 .all(|(spec, tab)| *spec == tab.spec);
         if unchanged {
             return;
+        }
+        // A rename or a Ctrl+Tab cycle on tabs that went is dropped.
+        if self
+            .rename
+            .as_ref()
+            .is_some_and(|(index, _)| *index >= specs.len())
+        {
+            self.rename = None;
+        }
+        if self
+            .tab_cycle
+            .as_ref()
+            .is_some_and(|cycle| cycle.order.iter().any(|index| *index >= specs.len()))
+        {
+            self.tab_cycle = None;
         }
         // Mouse states stay with their position, so hovering survives relabelling.
         self.tabs.truncate(specs.len());
@@ -981,6 +1136,9 @@ impl View for Workspace {
         if self.right_panel_open {
             context.set.insert(RIGHT_PANEL_OPEN);
         }
+        if self.tab_cycle.is_some() {
+            context.set.insert(TAB_CYCLE);
+        }
         context
     }
 
@@ -1063,6 +1221,10 @@ impl View for Workspace {
                     ),
                     macos_buttons: window_controls::buttons_side(app, self.window)
                         == ButtonsSide::Left,
+                    close_left: *TabSettings::as_ref(app).close_button_position.value()
+                        == TabCloseButtonPosition::Left,
+                    indicators: *TabSettings::as_ref(app).show_indicators.value(),
+                    rename: self.rename.as_ref().map(|(index, editor)| (*index, editor)),
                 },
                 appearance,
             ))
@@ -1073,9 +1235,34 @@ impl View for Workspace {
             .with_child(Shrinkable::new(1., body.finish()).finish())
             .finish();
 
-        Stack::new()
+        let mut stack = Stack::new()
             .with_child(Rect::new().with_background(theme.background()).finish())
-            .with_child(column)
+            .with_child(column);
+        if let Some(cycle) = &self.tab_cycle {
+            stack.add_child(crate::tab_bar::render_tab_cycle(
+                &self.tabs,
+                &cycle.order,
+                cycle.selected,
+                appearance,
+            ));
+        }
+        let root = stack.finish();
+        if self.tab_cycle.is_none() {
+            return root;
+        }
+        // Ctrl let go: the tab picked shows (Warp's Ctrl+Tab palette).
+        warpui::elements::EventHandler::new(root)
+            .on_modifier_state_changed(|ctx, _, key, state| {
+                if matches!(
+                    key,
+                    warpui::platform::keyboard::KeyCode::ControlLeft
+                        | warpui::platform::keyboard::KeyCode::ControlRight
+                ) && !matches!(state, warpui::event::KeyState::Pressed)
+                {
+                    ctx.dispatch_typed_action(WorkspaceAction::FinishTabCycle(true));
+                }
+                warpui::elements::DispatchEventResult::PropagateToParent
+            })
             .finish()
     }
 }
@@ -1121,7 +1308,13 @@ impl TypedActionView for Workspace {
                 ctx.emit(WorkspaceEvent::RightPanelResized);
             }
             WorkspaceAction::NewTab => ctx.emit(WorkspaceEvent::NewTab),
-            WorkspaceAction::ActivateTab(index) => self.activate_tab(index, ctx),
+            WorkspaceAction::ActivateTab(index) => {
+                self.tab_cycle = None;
+                self.activate_tab(index, ctx)
+            }
+            WorkspaceAction::CycleTab(forward) => self.cycle_tab(forward, ctx),
+            WorkspaceAction::FinishTabCycle(pick) => self.finish_tab_cycle(pick, ctx),
+            WorkspaceAction::StartRename(index) => self.start_rename(index, ctx),
             WorkspaceAction::ActivateTabByNumber(number) => {
                 if let Some(last) = self.tabs.len().checked_sub(1) {
                     let index = if number >= 9 { last } else { number - 1 };
@@ -1186,13 +1379,16 @@ impl TypedActionView for Workspace {
                         }
                     }
                     TabMenuItem::MoveRight => self.move_tab(index, index + 1, ctx),
+                    TabMenuItem::Rename => self.start_rename(index, ctx),
                     _ => ctx.emit(match item {
                         TabMenuItem::TogglePin => WorkspaceEvent::TogglePinTab(index),
                         TabMenuItem::Close => WorkspaceEvent::CloseTab(index),
                         TabMenuItem::CloseOthers => WorkspaceEvent::CloseOtherTabs(index),
                         TabMenuItem::CloseToRight => WorkspaceEvent::CloseTabsToRight(index),
                         TabMenuItem::Reopen => WorkspaceEvent::ReopenClosedTab,
-                        TabMenuItem::MoveLeft | TabMenuItem::MoveRight => return,
+                        TabMenuItem::MoveLeft | TabMenuItem::MoveRight | TabMenuItem::Rename => {
+                            return;
+                        }
                     }),
                 }
             }

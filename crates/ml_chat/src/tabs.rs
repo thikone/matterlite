@@ -125,6 +125,9 @@ pub struct Tab {
     pub key: ChatKey,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub pinned: bool,
+    /// A name given to the tab (M9 step 8b), shown instead of the chat's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     /// When the tab was last active (a counter; larger is more recent).
     #[serde(skip)]
     used: u64,
@@ -147,6 +150,8 @@ pub struct ChatTabs {
     closed: Vec<Tab>,
     clock: u64,
     cap: usize,
+    /// New tabs go after all the tabs instead of after the active one (`tabs.new_tab_placement`).
+    new_at_end: bool,
 }
 
 /// The saved form.
@@ -202,8 +207,30 @@ impl ChatTabs {
         self.enforce_cap()
     }
 
+    /// Where [`ChatTabs::open`] puts a new tab: after all the tabs, or after the active one.
+    pub fn set_new_at_end(&mut self, at_end: bool) {
+        self.new_at_end = at_end;
+    }
+
+    /// Gives a tab a name of its own, or (`None`) the chat's again.
+    pub fn rename(&mut self, index: usize, title: Option<String>) {
+        if let Some(tab) = self.tabs.get_mut(index) {
+            tab.title = title
+                .map(|title| title.trim().to_owned())
+                .filter(|title| !title.is_empty());
+        }
+    }
+
+    /// The tabs' indices, the most recently active first (Ctrl+Tab's order); tabs not shown
+    /// since the start keep their places after them.
+    pub fn recent_order(&self) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.tabs.len()).collect();
+        order.sort_by_key(|&index| std::cmp::Reverse(self.tabs[index].used));
+        order
+    }
+
     /// Focuses the chat's tab, or opens one right after the active tab (after the pinned ones
-    /// when the active tab is pinned).
+    /// when the active tab is pinned), or after all of them (`set_new_at_end`).
     pub fn open(&mut self, key: ChatKey) -> Opened {
         if let Some(index) = self.position(&key) {
             self.activate(index);
@@ -211,14 +238,15 @@ impl ChatTabs {
         }
         let pinned = self.pinned_count();
         let at = match self.active {
-            Some(active) => (active + 1).max(pinned),
-            None => self.tabs.len(),
+            Some(active) if !self.new_at_end => (active + 1).max(pinned),
+            _ => self.tabs.len(),
         };
         self.tabs.insert(
             at,
             Tab {
                 key,
                 pinned: false,
+                title: None,
                 used: 0,
             },
         );
@@ -240,6 +268,7 @@ impl ChatTabs {
             Tab {
                 key,
                 pinned: true,
+                title: None,
                 used: 0,
             },
         );

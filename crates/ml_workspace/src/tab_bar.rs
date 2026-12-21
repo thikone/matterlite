@@ -14,16 +14,16 @@ use warp_core::ui::theme::Fill as ThemeFill;
 use warp_core::ui::theme::color::internal_colors;
 use warpui::color::ColorU;
 use warpui::elements::{
-    Align, Border, ChildAnchor, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
-    DispatchEventResult, Empty, EventHandler, Expanded, Fill, Flex, Hoverable, MainAxisAlignment,
-    MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
-    ParentOffsetBounds, Radius, SavePosition, Shrinkable, Stack, Text,
+    Align, Border, ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius,
+    CrossAxisAlignment, DispatchEventResult, Empty, EventHandler, Expanded, Fill, Flex, Hoverable,
+    MainAxisAlignment, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
+    ParentElement, ParentOffsetBounds, Radius, SavePosition, Shrinkable, Stack, Text,
 };
 use warpui::elements::{DragAxis, Draggable, DraggableState};
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
-use warpui::{AppContext, Element};
+use warpui::{AppContext, Element, ViewHandle};
 
 use crate::buttons::icon_button_with_color;
 use crate::keybindings;
@@ -91,6 +91,17 @@ pub struct TabSpec {
     pub tooltip: String,
 }
 
+impl TabSpec {
+    /// The tooltip, or the title when there is none.
+    pub fn tooltip_or_title(&self) -> &str {
+        if self.tooltip.is_empty() {
+            &self.title
+        } else {
+            &self.tooltip
+        }
+    }
+}
+
 /// The mark left of the title.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum TabLeading {
@@ -140,6 +151,8 @@ impl ChatTab {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TabMenuItem {
     TogglePin,
+    /// A name of the tab's own (M9 step 8b).
+    Rename,
     /// One place left or right, within the tab's group (M9 step 8a).
     MoveLeft,
     MoveRight,
@@ -152,7 +165,7 @@ pub enum TabMenuItem {
 #[derive(Default)]
 pub(crate) struct TabMenu {
     pub index: usize,
-    pub mouse_states: [MouseStateHandle; 7],
+    pub mouse_states: [MouseStateHandle; 8],
 }
 
 /// Which of the menu's moves and closes apply to its tab.
@@ -265,6 +278,8 @@ struct TabTarget {
     close: WorkspaceAction,
     /// The right-click menu; the Settings tab has none.
     menu: Option<WorkspaceAction>,
+    /// A double click renames the tab; not the Settings tab.
+    rename: Option<WorkspaceAction>,
     /// The tab is the last one, so no tab slides into its place when it closes.
     is_last: bool,
 }
@@ -303,6 +318,19 @@ pub(crate) struct TabBar<'a> {
     pub window_buttons: Option<Box<dyn Element>>,
     /// Leave room at the left for the native macOS buttons.
     pub macos_buttons: bool,
+    /// The close button at the tab's left end (`tabs.close_button_position`, M9 step 8b).
+    pub close_left: bool,
+    /// Unread marks, mention counts and "typing…" on the tabs (`tabs.show_indicators`).
+    pub indicators: bool,
+    /// The tab being renamed, and its field.
+    pub rename: Option<(usize, &'a ViewHandle<ml_editor::EditorView>)>,
+}
+
+/// How the tabs look, from the tab settings.
+#[derive(Clone, Copy)]
+struct TabLook {
+    close_left: bool,
+    indicators: bool,
 }
 
 /// A tab bar icon button as Warp draws one: sub-text colour, main-text colour and a fill while
@@ -371,7 +399,14 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         account_menu,
         window_buttons,
         macos_buttons,
+        close_left,
+        indicators,
+        rename,
     } = bar;
+    let look = TabLook {
+        close_left,
+        indicators,
+    };
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch);
@@ -382,9 +417,22 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
             activate: WorkspaceAction::ActivateTab(index),
             close: WorkspaceAction::CloseTab(index),
             menu: Some(WorkspaceAction::OpenTabMenu(index)),
+            rename: Some(WorkspaceAction::StartRename(index)),
             is_last: index == last,
         };
-        let mut element = render_tab(tab, &target, Some(index) == active, index == 0, appearance);
+        let renaming = rename
+            .filter(|(at, _)| *at == index)
+            .map(|(_, editor)| ChildView::new(editor).finish());
+        let is_renaming = renaming.is_some();
+        let mut element = render_tab(
+            tab,
+            &target,
+            Some(index) == active,
+            index == 0,
+            look,
+            renaming,
+            appearance,
+        );
         if let Some((menu, options)) = menu.filter(|(menu, _)| menu.index == index) {
             let mut stack = Stack::new().with_child(element);
             stack.add_positioned_overlay_child(
@@ -411,7 +459,18 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
                 }),
         };
         // Dragged sideways, the tab swaps places with its neighbours as it passes their
-        // middle (M9 step 8a, as Warp's tabs).
+        // middle (M9 step 8a, as Warp's tabs). Not while its name is edited, so the pointer
+        // selects text.
+        if is_renaming {
+            row.add_child(
+                Shrinkable::new(
+                    1.,
+                    SavePosition::new(sized.finish(), &target.position_id).finish(),
+                )
+                .finish(),
+            );
+            continue;
+        }
         let draggable = Draggable::new(tab.draggable_state.clone(), sized.finish())
             .with_drag_axis(DragAxis::HorizontalOnly)
             .on_drag(move |ctx, _, rect, _| {
@@ -433,10 +492,11 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
             activate: WorkspaceAction::ShowSettingsTab,
             close: WorkspaceAction::CloseSettingsTab,
             menu: None,
+            rename: None,
             is_last: true,
         };
         let element = SavePosition::new(
-            render_tab(tab, &target, shown, tabs.is_empty(), appearance),
+            render_tab(tab, &target, shown, tabs.is_empty(), look, None, appearance),
             &target.position_id,
         )
         .finish();
@@ -632,13 +692,21 @@ fn render_tab(
     target: &TabTarget,
     is_active: bool,
     is_first: bool,
+    look: TabLook,
+    // The name field in place of the title while the tab is renamed.
+    rename: Option<Box<dyn Element>>,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme().clone();
     let chat = theme.chat();
     let font = appearance.ui_font_family();
     let font_size = appearance.ui_font_size();
-    let spec = tab.spec.clone();
+    let mut spec = tab.spec.clone();
+    if !look.indicators {
+        spec.badge = TabBadge::None;
+        spec.unread = false;
+        spec.typing = false;
+    }
     let close_button = render_close_button(tab, target, appearance);
 
     let hoverable = Hoverable::new(tab.mouse_state.clone(), move |mouse_state| {
@@ -665,20 +733,28 @@ fn render_tab(
         if let Some(leading) = render_leading(spec.leading, text_color, font) {
             content.add_child(Container::new(leading).with_margin_right(6.).finish());
         }
-        content.add_child(
-            Shrinkable::new(
-                1.,
-                Text::new_inline(spec.title.clone(), font, font_size)
-                    .with_color(text_color)
-                    .with_style(Properties::default().weight(if spec.unread {
-                        Weight::Bold
-                    } else {
-                        Weight::Normal
-                    }))
+        let title = match rename {
+            // As high as a line, so the text sits in the middle of the tab.
+            Some(field) => ConstrainedBox::new(
+                Container::new(field)
+                    .with_horizontal_padding(4.)
+                    .with_vertical_padding(1.)
+                    .with_border(Border::all(1.).with_border_fill(theme.accent()))
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(3.)))
                     .finish(),
             )
+            .with_height((font_size * 1.6).round())
             .finish(),
-        );
+            None => Text::new_inline(spec.title.clone(), font, font_size)
+                .with_color(text_color)
+                .with_style(Properties::default().weight(if spec.unread {
+                    Weight::Bold
+                } else {
+                    Weight::Normal
+                }))
+                .finish(),
+        };
+        content.add_child(Shrinkable::new(1., title).finish());
         if spec.typing {
             content.add_child(
                 Container::new(
@@ -753,16 +829,29 @@ fn render_tab(
             None
         };
         if let Some(slot) = slot {
+            let (offset, parent, child) = if look.close_left {
+                (
+                    CLOSE_BUTTON_INSET,
+                    ParentAnchor::MiddleLeft,
+                    ChildAnchor::MiddleLeft,
+                )
+            } else {
+                (
+                    -CLOSE_BUTTON_INSET,
+                    ParentAnchor::MiddleRight,
+                    ChildAnchor::MiddleRight,
+                )
+            };
             stack.add_positioned_child(
                 ConstrainedBox::new(slot)
                     .with_width(CLOSE_BUTTON_WIDTH)
                     .with_height(CLOSE_BUTTON_WIDTH)
                     .finish(),
                 OffsetPositioning::offset_from_parent(
-                    vec2f(-CLOSE_BUTTON_INSET, 0.),
+                    vec2f(offset, 0.),
                     ParentOffsetBounds::ParentByPosition,
-                    ParentAnchor::MiddleRight,
-                    ChildAnchor::MiddleRight,
+                    parent,
+                    child,
                 ),
             );
         }
@@ -794,6 +883,12 @@ fn render_tab(
     });
     let hoverable = match target.menu {
         Some(menu) => hoverable.on_right_click(move |ctx, _, _| ctx.dispatch_typed_action(menu)),
+        None => hoverable,
+    };
+    let hoverable = match target.rename {
+        Some(rename) => {
+            hoverable.on_double_click(move |ctx, _, _| ctx.dispatch_typed_action(rename))
+        }
         None => hoverable,
     };
     let tab_element = hoverable.with_cursor(Cursor::PointingHand).finish();
@@ -914,6 +1009,7 @@ fn render_tab_menu(
             },
             true,
         ),
+        (TabMenuItem::Rename, "Rename tab", true),
         (TabMenuItem::MoveLeft, "Move tab left", options.left),
         (TabMenuItem::MoveRight, "Move tab right", options.right),
         (TabMenuItem::Close, "Close tab", true),
@@ -1413,5 +1509,63 @@ fn render_account_button(
     })
     .on_click(|ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::OpenAccountMenu))
     .with_cursor(Cursor::PointingHand)
+    .finish()
+}
+
+/// Ctrl+Tab's list (M9 step 8b, Warp's Ctrl+Tab palette): the tabs as last shown, the one
+/// picked so far marked; shown in the window's top middle while Ctrl is held.
+pub(crate) fn render_tab_cycle(
+    tabs: &[ChatTab],
+    order: &[usize],
+    selected: usize,
+    appearance: &Appearance,
+) -> Box<dyn Element> {
+    let theme = appearance.theme();
+    let font = appearance.ui_font_family();
+    let size = appearance.ui_font_size();
+    let text = theme.main_text_color(theme.surface_2()).into_solid();
+    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
+    for (place, index) in order.iter().enumerate() {
+        let Some(tab) = tabs.get(*index) else {
+            continue;
+        };
+        let mut row = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(8.);
+        if let Some(leading) = render_leading(tab.spec.leading, text, font) {
+            row.add_child(leading);
+        }
+        row.add_child(
+            Shrinkable::new(
+                1.,
+                Text::new_inline(tab.spec.title.clone(), font, size)
+                    .with_color(text)
+                    .finish(),
+            )
+            .finish(),
+        );
+        let mut item = Container::new(row.finish())
+            .with_horizontal_padding(12.)
+            .with_vertical_padding(6.)
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+        if place == selected {
+            item = item.with_background(internal_colors::fg_overlay_3(theme));
+        }
+        column.add_child(item.finish());
+    }
+    Align::new(
+        Container::new(
+            ConstrainedBox::new(column.finish())
+                .with_width(360.)
+                .finish(),
+        )
+        .with_uniform_padding(6.)
+        .with_background(theme.surface_2())
+        .with_border(Border::all(1.).with_border_fill(theme.outline()))
+        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+        .with_margin_top(80.)
+        .finish(),
+    )
+    .top_center()
     .finish()
 }

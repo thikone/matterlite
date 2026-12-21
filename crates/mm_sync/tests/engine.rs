@@ -169,6 +169,58 @@ async fn until(engine: &EngineHandle, matches: impl Fn(&Event) -> bool) -> Vec<E
     }
 }
 
+/// A channel's posts answered in pages as the server does: the newest `per_page` (or
+/// `limit_before` for the unread posts), or those before `before`.
+#[derive(Clone)]
+struct PagedPosts {
+    /// Newest first.
+    order: Vec<String>,
+    posts: serde_json::Map<String, Value>,
+}
+
+impl wiremock::Respond for PagedPosts {
+    fn respond(&self, request: &Request) -> ResponseTemplate {
+        let query = |key: &str| {
+            request
+                .url
+                .query_pairs()
+                .find(|(name, _)| name == key)
+                .map(|(_, value)| value.into_owned())
+        };
+        let per_page = query("per_page")
+            .or_else(|| query("limit_before"))
+            .and_then(|value| value.parse::<usize>().ok())
+            .unwrap_or(60);
+        let start = match query("before") {
+            Some(before) => match self.order.iter().position(|id| *id == before) {
+                Some(at) => at + 1,
+                None => self.order.len(),
+            },
+            None => 0,
+        };
+        let page: Vec<String> = self
+            .order
+            .iter()
+            .skip(start)
+            .take(per_page)
+            .cloned()
+            .collect();
+        let posts: serde_json::Map<String, Value> = page
+            .iter()
+            .filter_map(|id| self.posts.get(id).map(|post| (id.clone(), post.clone())))
+            .collect();
+        let prev = self
+            .order
+            .get(start + page.len())
+            .filter(|_| !page.is_empty())
+            .cloned()
+            .unwrap_or_default();
+        ResponseTemplate::new(200).set_body_json(json!({
+            "order": page, "posts": posts, "next_post_id": "", "prev_post_id": prev
+        }))
+    }
+}
+
 /// Waits for changes until the store satisfies `done`.
 async fn until_store(engine: &EngineHandle, done: impl Fn(&mm_store::Store) -> bool) {
     loop {
@@ -1507,14 +1559,16 @@ async fn a_smaller_history_window_prunes_the_store_and_the_cache() {
         );
         order.push(id);
     }
-    let page = json!({"order": order, "posts": posts, "next_post_id": "", "prev_post_id": ""});
+    // Pages as the server makes them (`per_page`, `before`): a re-fetch of the newest page
+    // after the window shrank gets those posts only, not the old ones again.
+    let paged = PagedPosts { order, posts };
     for route in [
         format!("/api/v4/channels/{dev}/posts"),
         format!("/api/v4/users/{ALICE}/channels/{dev}/posts/unread"),
     ] {
         Mock::given(method("GET"))
             .and(path(route))
-            .respond_with(ResponseTemplate::new(200).set_body_json(page.clone()))
+            .respond_with(paged.clone())
             .with_priority(1)
             .mount(&server)
             .await;

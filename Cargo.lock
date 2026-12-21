@@ -5167,6 +5167,8 @@ dependencies = [
 name = "ml_workspace"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
+ "concat-idents",
  "enum-iterator",
  "log",
  "ml_editor",
@@ -5174,8 +5176,12 @@ dependencies = [
  "pathfinder_color",
  "pathfinder_geometry",
  "regex",
+ "schemars",
+ "serde",
+ "serde_json",
  "serde_yaml 0.8.26",
  "settings",
+ "settings_value",
  "tempfile",
  "warp_core",
  "warpui",

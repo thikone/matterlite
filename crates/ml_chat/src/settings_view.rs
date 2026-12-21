@@ -170,6 +170,10 @@ impl SettingsView {
         ctx.subscribe_to_model(&SelectionSettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&DisplaySettings::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(
+            &ml_workspace::tab_settings::TabSettings::handle(ctx),
+            |_, _, _, ctx| ctx.notify(),
+        );
+        ctx.subscribe_to_model(
             &ml_file_views::FileViewSettings::handle(ctx),
             |_, _, _, ctx| ctx.notify(),
         );
