@@ -282,6 +282,15 @@ impl ToolPanel {
     pub fn set_active_tab(&mut self, tab: ToolPanelTab, ctx: &mut ViewContext<Self>) {
         if self.active_tab != tab {
             self.active_tab = tab;
+            // Read out to screen readers (M9 step 10c).
+            if ctx.is_screen_reader_enabled().unwrap_or(false) {
+                ctx.emit_a11y_content(
+                    warpui::accessibility::AccessibilityContent::new_without_help(
+                        format!("{} tab", tab.title()),
+                        warpui::accessibility::WarpA11yRole::UserAction,
+                    ),
+                );
+            }
             ctx.notify();
         }
     }

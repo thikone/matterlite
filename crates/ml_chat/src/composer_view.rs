@@ -101,6 +101,8 @@ pub struct ComposerView {
     /// Names this session's uploads.
     upload_prefix: String,
     attach_state: MouseStateHandle,
+    /// The field's placeholder, which names it for screen readers too (M9 step 10c).
+    label: String,
     snippet_state: MouseStateHandle,
     send_as_file_state: MouseStateHandle,
     /// The remove buttons of the chips, by client id.
@@ -188,6 +190,7 @@ impl ComposerView {
                     .map_or(0, |time| time.as_millis())
             ),
             attach_state: MouseStateHandle::default(),
+            label: String::new(),
             snippet_state: MouseStateHandle::default(),
             send_as_file_state: MouseStateHandle::default(),
             chip_states: HashMap::new(),
@@ -581,6 +584,7 @@ impl ComposerView {
         } else {
             InteractionState::Editable
         };
+        self.label = placeholder.clone();
         self.editor.update(ctx, |editor, ctx| {
             editor.set_placeholder_text(placeholder, ctx);
             if editor.interaction_state(ctx) != state {
@@ -1130,8 +1134,15 @@ impl View for ComposerView {
     }
 
     fn on_focus(&mut self, focus_ctx: &FocusContext, ctx: &mut ViewContext<Self>) {
-        if focus_ctx.is_self_focused() {
-            ctx.focus(&self.editor);
+        match focus_ctx {
+            FocusContext::SelfFocused => ctx.focus(&self.editor),
+            // The field is named when it takes the keyboard.
+            FocusContext::DescendentFocused(id) if *id == self.editor.id() => {
+                if !self.label.is_empty() {
+                    crate::a11y::announce(ctx, format!("{}, message field", self.label));
+                }
+            }
+            FocusContext::DescendentFocused(_) => {}
         }
     }
 

@@ -34,6 +34,7 @@ use winit::monitor::MonitorHandle;
 use winit::platform::windows::{BackdropType, WindowExtWindows};
 use winit::window::{CursorIcon, Fullscreen, ResizeDirection, UserAttentionType, WindowLevel};
 
+use super::accessibility::Accessibility;
 use super::app::CustomEvent;
 #[cfg(windows)]
 use super::windows::{WindowAttributeErr, get_system_caption_button_bounds, set_window_attribute};
@@ -766,8 +767,8 @@ impl Window {
         window_class: &Option<String>,
         tiling_window_manager: bool,
         downrank_non_nvidia_vulkan_adapters: bool,
-    ) -> Result<winit::window::WindowId> {
-        let window = create_window(
+    ) -> Result<(winit::window::WindowId, Accessibility)> {
+        let (window, mut accessibility) = create_window(
             window_target,
             &window_options,
             window_class,
@@ -775,6 +776,7 @@ impl Window {
         )?;
 
         let window = Arc::new(window);
+        accessibility.set_window(window.clone());
 
         // Use the window's size as the initial surface size, ensuring that the
         // surface has a minimum size of 1 along each dimension.
@@ -812,7 +814,7 @@ impl Window {
             surface_requires_reconfiguration: false,
             level: window_level_for_style(window_options.style),
         }));
-        Ok(window_id)
+        Ok((window_id, accessibility))
     }
 
     pub fn update_size_if_needed(&self) -> Result<(), renderer::Error> {
@@ -1295,7 +1297,7 @@ fn create_window(
     window_options: &WindowOptions,
     _window_class: &Option<String>,
     tiling_window_manager: bool,
-) -> Result<winit::window::Window> {
+) -> Result<(winit::window::Window, Accessibility)> {
     let decorations = !window_options.hide_title_bar;
 
     let mut window_attributes = winit::window::WindowAttributes::default()
@@ -1307,10 +1309,9 @@ fn create_window(
     if let Some(title) = &window_options.title {
         window_attributes.title = title.to_owned();
     }
-    // MatterLite: an app started into the tray makes its window without showing it.
-    if window_options.start_hidden {
-        window_attributes.visible = false;
-    }
+    // MatterLite: the window is made hidden: AccessKit's adapter must exist before it is first
+    // shown (M9 step 10c). It is shown below, unless the app starts into the tray.
+    window_attributes.visible = false;
 
     #[cfg_attr(
         not(windows),
@@ -1434,10 +1435,13 @@ fn create_window(
         }
     }
 
-    #[allow(clippy::let_and_return)]
-    let created_window = window_target
+    let created_window: Result<winit::window::Window> = window_target
         .create_window(window_attributes)
         .map_err(Into::into);
+    let accessibility = created_window
+        .as_ref()
+        .ok()
+        .map(|window| Accessibility::new(window_target, window));
 
     #[cfg(target_os = "linux")]
     if let Ok(window) = created_window.as_ref() {
@@ -1517,7 +1521,14 @@ fn create_window(
         }
     }
 
-    created_window
+    #[cfg(not(windows))]
+    if let Ok(window) = created_window.as_ref()
+        && !window_options.start_hidden
+    {
+        window.set_visible(true);
+    }
+
+    created_window.map(|window| (window, accessibility.expect("made with the window")))
 }
 
 #[cfg(windows)]

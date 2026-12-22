@@ -55,6 +55,9 @@ license = "AGPL-3.0-only"
 publish = false
 
 [workspace.dependencies]
+# Screen-reader announcements through the winit windows (M9 step 10c); Apache-2.0 / MIT.
+accesskit = "0.25"
+accesskit_winit = "0.34"
 # LaTeX in messages (M9 step 10b): RaTeX, KaTeX-compatible, pure Rust (MIT).
 ratex-layout = "0.1.16"
 ratex-parser = "0.1.16"
@@ -339,6 +342,8 @@ inherits = "release-lto"
 strip = "symbols"
 
 [patch.crates-io]
+# accesskit_winit asks for winit 0.30 from crates.io: it gets Warp's fork, the one WarpUI uses.
+winit = { git = "https://github.com/warpdotdev/winit.git", rev = "a4e0ecb5f9626ccac9445a73dc28354b52423abc" }
 # Fixes a CoreText font-descriptor leak not yet in a crates.io release (servo/core-foundation-rs#746).
 core-foundation = { git = "https://github.com/servo/core-foundation-rs", rev = "6f844cf1a1a18e25b70fcdf1bcdc458555bd2eff" }
 core-foundation-sys = { git = "https://github.com/servo/core-foundation-rs", rev = "6f844cf1a1a18e25b70fcdf1bcdc458555bd2eff" }

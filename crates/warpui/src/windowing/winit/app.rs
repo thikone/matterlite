@@ -32,6 +32,8 @@ pub enum CustomEvent {
     },
     /// Run the wrapped task on the main thread.
     RunTask(ManuallyDrop<async_task::Runnable>),
+    /// Have the screen reader read this out (MatterLite, M9 step 10c).
+    Announce(String),
     /// Exit the event loop, terminating the application.
     Terminate(TerminationMode),
     /// Close the specified window.

@@ -292,6 +292,8 @@ pub struct RootView {
     pane_views: Vec<ViewHandle<ChannelView>>,
     /// The active tab's panes as last shown, and the focused one.
     shown_panes: Option<(PaneNode<ChatKey>, ChatKey)>,
+    /// The chat, thread or file last read out to a screen reader (M9 step 10c).
+    announced: Option<ChatKey>,
     /// A split asked for (Ctrl+Shift+D/E): the switcher's choice goes into a new pane there.
     split_direction: Option<Direction>,
     /// The workspace moved the focus to a pane already (a click, Ctrl+Alt+arrow).
@@ -462,6 +464,7 @@ impl RootView {
             waiting_files: HashSet::new(),
             pane_views: Vec::new(),
             shown_panes: None,
+            announced: None,
             split_direction: None,
             pane_focused_by_workspace: false,
             panel_file: None,
@@ -586,11 +589,14 @@ impl RootView {
                     version,
                     message,
                 } => {
-                    me.dialog = Some(Dialog::RestoreVersion {
-                        post: post.clone(),
-                        version: version.clone(),
-                        message: message.clone(),
-                    });
+                    me.open_dialog(
+                        Dialog::RestoreVersion {
+                            post: post.clone(),
+                            version: version.clone(),
+                            message: message.clone(),
+                        },
+                        ctx,
+                    );
                     ctx.notify();
                 }
             });
@@ -836,10 +842,13 @@ impl RootView {
                 self.go_to_post(channel.clone(), post.clone(), ctx)
             }
             ChannelEvent::ConfirmDelete { post, replies } => {
-                self.dialog = Some(Dialog::DeletePost {
-                    post: post.clone(),
-                    replies: *replies,
-                });
+                self.open_dialog(
+                    Dialog::DeletePost {
+                        post: post.clone(),
+                        replies: *replies,
+                    },
+                    ctx,
+                );
                 ctx.notify();
             }
             ChannelEvent::OpenFile { path, info } => self.open_file(path.clone(), info, ctx),
@@ -860,7 +869,7 @@ impl RootView {
                 self.open_lightbox(images.clone(), *index, ctx)
             }
             ChannelEvent::ReactionLimit => {
-                self.dialog = Some(Dialog::ReactionLimit);
+                self.open_dialog(Dialog::ReactionLimit, ctx);
                 ctx.notify();
             }
             ChannelEvent::ClearFilter => {
@@ -903,7 +912,7 @@ impl RootView {
             // Handled with its view in `on_channel_view_event`.
             ChannelEvent::PickOption { .. } | ChannelEvent::ClosePane => {}
             ChannelEvent::Logout => {
-                self.dialog = Some(Dialog::Account);
+                self.open_dialog(Dialog::Account, ctx);
                 ctx.notify();
             }
             ChannelEvent::SearchHistory(term) => {
@@ -1332,7 +1341,7 @@ impl RootView {
             .map(|name| name.to_string_lossy().into_owned())
             .unwrap_or_default();
         if crate::file_cards::is_executable(&name) {
-            self.dialog = Some(Dialog::OpenExecutable(path));
+            self.open_dialog(Dialog::OpenExecutable(path), ctx);
             ctx.notify();
         } else {
             ctx.open_file_path(&path);
@@ -1423,6 +1432,54 @@ impl RootView {
                 workspace.focus_content(ctx);
             }
         });
+        self.announce_shown(&tab.key, keys.len() > 1, ctx);
+    }
+
+    /// Shows a dialog, and reads its title out to screen readers (M9 step 10c).
+    fn open_dialog(&mut self, dialog: Dialog, ctx: &mut ViewContext<Self>) {
+        let title = match &dialog {
+            Dialog::Account => "Account",
+            Dialog::DeletePost { .. } => "Delete message",
+            Dialog::ReactionLimit => "You've reached the reaction limit",
+            Dialog::OpenExecutable(_) => "Open this file?",
+            Dialog::DiscardEdits { .. } => "Discard your changes?",
+            Dialog::DeleteTheme(_) => "Are you sure you want to delete this theme?",
+            Dialog::RestoreVersion { .. } => "Restore this version?",
+        };
+        crate::a11y::announce(ctx, format!("{title}, dialog. Escape closes it."));
+        self.dialog = Some(dialog);
+    }
+
+    /// Reads out the chat, thread or file now shown (or focused in a split), once each time it
+    /// changes.
+    fn announce_shown(&mut self, key: &ChatKey, split: bool, ctx: &mut ViewContext<Self>) {
+        if self.announced.as_ref() == Some(key) || !crate::a11y::listening(ctx) {
+            self.announced = Some(key.clone());
+            return;
+        }
+        self.announced = Some(key.clone());
+        let Some(store) = Session::as_ref(ctx).store().cloned() else {
+            return;
+        };
+        let text = {
+            let Ok(store) = store.read() else {
+                return;
+            };
+            let what = match key {
+                ChatKey::Channel(channel) => crate::a11y::chat(&store, channel),
+                ChatKey::Thread(root) => {
+                    let author = store
+                        .posts
+                        .get(root)
+                        .and_then(|post| store.user_name(&post.user_id))
+                        .unwrap_or_else(|| "someone".to_owned());
+                    format!("Thread started by {author}")
+                }
+                ChatKey::File(file) => format!("File {}", file.name),
+            };
+            if split { format!("{what}, pane") } else { what }
+        };
+        crate::a11y::announce(ctx, text);
     }
 
     /// The chat views: the first pane's, then the further panes'.
@@ -1510,11 +1567,14 @@ impl RootView {
             .filter(|file| self.is_edited(file, ctx))
             .cloned()
         {
-            self.dialog = Some(Dialog::DiscardEdits {
-                file: file.id,
-                name: file.name,
-                tab: false,
-            });
+            self.open_dialog(
+                Dialog::DiscardEdits {
+                    file: file.id,
+                    name: file.name,
+                    tab: false,
+                },
+                ctx,
+            );
             ctx.notify();
             return;
         }
@@ -1853,7 +1913,7 @@ impl RootView {
                 Session::handle(ctx).update(ctx, |session, ctx| session.add_account(ctx));
             }
             WorkspaceEvent::AccountDetails => {
-                self.dialog = Some(Dialog::Account);
+                self.open_dialog(Dialog::Account, ctx);
                 ctx.notify();
             }
             WorkspaceEvent::NewTab => self.open_switcher(ctx),
@@ -1869,7 +1929,7 @@ impl RootView {
             WorkspaceEvent::SettingsClosed => self.settings = None,
             WorkspaceEvent::CreateTheme(mode) => self.open_theme_creator(mode, ctx),
             WorkspaceEvent::DeleteTheme(ref kind) => {
-                self.dialog = Some(Dialog::DeleteTheme(kind.clone()));
+                self.open_dialog(Dialog::DeleteTheme(kind.clone()), ctx);
                 ctx.notify();
             }
             WorkspaceEvent::BannerAction => {
@@ -1896,11 +1956,14 @@ impl RootView {
                     })
                     .cloned();
                 if let Some(file) = edited {
-                    self.dialog = Some(Dialog::DiscardEdits {
-                        file: file.id,
-                        name: file.name,
-                        tab: true,
-                    });
+                    self.open_dialog(
+                        Dialog::DiscardEdits {
+                            file: file.id,
+                            name: file.name,
+                            tab: true,
+                        },
+                        ctx,
+                    );
                     ctx.notify();
                     return;
                 }

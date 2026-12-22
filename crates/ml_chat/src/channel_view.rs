@@ -457,6 +457,8 @@ pub struct ChannelView {
     close_state: MouseStateHandle,
     /// The chat is one of a tab's split panes: its header has a close button (M9 step 9).
     in_split: bool,
+    /// Messages up to this time were read out or there when the chat showed (M9 step 10c).
+    heard_through: i64,
     shared: Rc<Shared>,
     /// The channel's name, icon and header line, and its member count.
     title: String,
@@ -669,6 +671,7 @@ impl ChannelView {
             open_beside_state: MouseStateHandle::default(),
             close_state: MouseStateHandle::default(),
             in_split: false,
+            heard_through: 0,
             shared: Rc::new(Shared {
                 rows: Vec::new(),
                 lookup: lookup.clone(),
@@ -1110,6 +1113,7 @@ impl ChannelView {
             Session::as_ref(ctx).send(Command::OpenThread(root.clone()));
         }
         self.key = key;
+        self.heard_through = now_ms();
         self.editing = None;
         self.menu = None;
         self.picking = None;
@@ -1155,6 +1159,9 @@ impl ChannelView {
         let mut rows = false;
         let mut header = false;
         let mut roles = false;
+        // New messages to read out (M9 step 10c).
+        let listening = crate::a11y::listening(ctx);
+        let mut heard = Vec::new();
         {
             let Ok(store) = shared_store.read() else {
                 return;
@@ -1177,6 +1184,15 @@ impl ChannelView {
                     }
                     StoreDelta::PostsChanged(ids) => {
                         rows |= ids.iter().any(|id| self.concerns(&store, &key, id));
+                        if listening {
+                            for id in ids {
+                                if self.concerns(&store, &key, id)
+                                    && let Some(text) = self.new_message(&store, id)
+                                {
+                                    heard.push(text);
+                                }
+                            }
+                        }
                     }
                     StoreDelta::PostsRemoved(ids) => {
                         rows |= ids.iter().any(|id| self.shows_post(id));
@@ -1240,6 +1256,9 @@ impl ChannelView {
                 }
             }
         }
+        for text in heard {
+            crate::a11y::announce(ctx, text);
+        }
         // Messages render with the lookup: a new one renders them again.
         rows |= self.lookup_dirty;
         if rows || roles {
@@ -1258,6 +1277,28 @@ impl ChannelView {
 
     /// Whether a changed (or new) post shows in the chat on screen: it does, or it is in the
     /// part of the channel the rows are for, or it is the thread's.
+    /// A message someone else posted here after the chat showed, as it is read out; once each.
+    fn new_message(&mut self, store: &Store, id: &PostId) -> Option<String> {
+        let post = store.posts.get(id)?;
+        if post.create_at <= self.heard_through
+            || post.user_id == store.me
+            || post.is_system()
+            || post.delete_at != 0
+        {
+            return None;
+        }
+        self.heard_through = post.create_at;
+        let author = store
+            .user_name(&post.user_id)
+            .unwrap_or_else(|| "Someone".to_owned());
+        let text = mm_render::render_post(post, &self.lookup.context()).plain_text();
+        let chat = self
+            .in_split
+            .then(|| store.channel_name(&post.channel_id))
+            .flatten();
+        Some(crate::a11y::message(&author, &text, chat.as_deref()))
+    }
+
     fn concerns(&self, store: &Store, key: &ChatKey, id: &PostId) -> bool {
         if self.shows_post(id) {
             return true;

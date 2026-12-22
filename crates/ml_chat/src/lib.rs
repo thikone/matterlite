@@ -3,6 +3,7 @@
 //! MatterLite's chat models and views on top of the sync engine (`mm_sync`) and the window
 //! shell (`ml_workspace`): the signed-in [`Session`], the login screen and the window root.
 
+mod a11y;
 mod account_form;
 pub mod account_theme;
 mod activity_pane;

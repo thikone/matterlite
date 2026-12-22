@@ -473,7 +473,15 @@ impl platform::Delegate for AppDelegate {
 
     fn open_character_palette(&self) {}
 
-    fn set_accessibility_contents(&self, content: accessibility::AccessibilityContent) {}
+    fn set_accessibility_contents(&self, content: accessibility::AccessibilityContent) {
+        // Nothing to compute or send while no screen reader listens.
+        if super::accessibility::is_active() {
+            self.event_loop_proxy
+                .send_event(CustomEvent::Announce(super::accessibility::spoken(
+                    &content,
+                )));
+        }
+    }
 
     fn register_global_shortcut(&self, shortcut: keymap::Keystroke) {
         if let Some(handler) = &self.global_hotkey_handler {
@@ -493,7 +501,7 @@ impl platform::Delegate for AppDelegate {
     }
 
     fn is_screen_reader_enabled(&self) -> Option<bool> {
-        None
+        Some(super::accessibility::is_active())
     }
 
     fn microphone_access_state(&self) -> MicrophoneAccessState {

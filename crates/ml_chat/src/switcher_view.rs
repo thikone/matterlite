@@ -90,6 +90,31 @@ impl SwitcherView {
             field.set_placeholder_text(placeholder, ctx);
         });
         self.refresh(ctx);
+        // Read out as it opens (M9 step 10c).
+        crate::a11y::announce(
+            ctx,
+            format!(
+                "{placeholder}. Type a name; up and down choose, Enter opens, Escape closes. {}",
+                self.selected_text()
+            ),
+        );
+    }
+
+    /// The selected chat as it is read out: "Dev, team Second, 2 unread".
+    fn selected_text(&self) -> String {
+        let Some(item) = self.items.get(self.selected) else {
+            return "No chats found.".to_owned();
+        };
+        let mut text = item.name.clone();
+        if let Some(team) = &item.team {
+            text.push_str(&format!(", team {team}"));
+        }
+        if item.unread.mentions > 0 {
+            text.push_str(&format!(", {} mentions", item.unread.mentions));
+        } else if item.unread.messages > 0 && !item.unread.muted {
+            text.push_str(", unread");
+        }
+        text
     }
 
     fn refresh(&mut self, ctx: &mut ViewContext<Self>) {
@@ -111,6 +136,10 @@ impl SwitcherView {
         if !self.items.is_empty() {
             let len = self.items.len() as isize;
             self.selected = (self.selected as isize + delta).rem_euclid(len) as usize;
+            if crate::a11y::listening(ctx) {
+                let text = self.selected_text();
+                crate::a11y::announce(ctx, text);
+            }
             ctx.notify();
         }
     }

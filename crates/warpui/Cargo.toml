@@ -160,6 +160,10 @@ winit.workspace = true
 wgpu.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd", target_os = "windows"))'.dependencies]
+# Screen-reader announcements on Windows (UI Automation) and Linux (AT-SPI) (MatterLite,
+# M9 step 10c).
+accesskit.workspace = true
+accesskit_winit.workspace = true
 arboard = { workspace = true, features = [
     "wayland-data-control",
     "image-data",

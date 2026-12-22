@@ -164,6 +164,8 @@ struct WindowState {
     scroll_velocity: Option<ScrollVelocity>,
     /// Abort handle for momentum scrolling timer. Present only during the momentum phase.
     momentum_scroll_abort: Option<AbortHandle>,
+    /// The window's screen-reader announcements (MatterLite, M9 step 10c).
+    accessibility: Option<super::accessibility::Accessibility>,
 }
 
 impl WindowState {
@@ -181,6 +183,7 @@ impl WindowState {
             last_touch_purpose: None,
             scroll_velocity: None,
             momentum_scroll_abort: None,
+            accessibility: None,
         }
     }
 
@@ -533,6 +536,17 @@ impl EventLoop {
     pub fn handle_event(&mut self, evt: Event<CustomEvent>, window_target: &ActiveEventLoop) {
         window_target.set_control_flow(ControlFlow::Wait);
 
+        // AccessKit sees every window event first.
+        if let Event::WindowEvent { window_id, event } = &evt
+            && let Some(accessibility) = self
+                .state
+                .windows
+                .get_mut(window_id)
+                .and_then(|state| state.accessibility.as_mut())
+        {
+            accessibility.process_event(event);
+        }
+
         match evt {
             Event::NewEvents(StartCause::Init) => {
                 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
@@ -603,8 +617,9 @@ impl EventLoop {
                     is_tiling_window_manager,
                     self.downrank_non_nvidia_vulkan_adapters,
                 ) {
-                    Ok(winit_window_id) => {
-                        let window_state = WindowState::new(window_id);
+                    Ok((winit_window_id, accessibility)) => {
+                        let mut window_state = WindowState::new(window_id);
+                        window_state.accessibility = Some(accessibility);
                         self.state.windows.insert(winit_window_id, window_state);
                         // Now that the window has opened and we know its
                         // actual size, notify the framework that the window
@@ -615,6 +630,22 @@ impl EventLoop {
                         report_error!(err.context("Failed to open window"));
                         // Tell the app that the window is "closing".
                         self.callbacks.window_will_close(window_id);
+                    }
+                }
+            }
+            Event::UserEvent(CustomEvent::Announce(text)) => {
+                // Read out in the active window, or in every window when none is.
+                let active = self.ui_app.read(|ctx| ctx.windows().active_window());
+                let has_active = self
+                    .state
+                    .windows
+                    .values()
+                    .any(|state| Some(state.window_id) == active);
+                for state in self.state.windows.values_mut() {
+                    if (!has_active || Some(state.window_id) == active)
+                        && let Some(accessibility) = state.accessibility.as_mut()
+                    {
+                        accessibility.announce(text.clone());
                     }
                 }
             }

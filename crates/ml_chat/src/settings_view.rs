@@ -567,6 +567,7 @@ impl SettingsView {
             self.stop_recording(ctx);
             self.shortcuts.error = None;
             self.page = page;
+            crate::a11y::announce(ctx, format!("{} page", page.title()));
             self.dropdown = None;
             self.confirm_apply = false;
             self.confirm_prune = None;
@@ -1002,6 +1003,17 @@ impl View for SettingsView {
         "SettingsView"
     }
 
+    fn accessibility_contents(
+        &self,
+        _: &AppContext,
+    ) -> Option<warpui::accessibility::AccessibilityContent> {
+        Some(warpui::accessibility::AccessibilityContent::new(
+            format!("Settings, {} page", self.page.title()),
+            "Type to search the settings; up and down move between the pages.",
+            warpui::accessibility::WarpA11yRole::WindowRole,
+        ))
+    }
+
     fn keymap_context(&self, _: &AppContext) -> Context {
         Self::default_keymap_context()
     }
@@ -1100,6 +1112,16 @@ impl TypedActionView for SettingsView {
             SettingsViewAction::Change(key, change) => {
                 self.dropdown = None;
                 ctx.notify();
+                // Read out the new value (M9 step 10c).
+                if crate::a11y::listening(ctx)
+                    && let Some(text) = page_sections(self.page, &self.query, ctx)
+                        .into_iter()
+                        .flat_map(|section| section.rows)
+                        .find(|row| row.key == key)
+                        .and_then(|row| crate::a11y::setting(&row, change))
+                {
+                    crate::a11y::announce(ctx, text);
+                }
                 match settings_pages::apply(key, change, ctx) {
                     Some(Effect::ChooseTheme(mode)) => {
                         ctx.emit(SettingsViewEvent::ChooseTheme(mode))
