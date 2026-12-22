@@ -1233,6 +1233,42 @@ async fn commands_before_the_first_contact_wait_and_a_shutdown_does_not() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn ui_state_set_while_the_server_is_unreachable_is_kept_at_shutdown() {
+    // A known account whose server stops answering: the tabs changed meanwhile are saved
+    // when the app quits before it answers again (M9 step 9).
+    let server = server().await;
+    let dir = tempfile::tempdir().unwrap();
+    bootstrap(&server, dir.path()).await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/users/me"))
+        .respond_with(ResponseTemplate::new(503))
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let engine = start(&server, dir.path(), true);
+    until(&engine, |event| {
+        matches!(
+            event,
+            Event::Connection(mm_sync::ConnectionState::Offline { .. })
+        )
+    })
+    .await;
+    engine.send(Command::SetUiState {
+        key: "tabs".into(),
+        value: Some("split".into()),
+    });
+    engine.send(Command::SetUiState {
+        key: "right_panel".into(),
+        value: None,
+    });
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    engine.shutdown();
+    let state = mm_cache::ui_state(&account_dir(&server, dir.path()));
+    assert_eq!(state.get("tabs").map(String::as_str), Some("split"));
+    assert!(!state.contains_key("right_panel"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn saved_preferences_show_at_once_and_go_back_if_refused() {
     let server = server().await;
     let dir = tempfile::tempdir().unwrap();

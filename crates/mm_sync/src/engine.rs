@@ -325,7 +325,10 @@ impl Engine {
         }
 
         // 2. The token, retried while the network is down.
-        let me = self.check_token(commands).await?;
+        let Some(me) = self.check_token(commands).await else {
+            self.save_deferred_ui_state(cache.as_mut());
+            return None;
+        };
         if self.store.read().expect("store lock").me != me.id {
             // Another user than the cached one, or no cache yet.
             *self.store.write().expect("store lock") = mm_store::Store::new(me.clone());
@@ -781,7 +784,7 @@ impl Engine {
     ///
     /// Commands that come meanwhile wait in [`Engine::deferred`] for the main loop (the UI
     /// reads the hydrated store meanwhile); typing notices are dropped. A shutdown stops at
-    /// once, also during a request.
+    /// once, also during a request, leaving the commands in [`Engine::deferred`].
     async fn check_token(&mut self, commands: &Receiver<Command>) -> Option<User> {
         let mut delay = Duration::from_secs(3);
         let mut deferred = Vec::new();
@@ -797,7 +800,10 @@ impl Engine {
                 tokio::select! {
                     result = &mut request => break result,
                     command = commands.recv() => match command {
-                        Ok(Command::Shutdown) | Err(_) => return None,
+                        Ok(Command::Shutdown) | Err(_) => {
+                            self.deferred = deferred;
+                            return None;
+                        }
                         Ok(command) => keep(command),
                     },
                 }
@@ -823,7 +829,10 @@ impl Engine {
                         tokio::select! {
                             _ = &mut wait => break,
                             command = commands.recv() => match command {
-                                Ok(Command::Shutdown) | Err(_) => return None,
+                                Ok(Command::Shutdown) | Err(_) => {
+                                    self.deferred = deferred;
+                                    return None;
+                                }
                                 Ok(command) => keep(command),
                             },
                         }
@@ -831,6 +840,27 @@ impl Engine {
                     delay = (delay * 2).min(Duration::from_secs(60));
                 }
             }
+        }
+    }
+
+    /// The engine stopped before the server first answered: the UI state sent meanwhile
+    /// (tabs, panes, the right panel) is written to the cache all the same, as it is in
+    /// offline mode. The other commands need the server and are dropped.
+    fn save_deferred_ui_state(&mut self, cache: Option<&mut Cache>) {
+        let ops: Vec<Op> = std::mem::take(&mut self.deferred)
+            .into_iter()
+            .filter_map(|command| match command {
+                Command::SetUiState { key, value } => {
+                    Some(Op::Kv(format!("{UI_STATE_PREFIX}{key}"), value))
+                }
+                _ => None,
+            })
+            .collect();
+        if let Some(cache) = cache
+            && !ops.is_empty()
+            && let Err(error) = cache.apply(&ops)
+        {
+            log::error!("cache: {error}");
         }
     }
 
