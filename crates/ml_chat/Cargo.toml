@@ -9,6 +9,7 @@ publish.workspace = true
 
 [dependencies]
 base64.workspace = true
+bytes.workspace = true
 anyhow.workspace = true
 async-channel.workspace = true
 chrono.workspace = true
@@ -33,6 +34,10 @@ mm_render.workspace = true
 mm_store.workspace = true
 mm_sync.workspace = true
 pathfinder_geometry.workspace = true
+ratex-layout.workspace = true
+ratex-parser.workspace = true
+ratex-svg.workspace = true
+ratex-types.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true

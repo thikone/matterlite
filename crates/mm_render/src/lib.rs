@@ -17,6 +17,7 @@ pub mod doc;
 pub mod embeds;
 mod highlight;
 mod markdown;
+mod math;
 mod system;
 mod text;
 
@@ -97,6 +98,12 @@ pub struct Context<'a> {
     pub formatting: bool,
     /// `display_settings/render_emoticons_as_emoji`: `:)` and the like become emoji.
     pub emoticons: bool,
+    /// The server's `EnableLatex`: ```` ```latex ```` blocks are formulas (M9 step 10b).
+    pub latex: bool,
+    /// `EnableLatex` and `EnableInlineLatex`: `$…$` in text is a formula.
+    pub inline_latex: bool,
+    /// The inline formulas taken out of the message being rendered ([`math::protect`]).
+    pub(crate) formulas: Vec<String>,
 }
 
 impl<'a> Context<'a> {
@@ -111,6 +118,9 @@ impl<'a> Context<'a> {
             search_terms: Vec::new(),
             formatting: true,
             emoticons: true,
+            latex: false,
+            inline_latex: false,
+            formulas: Vec::new(),
         }
     }
 }

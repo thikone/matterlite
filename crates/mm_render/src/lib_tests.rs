@@ -60,6 +60,7 @@ fn tokens(message: &str) -> Vec<String> {
                 format!("img({url} {width:?} {height:?}):{}", span.text)
             }
             SpanKind::LineBreak => "\\n".to_owned(),
+            SpanKind::Math => format!("math:{}", span.text),
         })
         .collect()
 }
@@ -404,4 +405,54 @@ fn without_formatting_a_post_is_its_text_and_emoticons_can_stay_text() {
     };
     assert!(smiley(true));
     assert!(!smiley(false));
+}
+
+#[test]
+fn latex_where_the_server_enables_it() {
+    let message = "Area $\\pi r^2$, `$x$` stays code, **$b$**\n```latex\n\\frac{a}{b}\n```";
+    // Off: text and a code block, as before.
+    let off = render(message, &context());
+    assert!(matches!(off.blocks[1], Block::Code(_)));
+    // Blocks only.
+    let mut blocks_only = context();
+    blocks_only.latex = true;
+    let doc = render(message, &blocks_only);
+    assert_eq!(doc.blocks[1], Block::Math("\\frac{a}{b}".to_owned()));
+    let Block::Paragraph(spans) = &doc.blocks[0] else {
+        panic!("{:?}", doc.blocks[0]);
+    };
+    assert!(spans.iter().all(|span| span.kind != SpanKind::Math));
+    // Inline too.
+    let mut inline = blocks_only;
+    inline.inline_latex = true;
+    let doc = render(message, &inline);
+    let Block::Paragraph(spans) = &doc.blocks[0] else {
+        panic!("{:?}", doc.blocks[0]);
+    };
+    let found: Vec<_> = spans
+        .iter()
+        .map(|span| match span.kind {
+            SpanKind::Math => format!(
+                "math{}:{}",
+                if span.style.bold { "(b)" } else { "" },
+                span.text
+            ),
+            _ if span.style.code => format!("code:{}", span.text),
+            _ => span.text.clone(),
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            "Area ",
+            "math:\\pi r^2",
+            ", ",
+            "code:$x$",
+            " stays code, ",
+            "math(b):b"
+        ]
+    );
+    assert_eq!(doc.blocks[1], Block::Math("\\frac{a}{b}".to_owned()));
+    // The plain text of a post (search, previews) has the TeX.
+    assert!(doc.plain_text().contains("\\pi r^2"));
 }

@@ -200,6 +200,7 @@ impl MessageRenderer<'_> {
                 column.finish()
             }
             Block::Code(code) => self.code(code),
+            Block::Math(tex) => self.math_block(tex),
             Block::Table(table) => self.table(table),
             Block::Rule => {
                 ConstrainedBox::new(Rect::new().with_background_color(palette.border).finish())
@@ -241,6 +242,40 @@ impl MessageRenderer<'_> {
         .with_background_color(palette.code_bg)
         .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
         .finish()
+    }
+
+    /// A LaTeX block (M9 step 10b): the formula, or the webapp's error when it doesn't
+    /// compile.
+    fn math_block(&self, tex: &str) -> Box<dyn Element> {
+        let palette = self.palette;
+        let size = palette.size * MATH_SCALE;
+        match crate::math::formula(tex, true, self.text_color()) {
+            Some(formula) => Container::new(
+                ConstrainedBox::new(
+                    Image::new(formula.source.clone(), CacheOption::BySize).finish(),
+                )
+                .with_width((formula.width * size).round())
+                .with_height((formula.height * size).round())
+                .finish(),
+            )
+            .with_vertical_padding(4.)
+            .finish(),
+            None => self.math_error(),
+        }
+    }
+
+    fn math_error(&self) -> Box<dyn Element> {
+        Text::new(crate::math::ERROR, self.palette.font, self.palette.size)
+            .with_color(self.palette.muted)
+            .finish()
+    }
+
+    fn text_color(&self) -> ColorU {
+        if self.muted {
+            self.palette.muted
+        } else {
+            self.palette.text
+        }
     }
 
     /// A table with its columns aligned across rows (`crate::table`).
@@ -289,11 +324,11 @@ impl MessageRenderer<'_> {
     fn inline(&self, spans: &[Span], size: f32, bold: bool) -> Box<dyn Element> {
         if !spans
             .iter()
-            .any(|span| matches!(span.kind, SpanKind::Emoji(_)))
+            .any(|span| matches!(span.kind, SpanKind::Emoji(_) | SpanKind::Math))
         {
             return self.text(spans, size, bold);
         }
-        // Emoji are images: each line becomes a wrap of words and images.
+        // Emoji and formulas are images: each line becomes a wrap of words and images.
         let lines: Vec<&[Span]> = spans
             .split(|span| span.kind == SpanKind::LineBreak)
             .collect();
@@ -324,6 +359,26 @@ impl MessageRenderer<'_> {
             }
         };
         for span in spans {
+            if span.kind == SpanKind::Math {
+                flush(&mut words, &mut wrap);
+                let scaled = size * MATH_SCALE;
+                wrap.add_child(
+                    match crate::math::formula(&span.text, false, self.text_color()) {
+                        Some(formula) => Container::new(
+                            ConstrainedBox::new(
+                                Image::new(formula.source.clone(), CacheOption::BySize).finish(),
+                            )
+                            .with_width((formula.width * scaled).round())
+                            .with_height((formula.height * scaled).round())
+                            .finish(),
+                        )
+                        .with_horizontal_padding(1.)
+                        .finish(),
+                        None => self.math_error(),
+                    },
+                );
+                continue;
+            }
             if let SpanKind::Emoji(emoji) = &span.kind
                 && let Some(image) = self.emoji_image(emoji)
             {
@@ -517,6 +572,10 @@ fn checkbox(done: bool, palette: &Palette) -> Box<dyn Element> {
     .with_padding_top(3.)
     .finish()
 }
+
+/// Formulas are drawn larger than the text around them, as KaTeX draws them (`.katex`
+/// `font-size: 1.21em`).
+const MATH_SCALE: f32 = 1.21;
 
 /// The image of an emoji (bundled for system emoji, from disk for custom ones).
 pub fn emoji_image(emoji: &EmojiRef, custom: &CustomEmoji) -> Option<Box<dyn Element>> {

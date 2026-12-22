@@ -14,7 +14,7 @@ use regex::Regex;
 use crate::Context;
 use crate::doc::{Alignment, Block, CodeBlock, ListItem, Span, SpanKind, Style, Table};
 use crate::highlight::highlight;
-use crate::text;
+use crate::{math, text};
 
 /// Schemes links may use (`getAutolinkedUrlSchemes`), besides the server's
 /// `CustomUrlSchemes`.
@@ -35,7 +35,45 @@ pub(crate) fn render(message: &str, context: &Context) -> Vec<Block> {
     options.extension.tasklist = true;
     let arena = Arena::new();
     let root = parse_document(&arena, &message, &options);
-    blocks(root, context)
+    if !context.inline_latex || !message.contains('$') {
+        return blocks(root, context);
+    }
+    // Inline formulas outside code: parsed again with placeholders for them.
+    let (protected, formulas) = math::protect(&message, &code_ranges(root, &message));
+    if formulas.is_empty() {
+        return blocks(root, context);
+    }
+    let context = Context {
+        formulas,
+        ..context.clone()
+    };
+    let arena = Arena::new();
+    let root = parse_document(&arena, &protected, &options);
+    blocks(root, &context)
+}
+
+/// The byte ranges of the code spans and code blocks.
+fn code_ranges<'a>(root: Node<'a>, message: &str) -> Vec<std::ops::Range<usize>> {
+    let lines = math::line_starts(message);
+    let offset = |line: usize, column: usize| {
+        lines
+            .get(line.saturating_sub(1))
+            .map(|start| (start + column.saturating_sub(1)).min(message.len()))
+    };
+    root.descendants()
+        .filter(|node| {
+            matches!(
+                node.data().value,
+                NodeValue::Code(_) | NodeValue::CodeBlock(_)
+            )
+        })
+        .filter_map(|node| {
+            let position = node.data().sourcepos;
+            let start = offset(position.start.line, position.start.column)?;
+            let end = offset(position.end.line, position.end.column)? + 1;
+            (start < end).then_some(start..end.min(message.len()))
+        })
+        .collect()
 }
 
 type Node<'a> = comrak::nodes::Node<'a>;
@@ -71,6 +109,19 @@ fn blocks<'a>(node: Node<'a>, context: &Context) -> Vec<Block> {
                     start: (list.list_type == ListType::Ordered).then_some(list.start),
                     items,
                 });
+            }
+            NodeValue::CodeBlock(code)
+                if context.latex
+                    && matches!(
+                        code.info
+                            .split_whitespace()
+                            .next()
+                            .map(str::to_lowercase)
+                            .as_deref(),
+                        Some("latex" | "tex")
+                    ) =>
+            {
+                out.push(Block::Math(code.literal.trim_end().to_owned()));
             }
             NodeValue::CodeBlock(code) => {
                 let language = code
@@ -158,14 +209,23 @@ fn inline_children<'a>(
     for child in node.children() {
         let value = child.data().value.clone();
         match value {
-            NodeValue::Text(text) => match link {
-                Some(url) => out.push(Span {
-                    text: text.to_string(),
-                    style,
-                    kind: SpanKind::Link(url.to_owned()),
-                }),
-                None => text::format(&text, style, context, out),
-            },
+            NodeValue::Text(text) => {
+                for piece in math::split(&text, &context.formulas) {
+                    match (piece, link) {
+                        (math::Piece::Math(tex), _) => out.push(Span {
+                            text: tex.to_owned(),
+                            style,
+                            kind: SpanKind::Math,
+                        }),
+                        (math::Piece::Text(text), Some(url)) => out.push(Span {
+                            text: text.to_owned(),
+                            style,
+                            kind: SpanKind::Link(url.to_owned()),
+                        }),
+                        (math::Piece::Text(text), None) => text::format(text, style, context, out),
+                    }
+                }
+            }
             NodeValue::SoftBreak | NodeValue::LineBreak => out.push(Span {
                 text: "\n".to_owned(),
                 style,

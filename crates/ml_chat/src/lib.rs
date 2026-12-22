@@ -33,6 +33,7 @@ mod label_editor;
 mod llm_editor;
 mod login_view;
 mod map_wrap;
+mod math;
 mod message;
 pub mod notifications;
 pub mod outline;

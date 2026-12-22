@@ -795,6 +795,9 @@ pub struct ChatLookup {
     plain: bool,
     /// Emoticons stay text (`display_settings/render_emoticons_as_emoji`).
     no_emoticons: bool,
+    /// The server's `EnableLatex`, and with it `EnableInlineLatex` (M9 step 10b).
+    latex: bool,
+    inline_latex: bool,
 }
 
 impl ChatLookup {
@@ -835,6 +838,9 @@ impl ChatLookup {
             plain: store.preference("advanced_settings", "formatting") == Some("false"),
             no_emoticons: store.preference("display_settings", "render_emoticons_as_emoji")
                 == Some("false"),
+            latex: store.config.bool("EnableLatex"),
+            inline_latex: store.config.bool("EnableLatex")
+                && store.config.bool("EnableInlineLatex"),
             ..Self::default()
         };
         if let Some(me) = store.users.get(&store.me) {
@@ -919,6 +925,8 @@ impl ChatLookup {
         context.custom_url_schemes = self.custom_url_schemes.clone();
         context.formatting = !self.plain;
         context.emoticons = !self.no_emoticons;
+        context.latex = self.latex;
+        context.inline_latex = self.inline_latex;
         context
     }
 

@@ -25,6 +25,8 @@ pub enum Block {
         items: Vec<ListItem>,
     },
     Code(CodeBlock),
+    /// A ```` ```latex ```` (or `tex`) block where the server enables LaTeX: its TeX.
+    Math(String),
     Table(Table),
     Rule,
 }
@@ -127,6 +129,8 @@ pub enum SpanKind {
         height: Option<u32>,
     },
     LineBreak,
+    /// Inline LaTeX (`$…$`); `text` is the TeX.
+    Math,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -200,6 +204,7 @@ fn block_text(block: &Block, out: &mut String) {
                 }
             }
         }
+        Block::Math(tex) => out.push_str(tex),
         Block::Code(code) => {
             for line in &code.lines {
                 for span in line {

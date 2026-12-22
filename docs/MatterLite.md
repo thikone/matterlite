@@ -1579,7 +1579,8 @@ post.message ──comrak (GFM: tables, strikethrough, autolink, tasklist; unsaf
        :emoji: and emoticons · #hashtag · email · highlight own mention keys
   └─ fenced code → tree-sitter highlight classes via arborium's grammars and queries
        (the ones Warp's editor uses; mm_render stays headless, so not through syntax_tree)
-  └─ $latex$ / ```latex → MVP: show as code; later: render via external engine
+  └─ $latex$ / ```latex → formulas where the server enables LaTeX (M9 step 10b): typeset
+       by RaTeX (pure Rust, KaTeX's syntax) into SVGs in the text colour; else code
   ──► MessageDoc { blocks: Vec<Block> }   (UI-independent)
          Block = Paragraph(Vec<Span>) | Heading | Quote | List | CodeBlock | Table | Rule | Image
          Span  = Text{style} | Link{url} | Mention{user} | ChannelLink | Emoji{id|unicode} | Hashtag
