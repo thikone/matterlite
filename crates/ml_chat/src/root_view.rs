@@ -24,6 +24,7 @@ use warpui::{
     ViewHandle,
 };
 
+use ml_workspace::pane_tree::{Direction, PaneNode};
 use ml_workspace::{ToolPanelTab, ViewPane};
 use mm_sync::Command;
 
@@ -243,10 +244,12 @@ enum Dialog {
     ReactionLimit,
     /// Open a file the system would run (§14.3).
     OpenExecutable(std::path::PathBuf),
-    /// Close a file tab whose edits weren't sent or saved.
+    /// Close a file tab (or pane) whose edits weren't sent or saved; `tab`: the whole split
+    /// tab it is in.
     DiscardEdits {
         file: mm_model::FileId,
         name: String,
+        tab: bool,
     },
     /// Delete a custom theme (the theme chooser's delete button, M9 step 6).
     DeleteTheme(ml_themes::ThemeKind),
@@ -284,7 +287,15 @@ pub struct RootView {
     /// File tabs showing "Downloading…": made anew when their file is ready (any other view
     /// keeps its state, edits included, whatever the pipeline reports).
     waiting_files: HashSet<mm_model::FileId>,
-    shown_file: Option<mm_model::FileId>,
+    /// The chat views of a split tab's further chat panes (M9 step 9): `channel` shows the
+    /// first chat pane, these the next ones in order.
+    pane_views: Vec<ViewHandle<ChannelView>>,
+    /// The active tab's panes as last shown, and the focused one.
+    shown_panes: Option<(PaneNode<ChatKey>, ChatKey)>,
+    /// A split asked for (Ctrl+Shift+D/E): the switcher's choice goes into a new pane there.
+    split_direction: Option<Direction>,
+    /// The workspace moved the focus to a pane already (a click, Ctrl+Alt+arrow).
+    pane_focused_by_workspace: bool,
     /// The file the right panel shows instead of the thread (`files.open_in`, M9 step 7a).
     panel_file: Option<FileTab>,
     /// The image lightbox (§14.2): the chat's images and the one shown.
@@ -449,7 +460,10 @@ impl RootView {
             thread: None,
             file_views: HashMap::new(),
             waiting_files: HashSet::new(),
-            shown_file: None,
+            pane_views: Vec::new(),
+            shown_panes: None,
+            split_direction: None,
+            pane_focused_by_workspace: false,
             panel_file: None,
             lightbox: None,
             versions: HashMap::new(),
@@ -523,9 +537,16 @@ impl RootView {
             ctx.subscribe_to_view(&switcher, |me, _, event, ctx| match event {
                 SwitcherEvent::Chosen(channel) => {
                     me.close_switcher(ctx);
-                    me.open_chat(channel.clone(), ctx);
+                    let key = ChatKey::Channel(channel.clone());
+                    match me.split_direction.take() {
+                        Some(direction) => me.split_with(key, direction, ctx),
+                        None => me.open_key(key, ctx),
+                    }
                 }
-                SwitcherEvent::Dismissed => me.close_switcher(ctx),
+                SwitcherEvent::Dismissed => {
+                    me.split_direction = None;
+                    me.close_switcher(ctx);
+                }
             });
             self.switcher = Some(switcher);
             let chats = ctx.add_typed_action_view(ChatsView::new);
@@ -543,6 +564,8 @@ impl RootView {
                 workspace.set_content(Some(Box::new(content)), ctx)
             });
             self.channel = Some(channel);
+            self.pane_views.clear();
+            self.shown_panes = None;
             let thread = ctx.add_typed_action_view(ChannelView::new_panel);
             ctx.subscribe_to_view(&thread, |me, view, event, ctx| {
                 me.on_channel_view_event(view, event, ctx)
@@ -611,19 +634,19 @@ impl RootView {
             ctx.subscribe_to_view(&history, |me, _, event, ctx| match event {
                 HistoryEvent::ShowPost(post) => me.show_post(post.clone(), ctx),
                 HistoryEvent::Matches(matches) => {
-                    if let Some(view) = &me.channel {
+                    if let Some(view) = &me.focused_chat_view() {
                         let matches = matches.clone();
                         view.update(ctx, |view, ctx| view.set_search_matches(matches, ctx));
                     }
                 }
                 HistoryEvent::ShowGap(day) => {
-                    if let Some(view) = &me.channel {
+                    if let Some(view) = &me.focused_chat_view() {
                         let day = *day;
                         view.update(ctx, |view, ctx| view.show_gap_on(day, ctx));
                     }
                 }
                 HistoryEvent::Filter(filter) => {
-                    if let Some(view) = &me.channel {
+                    if let Some(view) = &me.focused_chat_view() {
                         let filter = filter.clone();
                         view.update(ctx, |view, ctx| view.set_filter(filter, ctx));
                     }
@@ -700,6 +723,9 @@ impl RootView {
             self.workspace = None;
             self.chats = None;
             self.channel = None;
+            self.pane_views.clear();
+            self.shown_panes = None;
+            self.split_direction = None;
             self.thread = None;
             self.edit_history = None;
             self.activity = None;
@@ -766,6 +792,19 @@ impl RootView {
         event: &ChannelEvent,
         ctx: &mut ViewContext<Self>,
     ) {
+        if let ChannelEvent::ClosePane = event {
+            if let Some(key) = view.as_ref(ctx).key().cloned() {
+                self.close_pane_of(&key, ctx);
+            }
+            return;
+        }
+        // Only the focused pane's chat is the one being read (History's current row).
+        if let ChannelEvent::TopPost(_) = event
+            && self.focused_chat_view().map(|focused| focused.id()) != Some(view.id())
+            && self.thread.as_ref().map(|thread| thread.id()) != Some(view.id())
+        {
+            return;
+        }
         if let ChannelEvent::PickOption {
             post,
             action,
@@ -858,7 +897,7 @@ impl RootView {
             }
             ChannelEvent::LeaveChat(channel) => self.leave_chat(channel.clone(), ctx),
             // Handled with its view in `on_channel_view_event`.
-            ChannelEvent::PickOption { .. } => {}
+            ChannelEvent::PickOption { .. } | ChannelEvent::ClosePane => {}
             ChannelEvent::Logout => {
                 self.dialog = Some(Dialog::Account);
                 ctx.notify();
@@ -1070,7 +1109,7 @@ impl RootView {
         update: impl FnOnce(&mut ChannelView, &mut ViewContext<ChannelView>),
     ) {
         self.open_chat(file.channel.clone(), ctx);
-        if let Some(view) = self.channel.clone() {
+        if let Some(view) = self.focused_chat_view() {
             view.update(ctx, update);
         }
     }
@@ -1080,8 +1119,14 @@ impl RootView {
         if let Some(view) = self.file_views.get(&file.id).cloned() {
             view.update(ctx, |view, ctx| view.mark_saved(ctx));
         }
-        if let Some(index) = self.tabs.position(&ChatKey::File(file.clone())) {
-            self.tabs.close(index);
+        let key = ChatKey::File(file.clone());
+        if let Some(index) = self.tabs.position(&key) {
+            if self.tabs.tabs()[index].panes.is_some() {
+                self.tabs.focus_pane(index, &key);
+                self.tabs.close_pane(index);
+            } else {
+                self.tabs.close(index);
+            }
             self.after_tabs_change(ctx);
         }
     }
@@ -1175,9 +1220,8 @@ impl RootView {
             return;
         }
         if self.file_views.remove(id).is_some() {
-            if self.shown_file.as_ref() == Some(id) {
-                self.shown_file = None;
-            }
+            // The panes are set again with the new view.
+            self.shown_panes = None;
             if let Some(file) = self.panel_file.clone().filter(|file| file.id == *id) {
                 self.show_file_in_panel(file, false, ctx);
             }
@@ -1284,37 +1328,203 @@ impl RootView {
     }
 
     /// The workspace shows the active file tab's view, else the chat view.
+    /// Shows the active tab: its view, or its split panes (M9 step 9), each chat pane in a
+    /// chat view of its own and each file in its file view.
     fn show_tab_content(&mut self, ctx: &mut ViewContext<Self>) {
         let Some(workspace) = self.workspace.clone() else {
             return;
         };
-        let open: HashSet<mm_model::FileId> = self
-            .tabs
-            .tabs()
+        let all = self.tabs.all_keys();
+        let open: HashSet<mm_model::FileId> = all
             .iter()
-            .filter_map(|tab| tab.key.file().map(|file| file.id.clone()))
+            .filter_map(|key| key.file().map(|file| file.id.clone()))
             .collect();
         let panel = self.panel_file.as_ref().map(|file| &file.id);
         self.file_views
             .retain(|id, _| open.contains(id) || panel == Some(id));
         self.waiting_files
             .retain(|id| open.contains(id) || panel == Some(id));
-        let file = self.tabs.active_key().and_then(ChatKey::file).cloned();
-        if file.as_ref().map(|file| &file.id) == self.shown_file.as_ref() {
+        // The chat views forget the chats no tab shows.
+        for view in self.chat_views() {
+            view.update(ctx, |view, _| view.retain(&all));
+        }
+        let Some(tab) = self
+            .tabs
+            .active()
+            .and_then(|index| self.tabs.tabs().get(index))
+            .cloned()
+        else {
+            return;
+        };
+        let layout = tab.layout();
+        let shown = (layout.clone(), tab.key.clone());
+        if self.shown_panes.as_ref() == Some(&shown) {
             return;
         }
-        self.shown_file = file.as_ref().map(|file| file.id.clone());
-        let content: Box<dyn ml_workspace::ToolPane> = match file {
-            Some(file) => Box::new(ViewPane(self.file_view(&file, ctx))),
-            None => match &self.channel {
-                Some(channel) => Box::new(ViewPane(channel.clone())),
-                None => return,
-            },
-        };
-        workspace.update(ctx, |workspace, ctx| {
-            workspace.set_content(Some(content), ctx);
-            workspace.focus_content(ctx);
+        self.shown_panes = Some(shown);
+        let split = layout.is_split();
+        let keys: Vec<ChatKey> = layout.leaves().into_iter().cloned().collect();
+        let chats: Vec<ChatKey> = keys.iter().filter(|key| key.is_chat()).cloned().collect();
+        // The chat views showing something else let it go first, so their composers save
+        // drafts before another view opens the same chat. Without a chat pane the first view
+        // keeps its chat, as it did for file tabs.
+        let views = self.chat_views();
+        for (slot, view) in views.iter().enumerate() {
+            let wanted = chats.get(slot);
+            if (wanted.is_some() || slot > 0) && view.as_ref(ctx).key() != wanted {
+                view.update(ctx, |view, ctx| view.set_key(None, ctx));
+            }
+        }
+        let mut panes: Vec<Box<dyn ml_workspace::ToolPane>> = Vec::with_capacity(keys.len());
+        let mut slot = 0;
+        for key in &keys {
+            match key {
+                ChatKey::File(file) => {
+                    let view = self.file_view(file, ctx);
+                    view.update(ctx, |view, ctx| view.set_in_panel(split, ctx));
+                    panes.push(Box::new(ViewPane(view)));
+                }
+                ChatKey::Channel(_) | ChatKey::Thread(_) => {
+                    let Some(view) = self.chat_view(slot, ctx) else {
+                        return;
+                    };
+                    slot += 1;
+                    let key = key.clone();
+                    view.update(ctx, |view, ctx| {
+                        view.set_in_split(split, ctx);
+                        view.set_key(Some(key), ctx);
+                    });
+                    panes.push(Box::new(ViewPane(view)));
+                }
+            }
+        }
+        let focused = keys.iter().position(|key| *key == tab.key).unwrap_or(0);
+        let mut next = 0;
+        let indices = layout.map(&mut |_| {
+            next += 1;
+            next - 1
         });
+        let focus = !std::mem::take(&mut self.pane_focused_by_workspace);
+        workspace.update(ctx, |workspace, ctx| {
+            workspace.set_panes(indices, panes, focused, ctx);
+            if focus {
+                workspace.focus_content(ctx);
+            }
+        });
+    }
+
+    /// The chat views: the first pane's, then the further panes'.
+    fn chat_views(&self) -> Vec<ViewHandle<ChannelView>> {
+        self.channel
+            .iter()
+            .chain(&self.pane_views)
+            .cloned()
+            .collect()
+    }
+
+    /// The chat view of the active tab's `slot`th chat pane, made when first needed.
+    fn chat_view(
+        &mut self,
+        slot: usize,
+        ctx: &mut ViewContext<Self>,
+    ) -> Option<ViewHandle<ChannelView>> {
+        if slot == 0 {
+            return self.channel.clone();
+        }
+        while self.pane_views.len() < slot {
+            let view = ctx.add_typed_action_view(ChannelView::new);
+            ctx.subscribe_to_view(&view, |me, view, event, ctx| {
+                me.on_channel_view_event(view, event, ctx)
+            });
+            self.pane_views.push(view);
+        }
+        self.pane_views.get(slot - 1).cloned()
+    }
+
+    /// The chat view of the focused pane, when it shows a chat or a thread.
+    fn focused_chat_view(&self) -> Option<ViewHandle<ChannelView>> {
+        let (layout, focused) = self.shown_panes.as_ref()?;
+        let slot = layout
+            .leaves()
+            .into_iter()
+            .filter(|key| key.is_chat())
+            .position(|key| key == focused)?;
+        match slot {
+            0 => self.channel.clone(),
+            slot => self.pane_views.get(slot - 1).cloned(),
+        }
+    }
+
+    /// Splits the active tab's focused pane, the new pane showing `key` (M9 step 9); without
+    /// a tab, `key` opens in one.
+    fn split_with(&mut self, key: ChatKey, direction: Direction, ctx: &mut ViewContext<Self>) {
+        let Some(index) = self.tabs.active() else {
+            self.open_key(key, ctx);
+            return;
+        };
+        self.tabs.split(index, key, direction);
+        self.after_tabs_change(ctx);
+        if let Some(workspace) = &self.workspace {
+            workspace.update(ctx, |workspace, ctx| workspace.show_chat_content(ctx));
+        }
+        self.focus_chat(ctx);
+    }
+
+    /// Closes the pane showing `key` (its close button), asking first for a file with
+    /// unsent edits; the tab itself when it isn't split.
+    fn close_pane_of(&mut self, key: &ChatKey, ctx: &mut ViewContext<Self>) {
+        let Some(index) = self.tabs.position(key) else {
+            return;
+        };
+        self.tabs.focus_pane(index, key);
+        self.after_tabs_change(ctx);
+        self.close_focused_pane(ctx);
+    }
+
+    /// Ctrl/Cmd+Shift+W: closes the active tab's focused pane, or the tab when it isn't
+    /// split. A file with unsent edits asks first.
+    fn close_focused_pane(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(index) = self.tabs.active() else {
+            return;
+        };
+        let tab = &self.tabs.tabs()[index];
+        if tab.panes.is_none() {
+            self.on_workspace_event(&WorkspaceEvent::CloseTab(index), ctx);
+            return;
+        }
+        if let Some(file) = tab
+            .key
+            .file()
+            .filter(|file| self.is_edited(file, ctx))
+            .cloned()
+        {
+            self.dialog = Some(Dialog::DiscardEdits {
+                file: file.id,
+                name: file.name,
+                tab: false,
+            });
+            ctx.notify();
+            return;
+        }
+        self.tabs.close_pane(index);
+        self.after_tabs_change(ctx);
+        self.focus_chat(ctx);
+    }
+
+    /// Whether a file's view has edits not sent or saved.
+    fn is_edited(&self, file: &FileTab, ctx: &ViewContext<Self>) -> bool {
+        self.file_views
+            .get(&file.id)
+            .is_some_and(|view| view.as_ref(ctx).is_edited(ctx))
+    }
+
+    /// Saves the open tabs for the account (once they were restored).
+    fn save_tabs(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.tabs_restored {
+            let json = self.tabs.to_json();
+            Session::handle(ctx)
+                .update(ctx, |session, _| session.set_ui_state(TABS_KEY, Some(json)));
+        }
     }
 
     /// A file tab's view: the file, or "Downloading…" while it is fetched again (a tab
@@ -1387,15 +1597,28 @@ impl RootView {
             },
             ml_file_views::FileViewEvent::EditedChanged => me.on_file_edited(&tab, ctx),
             ml_file_views::FileViewEvent::OpenInTab => {
-                if let Some(file) = me.panel_file.clone() {
+                if me.panel_file.as_ref() == Some(&tab) {
                     // The tab takes the view as it is (edits included), then the panel closes.
-                    me.open_key(ChatKey::File(file), ctx);
+                    me.open_key(ChatKey::File(tab.clone()), ctx);
                     me.close_thread(ctx);
+                } else {
+                    // A split pane's: the file moves to a tab of its own (M9 step 9).
+                    let key = ChatKey::File(tab.clone());
+                    if let Some(index) = me.tabs.position(&key)
+                        && me.tabs.move_pane_out(index, &key)
+                    {
+                        me.after_tabs_change(ctx);
+                        me.focus_chat(ctx);
+                    }
                 }
             }
             ml_file_views::FileViewEvent::ClosePanel => {
-                me.close_thread(ctx);
-                me.focus_chat(ctx);
+                if me.panel_file.as_ref() == Some(&tab) {
+                    me.close_thread(ctx);
+                    me.focus_chat(ctx);
+                } else {
+                    me.close_pane_of(&ChatKey::File(tab.clone()), ctx);
+                }
             }
             ml_file_views::FileViewEvent::Saved(path) => me.show_saved(path.clone(), ctx),
             ml_file_views::FileViewEvent::SaveFailed(error) => me.show_error(error.clone(), ctx),
@@ -1648,22 +1871,23 @@ impl RootView {
                 self.focus_chat(ctx);
             }
             WorkspaceEvent::CloseTab(index) => {
-                // A file with unsent edits asks first.
+                // A file with unsent edits asks first (in any of the tab's panes).
                 let edited = self
                     .tabs
                     .tabs()
                     .get(index)
-                    .and_then(|tab| tab.key.file())
-                    .filter(|file| {
-                        self.file_views
-                            .get(&file.id)
-                            .is_some_and(|view| view.as_ref(ctx).is_edited(ctx))
+                    .and_then(|tab| {
+                        tab.keys()
+                            .into_iter()
+                            .filter_map(ChatKey::file)
+                            .find(|file| self.is_edited(file, ctx))
                     })
                     .cloned();
                 if let Some(file) = edited {
                     self.dialog = Some(Dialog::DiscardEdits {
                         file: file.id,
                         name: file.name,
+                        tab: true,
                     });
                     ctx.notify();
                     return;
@@ -1696,6 +1920,38 @@ impl RootView {
             WorkspaceEvent::ReopenClosedTab => {
                 self.tabs.reopen();
                 self.after_tabs_change(ctx);
+            }
+            WorkspaceEvent::PaneFocused(pane) => {
+                let key = self
+                    .shown_panes
+                    .as_ref()
+                    .and_then(|(layout, _)| layout.leaves().get(pane).map(|key| (*key).clone()));
+                if let (Some(key), Some(index)) = (key, self.tabs.active())
+                    && self.tabs.focus_pane(index, &key)
+                {
+                    self.pane_focused_by_workspace = true;
+                    self.after_tabs_change(ctx);
+                    self.pane_focused_by_workspace = false;
+                }
+            }
+            WorkspaceEvent::SplitPane(direction) => {
+                self.split_direction = Some(direction);
+                self.open_switcher(ctx);
+            }
+            WorkspaceEvent::ClosePane => self.close_focused_pane(ctx),
+            WorkspaceEvent::PanesResized => {
+                let Some(workspace) = &self.workspace else {
+                    return;
+                };
+                let flexes = workspace.as_ref(ctx).pane_flexes();
+                if let Some(index) = self.tabs.active() {
+                    self.tabs.set_flexes(index, &flexes);
+                }
+                // Shown as they are already.
+                if let Some((layout, _)) = &mut self.shown_panes {
+                    layout.set_flexes(&flexes);
+                }
+                self.save_tabs(ctx);
             }
         }
     }
@@ -2245,7 +2501,7 @@ impl RootView {
             self.open_thread(root, true, ctx);
             return;
         }
-        if let Some(view) = &self.channel {
+        if let Some(view) = &self.focused_chat_view() {
             let shown = view.update(ctx, |view, ctx| view.show_post(&post, ctx));
             if !shown {
                 log::info!("post {post} isn't loaded in the chat");
@@ -2281,17 +2537,11 @@ impl RootView {
         if let Some(chats) = &self.chats {
             chats.update(ctx, |chats, ctx| chats.show_channel(active.as_ref(), ctx));
         }
-        if let Some(view) = &self.channel {
-            let open: Vec<ChatKey> = self.tabs.tabs().iter().map(|tab| tab.key.clone()).collect();
-            // A file tab leaves the chat view as it was.
-            let chat = active_key.clone().filter(ChatKey::is_chat);
-            let keep = active_key.is_some() && chat.is_none();
-            view.update(ctx, |view, ctx| {
-                view.retain(&open);
-                if !keep {
-                    view.set_key(chat, ctx);
-                }
-            });
+        if active_key.is_none()
+            && let Some(view) = &self.channel
+        {
+            view.update(ctx, |view, ctx| view.set_key(None, ctx));
+            self.shown_panes = None;
         }
         self.show_tab_content(ctx);
         if let Some(pane) = &self.channel_pane {
@@ -2306,11 +2556,7 @@ impl RootView {
             let active = active.clone();
             files.update(ctx, |files, ctx| files.set_channel(active, ctx));
         }
-        if self.tabs_restored {
-            let json = self.tabs.to_json();
-            Session::handle(ctx)
-                .update(ctx, |session, _| session.set_ui_state(TABS_KEY, Some(json)));
-        }
+        self.save_tabs(ctx);
         self.sync_tabs(ctx);
         self.on_status_changed(ctx);
     }
@@ -2402,6 +2648,25 @@ impl RootView {
                 .enumerate()
                 .map(|(index, tab)| {
                     let mut spec = tab_spec(&store, tab, Some(index) == active, &palette, offline);
+                    // A split tab (M9 step 9): the focused pane's chat, the others' unread
+                    // marks, and every pane in the tooltip.
+                    if let Some(panes) = &tab.panes {
+                        let mut titles = Vec::new();
+                        for key in panes.leaves() {
+                            let mut pane = tab.clone();
+                            pane.key = key.clone();
+                            pane.panes = None;
+                            let other =
+                                tab_spec(&store, &pane, Some(index) == active, &palette, offline);
+                            if *key != tab.key {
+                                spec.badge = merge_badges(spec.badge, other.badge);
+                                spec.unread |= other.unread;
+                            }
+                            titles.push(other.title);
+                        }
+                        spec.tooltip =
+                            format!("{} \u{2014} split: {}", spec.tooltip, titles.join(" | "));
+                    }
                     // A name of the tab's own (M9 step 8b): the tooltip still names the chat.
                     if let Some(title) = &tab.title {
                         spec.tooltip = format!("{title} \u{2014} {}", spec.tooltip_or_title());
@@ -2416,17 +2681,20 @@ impl RootView {
                     {
                         spec.title = format!("● {}", spec.title);
                     }
-                    let (channel, root) = match &tab.key {
-                        ChatKey::Channel(channel) => (Some(channel.clone()), Default::default()),
-                        ChatKey::Thread(root) => (key_channel(&store, &tab.key), root.clone()),
-                        ChatKey::File(_) => (None, Default::default()),
-                    };
-                    spec.typing =
+                    spec.typing = tab.keys().into_iter().any(|key| {
+                        let (channel, root) = match key {
+                            ChatKey::Channel(channel) => {
+                                (Some(channel.clone()), Default::default())
+                            }
+                            ChatKey::Thread(root) => (key_channel(&store, key), root.clone()),
+                            ChatKey::File(_) => (None, Default::default()),
+                        };
                         channel
                             .zip(session.active())
                             .is_some_and(|(channel, session)| {
                                 !session.typing(&channel, &root).is_empty()
-                            });
+                            })
+                    });
                     spec
                 })
                 .collect(),
@@ -2444,7 +2712,11 @@ impl RootView {
             return;
         };
         self.switcher_open = true;
-        switcher.update(ctx, |switcher, ctx| switcher.reset(ctx));
+        let placeholder = match self.split_direction {
+            Some(_) => "Find a chat for the new pane",
+            None => "Find a chat by name",
+        };
+        switcher.update(ctx, |switcher, ctx| switcher.reset(placeholder, ctx));
         ctx.focus(&switcher);
         ctx.notify();
     }
@@ -3457,6 +3729,20 @@ fn thread_tab_spec(store: &Store, tab: &Tab, root: &mm_model::PostId, active: bo
     }
 }
 
+/// A split tab's mark: the panes' mentions added up, else a dot for any unread pane.
+fn merge_badges(first: TabBadge, second: TabBadge) -> TabBadge {
+    match (first, second) {
+        (TabBadge::Mentions(first), TabBadge::Mentions(second)) => {
+            TabBadge::Mentions(first + second)
+        }
+        (TabBadge::Mentions(mentions), _) | (_, TabBadge::Mentions(mentions)) => {
+            TabBadge::Mentions(mentions)
+        }
+        (TabBadge::Dot, _) | (_, TabBadge::Dot) => TabBadge::Dot,
+        (TabBadge::None, TabBadge::None) => TabBadge::None,
+    }
+}
+
 /// A thread tab's tooltip shows at most this much of its root post.
 const TOOLTIP_CHARS: usize = 160;
 
@@ -3714,17 +4000,29 @@ impl TypedActionView for RootView {
                 ctx.notify();
             }
             RootAction::DiscardAndClose => {
-                if let Some(Dialog::DiscardEdits { file, .. }) = self.dialog.take() {
+                if let Some(Dialog::DiscardEdits { file, tab, .. }) = self.dialog.take() {
                     if let Some(view) = self.file_views.get(&file).cloned() {
                         view.update(ctx, |view, ctx| view.discard(ctx));
                     }
-                    if let Some(index) = self
+                    let found = self
                         .tabs
                         .tabs()
                         .iter()
-                        .position(|tab| tab.key.file().is_some_and(|tab| tab.id == file))
-                    {
-                        self.tabs.close(index);
+                        .enumerate()
+                        .find_map(|(index, open)| {
+                            open.keys()
+                                .into_iter()
+                                .find(|key| key.file().is_some_and(|open| open.id == file))
+                                .map(|key| (index, key.clone(), open.panes.is_some()))
+                        });
+                    if let Some((index, key, split)) = found {
+                        if split && !tab {
+                            // Only its pane closes.
+                            self.tabs.focus_pane(index, &key);
+                            self.tabs.close_pane(index);
+                        } else {
+                            self.tabs.close(index);
+                        }
                         self.after_tabs_change(ctx);
                     }
                 }

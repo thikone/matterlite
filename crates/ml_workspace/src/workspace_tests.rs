@@ -406,3 +406,99 @@ fn a_tab_is_renamed_in_place() {
         assert!(workspace.read(&app, |workspace, _| workspace.rename.is_none()));
     });
 }
+
+/// Two pages side by side as the active tab's panes, the second focused.
+fn split_in_two(app: &mut App, workspace: &ViewHandle<Workspace>) {
+    let first = workspace.update(app, |_, ctx| ctx.add_typed_action_view(|_| Page));
+    let second = workspace.update(app, |_, ctx| ctx.add_typed_action_view(|_| Page));
+    let mut layout = PaneNode::Leaf(0);
+    layout.split(&0, 1, Direction::Right);
+    workspace.update(app, |workspace, ctx| {
+        workspace.set_panes(
+            layout,
+            vec![Box::new(ViewPane(first)), Box::new(ViewPane(second))],
+            1,
+            ctx,
+        )
+    });
+}
+
+#[test]
+fn the_panes_report_focus_splits_closes_and_resizes() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (workspace, events) = add_workspace(&mut app);
+        split_in_two(&mut app, &workspace);
+        act(&mut app, &workspace, WorkspaceAction::FocusPane(0));
+        // Clicking the focused pane again says nothing.
+        act(&mut app, &workspace, WorkspaceAction::FocusPane(0));
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::NavigatePane(Direction::Right),
+        );
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::NavigatePane(Direction::Right),
+        );
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::SplitPane(Direction::Down),
+        );
+        act(&mut app, &workspace, WorkspaceAction::ClosePane);
+        let divider = DividerId {
+            branch: 0,
+            index: 0,
+        };
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::ResetPaneSizes(divider),
+        );
+        assert_eq!(
+            taken(&mut app, &events),
+            [
+                WorkspaceEvent::PaneFocused(0),
+                WorkspaceEvent::PaneFocused(1),
+                WorkspaceEvent::SplitPane(Direction::Down),
+                WorkspaceEvent::ClosePane,
+                WorkspaceEvent::PanesResized,
+            ]
+        );
+        assert_eq!(
+            workspace.read(&app, |workspace, _| workspace.pane_flexes()),
+            [1., 1.]
+        );
+        // A drag reports the sizes when let go.
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::StartDragPaneDivider {
+                divider,
+                axis: Axis::Row,
+                at: pathfinder_geometry::vector::Vector2F::zero(),
+            },
+        );
+        act(&mut app, &workspace, WorkspaceAction::DropPaneDivider);
+        assert_eq!(taken(&mut app, &events), [WorkspaceEvent::PanesResized]);
+
+        // Maximized, the focused pane fills the tab, until toggled again.
+        act(&mut app, &workspace, WorkspaceAction::ToggleMaximizePane);
+        assert!(workspace.read(&app, |workspace, _| workspace.content.is_maximized()));
+        act(&mut app, &workspace, WorkspaceAction::ToggleMaximizePane);
+        assert!(!workspace.read(&app, |workspace, _| workspace.content.is_maximized()));
+
+        // Pane keys do nothing while the Settings tab is shown.
+        taken(&mut app, &events);
+        open_settings(&mut app, &workspace, true);
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::SplitPane(Direction::Right),
+        );
+        act(&mut app, &workspace, WorkspaceAction::ClosePane);
+        assert!(taken(&mut app, &events).is_empty());
+    });
+}

@@ -280,3 +280,118 @@ fn tabs_keep_their_names_and_know_which_were_shown_last() {
     tabs.open(id("e"));
     assert_eq!(names(&tabs), ["a", "e*", "b", "c", "d"]);
 }
+
+/// The panes of a tab as names, the focused one marked.
+fn panes(tabs: &ChatTabs, index: usize) -> Vec<String> {
+    let tab = &tabs.tabs()[index];
+    tab.keys()
+        .into_iter()
+        .map(|key| {
+            let mut name = key.to_string();
+            if *key == tab.key {
+                name.push('*');
+            }
+            name
+        })
+        .collect()
+}
+
+#[test]
+fn splitting_adds_a_focused_pane_and_moves_a_chat_open_elsewhere() {
+    let mut tabs = ChatTabs::new(12);
+    tabs.open(id("a"));
+    tabs.open(id("b"));
+    tabs.open(id("c"));
+    tabs.activate(0);
+    assert!(tabs.split(0, id("d"), Direction::Right));
+    assert_eq!(panes(&tabs, 0), ["a", "d*"]);
+    assert_eq!(tabs.active_key(), Some(&id("d")));
+    // b had a tab of its own: it moves into the split.
+    assert!(tabs.split(0, id("b"), Direction::Down));
+    assert_eq!(panes(&tabs, 0), ["a", "d", "b*"]);
+    assert_eq!(names(&tabs), ["b*", "c"]);
+    // Opening a chat in a pane focuses its tab and pane.
+    tabs.open(id("c"));
+    assert_eq!(tabs.open(id("a")), Opened::Focused);
+    assert_eq!(tabs.active(), Some(0));
+    assert_eq!(panes(&tabs, 0), ["a*", "d", "b"]);
+    assert_eq!(tabs.position(&id("d")), Some(0));
+    // A chat in this tab already only gets the focus.
+    assert!(tabs.split(0, id("d"), Direction::Right));
+    assert_eq!(panes(&tabs, 0), ["a", "d*", "b"]);
+    assert!(!tabs.split(5, id("e"), Direction::Right));
+}
+
+#[test]
+fn closing_a_pane_focuses_the_one_taking_its_place() {
+    let mut tabs = ChatTabs::new(12);
+    tabs.open(id("a"));
+    tabs.split(0, id("b"), Direction::Right);
+    tabs.split(0, id("c"), Direction::Down);
+    // a | (b over c), c focused: b takes its place.
+    assert_eq!(tabs.close_pane(0), Some(id("c")));
+    assert_eq!(panes(&tabs, 0), ["a", "b*"]);
+    assert_eq!(tabs.close_pane(0), Some(id("b")));
+    // One pane left: no split, and closing a pane does nothing.
+    assert!(tabs.tabs()[0].panes.is_none());
+    assert_eq!(names(&tabs), ["a*"]);
+    assert_eq!(tabs.close_pane(0), None);
+    // A closed pane comes back as a tab.
+    assert_eq!(tabs.reopen(), Some(id("b")));
+    assert_eq!(names(&tabs), ["a", "b*"]);
+}
+
+#[test]
+fn a_pane_moves_out_to_a_tab_of_its_own() {
+    let mut tabs = ChatTabs::new(12);
+    tabs.open(id("a"));
+    tabs.open(id("z"));
+    tabs.activate(0);
+    tabs.split(0, id("b"), Direction::Right);
+    assert!(tabs.move_pane_out(0, &id("a")));
+    assert_eq!(names(&tabs), ["b", "a*", "z"]);
+    assert!(!tabs.move_pane_out(0, &id("b")));
+}
+
+#[test]
+fn split_tabs_are_saved_closed_and_reopened_whole() {
+    let mut tabs = ChatTabs::new(12);
+    tabs.open(id("a"));
+    tabs.split(0, id("b"), Direction::Right);
+    tabs.set_flexes(0, &[1.5, 0.5]);
+    tabs.open(id("c"));
+    let json = tabs.to_json();
+    let back = ChatTabs::from_json(&json, 12, |_| true);
+    assert_eq!(back.to_json(), json);
+    assert_eq!(panes(&back, 0), ["a", "b*"]);
+    assert_eq!(back.tabs()[0].panes.as_ref().unwrap().flexes(), [1.5, 0.5]);
+    // Gone chats leave the split; a chat is in one place only.
+    let back = ChatTabs::from_json(&json, 12, |key| *key != id("b"));
+    assert_eq!(names(&back), ["a", "c*"]);
+    assert!(back.tabs()[0].panes.is_none());
+    // Closing the tab and reopening it brings the split back, without a chat open since.
+    let mut tabs = back;
+    tabs.split(0, id("b"), Direction::Right);
+    tabs.split(0, id("d"), Direction::Right);
+    tabs.close(0);
+    tabs.open(id("d"));
+    assert_eq!(tabs.reopen(), Some(id("b")));
+    let index = tabs.active().unwrap();
+    assert_eq!(panes(&tabs, index), ["a", "b*"]);
+}
+
+#[test]
+fn panes_of_gone_chats_close() {
+    let mut tabs = ChatTabs::new(12);
+    tabs.open(id("x"));
+    tabs.open(id("a"));
+    tabs.split(1, id("b"), Direction::Right);
+    tabs.split(1, id("c"), Direction::Right);
+    let removed = tabs.retain(|key| *key != id("c") && *key != id("x"));
+    assert_eq!(removed, [id("x"), id("c")]);
+    assert_eq!(tabs.active(), Some(0));
+    assert_eq!(panes(&tabs, 0), ["a", "b*"]);
+    tabs.retain(|key| *key != id("a") && *key != id("b"));
+    assert!(tabs.tabs().is_empty());
+    assert_eq!(tabs.active(), None);
+}

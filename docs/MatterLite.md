@@ -1057,10 +1057,10 @@ on the left with a toolbelt of icons, the **active tab's content** in the middle
   Warp: the close button over the tab's right end on hover, tab widths held while closing
   tabs with it, the mouse's back/forward buttons switch tabs, shortcuts in the tooltips.
   (Warp's vertical tabs and tab groups were dropped in M9.)
-- **Chat tab content**: channel header, timeline, typing indicator, composer. Later (after
-  the MVP) a tab can hold **split panes** using Warp's pane groups
-  (`app/src/pane_group`), e.g. two chats or a chat next to a thread. Design the tab content
-  as a single-pane `PaneGroup` from the start so splits need no restructuring.
+- **Chat tab content**: channel header, timeline, typing indicator, composer. A tab can hold
+  **split panes** as Warp's pane groups do (`app/src/pane_group`), e.g. two chats or a chat
+  next to a thread or a file: split right or down, drag the dividers, move the focus with
+  `Ctrl+Alt+arrows`; the focused pane's chat is the one read ([`M9.md`](M9.md) §9a).
 - **Right panel** (Warp's `app/src/workspace/view/right_panel.rs`, which hosts code
   review in Warp): the reply thread with its own composer, and post edit history.
   Resizable, maximizable and closable; "Open in tab" turns the thread into a chat tab.
@@ -1160,6 +1160,7 @@ the file viewer's editing keys are fixed.
 | Warp's `ActivateNextTab` / `ActivatePrevTab` bindings, `Ctrl/Cmd+1…9` | Next/previous tab, go to tab N (`ActivateTabByNumber`, `app/src/workspace/mod.rs`) |
 | `Ctrl/Cmd+W`, `Ctrl/Cmd+Shift+T` | Close tab, reopen closed tab (Warp's `undo_close`) |
 | `Ctrl/Cmd+T` | Open a chat (the chat switcher) |
+| `Ctrl+Shift+D` / `Cmd+D`, `Ctrl+Shift+E` / `Cmd+Shift+D`, `Ctrl/Cmd+Shift+W`, `Ctrl/Cmd+Alt+arrows` | Split the pane right, down; close the pane; move to the pane beside (Warp's pane keys, M9 §9a) |
 | `Alt+↑/↓`, `Alt+Shift+↑/↓` | Previous/next chat in the list, previous/next unread |
 | `Ctrl/Cmd+F` | Focus the History search bar for the active chat |
 | `Ctrl/Cmd+Shift+F` | Server-wide Search tab |

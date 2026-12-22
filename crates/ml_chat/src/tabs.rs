@@ -4,10 +4,12 @@
 //! thread ("Open in tab" in the right panel) or a file from a chat (§14.2). Opening one focuses
 //! its tab or opens one next to the active tab; at most `cap` unpinned tabs stay open (the
 //! least recently used one closes); pinned tabs stay together on the left and never close on
-//! their own; closed tabs can be reopened; the list is saved per account.
+//! their own; closed tabs can be reopened; the list is saved per account. A tab can be split
+//! into panes, each showing a chat, a thread or a file (M9 step 9).
 
 use std::fmt;
 
+use ml_workspace::pane_tree::{Direction, PaneNode};
 use mm_model::{ChannelId, FileId, PostId};
 use serde::{Deserialize, Serialize};
 
@@ -119,8 +121,9 @@ impl fmt::Display for ChatKey {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Tab {
+    /// What the tab shows; in a split tab, the focused pane's.
     #[serde(flatten)]
     pub key: ChatKey,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -128,9 +131,86 @@ pub struct Tab {
     /// A name given to the tab (M9 step 8b), shown instead of the chat's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
+    /// The panes of a split tab (M9 step 9), `key` among them; `None`: `key` alone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panes: Option<PaneNode<ChatKey>>,
     /// When the tab was last active (a counter; larger is more recent).
     #[serde(skip)]
     used: u64,
+}
+
+impl Tab {
+    fn new(key: ChatKey, pinned: bool) -> Self {
+        Self {
+            key,
+            pinned,
+            title: None,
+            panes: None,
+            used: 0,
+        }
+    }
+
+    /// Whether the tab shows this chat, in a pane or alone.
+    pub fn holds(&self, key: &ChatKey) -> bool {
+        match &self.panes {
+            Some(panes) => panes.contains(key),
+            None => self.key == *key,
+        }
+    }
+
+    /// What the tab's panes show, from left to right and top to bottom.
+    pub fn keys(&self) -> Vec<&ChatKey> {
+        match &self.panes {
+            Some(panes) => panes.leaves(),
+            None => vec![&self.key],
+        }
+    }
+
+    /// The tab's panes: the split, or `key` alone.
+    pub fn layout(&self) -> PaneNode<ChatKey> {
+        self.panes
+            .clone()
+            .unwrap_or_else(|| PaneNode::Leaf(self.key.clone()))
+    }
+
+    /// Keeps the panes `keep` holds on to; false when none is left. A gone focused pane's
+    /// focus goes where closing it would put it.
+    fn retain_panes(&mut self, keep: &mut impl FnMut(&ChatKey) -> bool) -> bool {
+        let heir = self
+            .panes
+            .as_ref()
+            .and_then(|panes| panes.heir(&self.key).cloned());
+        let layout = self.layout().retain(keep);
+        if let (Some(heir), Some(layout)) = (heir, &layout)
+            && !layout.contains(&self.key)
+            && layout.contains(&heir)
+        {
+            self.key = heir;
+        }
+        self.set_layout(layout)
+    }
+
+    /// Takes these panes (`None`: none left, false returned); a single pane is no split, and
+    /// the focus stays where it was if it can.
+    fn set_layout(&mut self, layout: Option<PaneNode<ChatKey>>) -> bool {
+        match layout {
+            None => false,
+            Some(PaneNode::Leaf(key)) => {
+                self.key = key;
+                self.panes = None;
+                true
+            }
+            Some(panes) => {
+                if !panes.contains(&self.key)
+                    && let Some(first) = panes.leaves().first()
+                {
+                    self.key = (*first).clone();
+                }
+                self.panes = Some(panes);
+                true
+            }
+        }
+    }
 }
 
 /// What [`ChatTabs::open`] did.
@@ -198,8 +278,126 @@ impl ChatTabs {
         self.active.map(|index| &self.tabs[index].key)
     }
 
+    /// The tab showing the chat, alone or in a pane.
     pub fn position(&self, key: &ChatKey) -> Option<usize> {
-        self.tabs.iter().position(|tab| &tab.key == key)
+        self.tabs.iter().position(|tab| tab.holds(key))
+    }
+
+    /// What every tab shows, panes included.
+    pub fn all_keys(&self) -> Vec<ChatKey> {
+        self.tabs
+            .iter()
+            .flat_map(|tab| tab.keys().into_iter().cloned())
+            .collect()
+    }
+
+    /// Splits a tab's focused pane (M9 step 9): the new pane shows `key`, beside it in the
+    /// direction, and takes the focus. A chat open elsewhere moves here (its tab closes, or
+    /// its pane there); one in this tab already only gets the focus. False without the tab.
+    pub fn split(&mut self, index: usize, key: ChatKey, direction: Direction) -> bool {
+        let Some(tab) = self.tabs.get(index) else {
+            return false;
+        };
+        if tab.holds(&key) {
+            self.tabs[index].key = key;
+            self.activate(index);
+            return true;
+        }
+        let target = tab.key.clone();
+        self.take_out(&key);
+        let Some(index) = self.position(&target) else {
+            return false;
+        };
+        let tab = &mut self.tabs[index];
+        let mut layout = tab.layout();
+        layout.split(&target, key.clone(), direction);
+        tab.panes = Some(layout);
+        tab.key = key;
+        self.activate(index);
+        true
+    }
+
+    /// Closes a split tab's focused pane; the pane that takes its place gets the focus.
+    /// `None` (nothing done) when the tab isn't split.
+    pub fn close_pane(&mut self, index: usize) -> Option<ChatKey> {
+        let tab = self.tabs.get(index)?;
+        tab.panes.as_ref()?;
+        let key = tab.key.clone();
+        self.remove_pane(index, &key);
+        self.remember_closed(Tab::new(key.clone(), false));
+        Some(key)
+    }
+
+    /// Gives the focus to a tab's pane (and the tab).
+    pub fn focus_pane(&mut self, index: usize, key: &ChatKey) -> bool {
+        match self.tabs.get_mut(index) {
+            Some(tab) if tab.holds(key) => {
+                tab.key = key.clone();
+                self.activate(index);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Moves a split tab's pane to a tab of its own after it, and shows that.
+    pub fn move_pane_out(&mut self, index: usize, key: &ChatKey) -> bool {
+        match self.tabs.get(index) {
+            Some(tab) if tab.panes.is_some() && tab.holds(key) => {}
+            _ => return false,
+        }
+        self.remove_pane(index, key);
+        self.active = Some(index);
+        let at_end = std::mem::replace(&mut self.new_at_end, false);
+        self.insert(Tab::new(key.clone(), false));
+        self.new_at_end = at_end;
+        self.enforce_cap();
+        true
+    }
+
+    /// A split tab's panes were resized ([`PaneNode::set_flexes`]).
+    pub fn set_flexes(&mut self, index: usize, flexes: &[f32]) {
+        if let Some(panes) = self.tabs.get_mut(index).and_then(|tab| tab.panes.as_mut()) {
+            panes.set_flexes(flexes);
+        }
+    }
+
+    /// Takes a pane out of its split tab; the focus goes to the pane taking its place.
+    fn remove_pane(&mut self, index: usize, key: &ChatKey) -> bool {
+        let Some(tab) = self.tabs.get_mut(index) else {
+            return false;
+        };
+        let Some(mut panes) = tab.panes.take() else {
+            return false;
+        };
+        let heir = panes.heir(key).cloned();
+        let removed = panes.remove(key);
+        if removed
+            && tab.key == *key
+            && let Some(heir) = heir
+        {
+            tab.key = heir;
+        }
+        tab.set_layout(Some(panes));
+        removed
+    }
+
+    /// Takes a chat out of the tabs, closing its tab or its pane (it is moving into a split).
+    fn take_out(&mut self, key: &ChatKey) {
+        let Some(index) = self.position(key) else {
+            return;
+        };
+        if self.tabs[index].panes.is_some() {
+            self.remove_pane(index, key);
+            return;
+        }
+        let active = self.active;
+        self.tabs.remove(index);
+        self.active = match active {
+            Some(active) if active == index => None,
+            Some(active) if active > index => Some(active - 1),
+            other => other,
+        };
     }
 
     pub fn set_cap(&mut self, cap: usize) -> Vec<ChatKey> {
@@ -233,27 +431,26 @@ impl ChatTabs {
     /// when the active tab is pinned), or after all of them (`set_new_at_end`).
     pub fn open(&mut self, key: ChatKey) -> Opened {
         if let Some(index) = self.position(&key) {
+            // In a split tab: its pane gets the focus.
+            self.tabs[index].key = key;
             self.activate(index);
             return Opened::Focused;
         }
+        self.insert(Tab::new(key, false));
+        Opened::New {
+            closed: self.enforce_cap(),
+        }
+    }
+
+    /// Puts a new tab where [`ChatTabs::open`] does and shows it.
+    fn insert(&mut self, tab: Tab) {
         let pinned = self.pinned_count();
         let at = match self.active {
             Some(active) if !self.new_at_end => (active + 1).max(pinned),
             _ => self.tabs.len(),
         };
-        self.tabs.insert(
-            at,
-            Tab {
-                key,
-                pinned: false,
-                title: None,
-                used: 0,
-            },
-        );
+        self.tabs.insert(at, tab);
         self.activate(at);
-        Opened::New {
-            closed: self.enforce_cap(),
-        }
     }
 
     /// Adds a pinned tab without showing it (a file with unsent edits that the right panel let
@@ -263,15 +460,7 @@ impl ChatTabs {
             return;
         }
         let at = self.pinned_count();
-        self.tabs.insert(
-            at,
-            Tab {
-                key,
-                pinned: true,
-                title: None,
-                used: 0,
-            },
-        );
+        self.tabs.insert(at, Tab::new(key, true));
         if let Some(active) = self.active
             && active >= at
         {
@@ -381,19 +570,22 @@ impl ChatTabs {
         Some(to)
     }
 
-    /// Reopens the most recently closed tab whose chat isn't open already.
+    /// Reopens the most recently closed tab whose chat isn't open already; a split tab with
+    /// the panes whose chats aren't.
     pub fn reopen(&mut self) -> Option<ChatKey> {
-        while let Some(tab) = self.closed.pop() {
-            if self.position(&tab.key).is_none() {
-                let key = tab.key.clone();
-                self.open(key.clone());
-                if tab.pinned
-                    && let Some(index) = self.position(&key)
-                {
-                    self.toggle_pin(index);
-                }
-                return Some(key);
+        while let Some(mut closed) = self.closed.pop() {
+            if !closed.retain_panes(&mut |key| self.position(key).is_none()) {
+                continue;
             }
+            let key = closed.key.clone();
+            let pinned = closed.pinned;
+            closed.pinned = false;
+            self.insert(closed);
+            self.enforce_cap();
+            if pinned && let Some(index) = self.position(&key) {
+                self.toggle_pin(index);
+            }
+            return Some(key);
         }
         None
     }
@@ -414,19 +606,30 @@ impl ChatTabs {
         self.position(&key).expect("just inserted")
     }
 
-    /// Drops the tabs whose chat is gone (left, deleted for me). Returns them.
+    /// Drops the tabs and panes whose chat is gone (left, deleted for me). Returns them.
     pub fn retain(&mut self, mut keep: impl FnMut(&ChatKey) -> bool) -> Vec<ChatKey> {
-        let active = self.active_key().cloned();
+        let active = self.active;
+        let mut new_active = None;
         let mut removed = Vec::new();
-        self.tabs.retain(|tab| {
-            let kept = keep(&tab.key);
-            if !kept {
-                removed.push(tab.key.clone());
+        let mut kept_tabs = Vec::with_capacity(self.tabs.len());
+        for (index, mut tab) in std::mem::take(&mut self.tabs).into_iter().enumerate() {
+            let kept = tab.retain_panes(&mut |key| {
+                let kept = keep(key);
+                if !kept {
+                    removed.push(key.clone());
+                }
+                kept
+            });
+            if kept {
+                if Some(index) == active {
+                    new_active = Some(kept_tabs.len());
+                }
+                kept_tabs.push(tab);
             }
-            kept
-        });
+        }
+        self.tabs = kept_tabs;
         if !removed.is_empty() {
-            self.active = match active.and_then(|active| self.position(&active)) {
+            self.active = match new_active {
                 Some(index) => Some(index),
                 // The most recently used remaining tab (none when no tab is left).
                 None => self
@@ -454,11 +657,15 @@ impl ChatTabs {
         let Ok(saved) = serde_json::from_str::<Saved>(json) else {
             return tabs;
         };
+        // A chat in one tab or pane only.
         let mut seen = std::collections::HashSet::new();
         tabs.tabs = saved
             .tabs
             .into_iter()
-            .filter(|tab| exists(&tab.key) && seen.insert(tab.key.clone()))
+            .filter_map(|mut tab| {
+                tab.retain_panes(&mut |key| exists(key) && seen.insert(key.clone()))
+                    .then_some(tab)
+            })
             .collect();
         // Pinned first, keeping the order within each group.
         tabs.tabs.sort_by_key(|tab| !tab.pinned);

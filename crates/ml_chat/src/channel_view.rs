@@ -160,6 +160,8 @@ pub enum ChannelAction {
     Close,
     /// The right panel's "Open in tab".
     OpenInTab,
+    /// The close button of a chat in a split pane (M9 step 9).
+    ClosePane,
     /// A file card: open the file (downloading it first), or stop its download.
     OpenFile {
         post: PostId,
@@ -190,6 +192,8 @@ pub enum ChannelEvent {
     Close,
     /// "Open in tab": the right panel's thread moves to a chat tab.
     OpenInTab(PostId),
+    /// The close button of a chat in a split pane: close the pane.
+    ClosePane,
     /// "(edited)" on my post: show its edit history in the right panel.
     ShowEditHistory(PostId),
     /// The first post on screen in a channel's chat changed (the Outline's current row).
@@ -446,6 +450,8 @@ pub struct ChannelView {
     follow_state: MouseStateHandle,
     open_in_tab_state: MouseStateHandle,
     close_state: MouseStateHandle,
+    /// The chat is one of a tab's split panes: its header has a close button (M9 step 9).
+    in_split: bool,
     shared: Rc<Shared>,
     /// The channel's name, icon and header line, and its member count.
     title: String,
@@ -656,6 +662,7 @@ impl ChannelView {
             follow_state: MouseStateHandle::default(),
             open_in_tab_state: MouseStateHandle::default(),
             close_state: MouseStateHandle::default(),
+            in_split: false,
             shared: Rc::new(Shared {
                 rows: Vec::new(),
                 lookup: lookup.clone(),
@@ -1041,6 +1048,11 @@ impl ChannelView {
         self.root()
     }
 
+    /// The chat or thread shown, if any.
+    pub fn key(&self) -> Option<&ChatKey> {
+        self.key.as_ref()
+    }
+
     /// Shows a chat or a thread (the active tab's), or nothing.
     pub fn set_key(&mut self, key: Option<ChatKey>, ctx: &mut ViewContext<Self>) {
         // Files have their own views.
@@ -1101,6 +1113,14 @@ impl ChannelView {
         self.lookup_dirty = true;
         self.update_composer(ctx);
         self.refresh(ctx);
+    }
+
+    /// Whether the chat is one of a tab's split panes (a close button in its header).
+    pub fn set_in_split(&mut self, in_split: bool, ctx: &mut ViewContext<Self>) {
+        if self.in_split != in_split {
+            self.in_split = in_split;
+            ctx.notify();
+        }
     }
 
     /// Forgets the chats and threads whose tabs closed.
@@ -2008,9 +2028,14 @@ impl ChannelView {
         }
     }
 
-    fn render_header(&self, chat_colors: &ChatColors, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_header(
+        &self,
+        chat_colors: &ChatColors,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
         if self.root().is_some() {
-            return self.render_thread_header(appearance);
+            return self.render_thread_header(appearance, app);
         }
         let theme = appearance.theme();
         let font = appearance.ui_font_family();
@@ -2054,21 +2079,65 @@ impl ChannelView {
                     .finish(),
             );
         }
+        let close = self.close_pane_button(appearance, app);
+        let has_close = close.is_some();
+        if let Some(button) = close {
+            row.add_child(button);
+        }
+        let container = Container::new(row.finish()).with_padding_left(SIDE_PADDING);
+        let container = if has_close {
+            container.with_padding_right(8.)
+        } else {
+            container.with_padding_right(SIDE_PADDING)
+        };
         ConstrainedBox::new(
-            Container::new(row.finish())
-                .with_horizontal_padding(SIDE_PADDING)
+            container
                 .with_border(Border::bottom(1.).with_border_fill(theme.outline()))
                 .finish(),
         )
         .with_height(HEADER_HEIGHT)
         .finish()
     }
+
+    /// The close button of a chat or thread in a split pane (M9 step 9).
+    fn close_pane_button(
+        &self,
+        appearance: &Appearance,
+        app: &AppContext,
+    ) -> Option<Box<dyn Element>> {
+        if self.mode != ChatMode::Tab || !self.in_split {
+            return None;
+        }
+        let theme = appearance.theme();
+        let tooltip = appearance
+            .ui_builder()
+            .tool_tip(match keybindings::label(app, "panes:close") {
+                Some(keys) => format!("Close pane ({keys})"),
+                None => "Close pane".to_owned(),
+            })
+            .build()
+            .finish();
+        Some(
+            icon_button_with_color(
+                appearance,
+                Icon::X,
+                false,
+                self.close_state.clone(),
+                theme.sub_text_color(theme.background()),
+            )
+            .with_tooltip(move || tooltip)
+            .build()
+            .on_click(|ctx, _, _| ctx.dispatch_typed_action(ChannelAction::ClosePane))
+            .with_cursor(Cursor::PointingHand)
+            .finish(),
+        )
+    }
 }
 
 impl ChannelView {
     /// A thread's header (the webapp's RHS header): "Thread", the channel's name, Follow or
     /// Following (CRT), and in the right panel a close button.
-    fn render_thread_header(&self, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_thread_header(&self, appearance: &Appearance, app: &AppContext) -> Box<dyn Element> {
         let theme = appearance.theme();
         let font = appearance.ui_font_family();
         let size = appearance.ui_font_size();
@@ -2166,6 +2235,9 @@ impl ChannelView {
                 .with_cursor(Cursor::PointingHand)
                 .finish(),
             );
+        }
+        if let Some(button) = self.close_pane_button(appearance, app) {
+            row.add_child(button);
         }
         ConstrainedBox::new(
             Container::new(row.finish())
@@ -3618,7 +3690,7 @@ impl View for ChannelView {
             return Empty::new().finish();
         };
         let style = Rc::new(row_style(appearance));
-        let header = self.render_header(&style.chat, appearance);
+        let header = self.render_header(&style.chat, appearance, app);
         let shared = self.shared.clone();
         let row_style = style.clone();
         let row_state = RowState {
@@ -3858,6 +3930,7 @@ impl TypedActionView for ChannelView {
                 }
             }
             ChannelAction::Close => ctx.emit(ChannelEvent::Close),
+            ChannelAction::ClosePane => ctx.emit(ChannelEvent::ClosePane),
             ChannelAction::OpenFile { post, file } => self.open_file(post, file, ctx),
             ChannelAction::DropFiles(paths) => {
                 let paths = paths.iter().map(PathBuf::from).collect();

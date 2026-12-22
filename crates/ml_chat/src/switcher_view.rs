@@ -84,9 +84,11 @@ impl SwitcherView {
     }
 
     /// Clears the field and lists the recent chats again (each time it opens).
-    pub fn reset(&mut self, ctx: &mut ViewContext<Self>) {
-        self.field
-            .update(ctx, |field, ctx| field.system_clear_buffer(false, ctx));
+    pub fn reset(&mut self, placeholder: &str, ctx: &mut ViewContext<Self>) {
+        self.field.update(ctx, |field, ctx| {
+            field.system_clear_buffer(false, ctx);
+            field.set_placeholder_text(placeholder, ctx);
+        });
         self.refresh(ctx);
     }
 

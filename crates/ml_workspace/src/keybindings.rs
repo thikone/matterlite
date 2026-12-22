@@ -39,6 +39,7 @@ const HEADER: &str = "# MatterLite keyboard shortcuts: a shortcut's name and its
 pub mod group {
     pub const WINDOW: &str = "Window";
     pub const TABS: &str = "Tabs";
+    pub const PANES: &str = "Split panes";
     pub const CHATS: &str = "Chats";
     pub const CHAT: &str = "Chat";
     pub const CALENDAR: &str = "Calendar";
@@ -46,9 +47,10 @@ pub mod group {
     pub const TEXT_EDITING: &str = "Text editing";
 }
 
-pub const GROUPS: [&str; 7] = [
+pub const GROUPS: [&str; 8] = [
     group::WINDOW,
     group::TABS,
+    group::PANES,
     group::CHATS,
     group::CHAT,
     group::CALENDAR,

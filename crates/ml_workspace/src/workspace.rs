@@ -24,6 +24,8 @@ use warpui::{
 };
 
 use crate::keybindings::{self, group};
+use crate::pane_group::Panes;
+use crate::pane_tree::{Axis, Direction, DividerId, PaneNode};
 use crate::right_panel::RightPanel;
 use crate::tab_bar::{
     AccountBadge, AccountEntry, AccountMenu, AccountMenuItem, ChatTab, SettingsMenu,
@@ -133,6 +135,25 @@ pub enum WorkspaceAction {
     FinishTabCycle(bool),
     /// "Rename tab", or a double click on a tab.
     StartRename(usize),
+    /// A pane was clicked (M9 step 9).
+    FocusPane(usize),
+    /// Ctrl/Cmd+Alt+arrow: the focus to the pane beside.
+    NavigatePane(Direction),
+    /// Split the focused pane: the owner asks what the new pane shows.
+    SplitPane(Direction),
+    /// Ctrl/Cmd+Shift+W: close the focused pane (the tab with its last pane).
+    ClosePane,
+    /// The focused pane fills the tab, or the panes show again.
+    ToggleMaximizePane,
+    /// A divider between panes was pressed, moved and let go; double-clicked.
+    StartDragPaneDivider {
+        divider: DividerId,
+        axis: Axis,
+        at: pathfinder_geometry::vector::Vector2F,
+    },
+    DragPaneDivider(pathfinder_geometry::vector::Vector2F),
+    DropPaneDivider,
+    ResetPaneSizes(DividerId),
 }
 
 /// A bar under the tab bar about the whole window (the connection), with an optional link.
@@ -196,6 +217,14 @@ pub enum WorkspaceEvent {
     CreateTheme(ThemeChooserMode),
     /// A custom theme's delete button: the owner asks before deleting it.
     DeleteTheme(ThemeKind),
+    /// The pane at this index of the panes set ([`Workspace::set_panes`]) got the focus.
+    PaneFocused(usize),
+    /// Split the focused pane in the direction: the owner asks what the new pane shows.
+    SplitPane(Direction),
+    /// Close the focused pane.
+    ClosePane,
+    /// A divider was moved: the owner keeps [`Workspace::pane_flexes`].
+    PanesResized,
 }
 
 /// Registers the workspace keybindings (MatterLite.md §10.5); all but Esc can be changed
@@ -327,6 +356,71 @@ pub fn init(app: &mut AppContext) {
             .with_group(group::TABS),
         );
     }
+    // Split panes (M9 step 9), with Warp's keys.
+    let pane_binding = |name: &'static str, description: &str, action: WorkspaceAction| {
+        EditableBinding::new(name, keybindings::described(description), action)
+            .with_context_predicate(workspace())
+            .with_group(group::PANES)
+    };
+    bindings.extend([
+        pane_binding(
+            "panes:split_right",
+            "Split pane right",
+            WorkspaceAction::SplitPane(Direction::Right),
+        )
+        .with_mac_key_binding("cmd-d")
+        .with_linux_or_windows_key_binding("ctrl-shift-D"),
+        pane_binding(
+            "panes:split_down",
+            "Split pane down",
+            WorkspaceAction::SplitPane(Direction::Down),
+        )
+        .with_mac_key_binding("cmd-shift-D")
+        .with_linux_or_windows_key_binding("ctrl-shift-E"),
+        pane_binding(
+            "panes:split_left",
+            "Split pane left",
+            WorkspaceAction::SplitPane(Direction::Left),
+        ),
+        pane_binding(
+            "panes:split_up",
+            "Split pane up",
+            WorkspaceAction::SplitPane(Direction::Up),
+        ),
+        pane_binding("panes:close", "Close the pane", WorkspaceAction::ClosePane)
+            .with_key_binding("cmdorctrl-shift-W"),
+        pane_binding(
+            "panes:navigate_left",
+            "Switch panes left",
+            WorkspaceAction::NavigatePane(Direction::Left),
+        )
+        .with_key_binding("cmdorctrl-alt-left"),
+        pane_binding(
+            "panes:navigate_right",
+            "Switch panes right",
+            WorkspaceAction::NavigatePane(Direction::Right),
+        )
+        .with_key_binding("cmdorctrl-alt-right"),
+        pane_binding(
+            "panes:navigate_up",
+            "Switch panes up",
+            WorkspaceAction::NavigatePane(Direction::Up),
+        )
+        .with_key_binding("cmdorctrl-alt-up"),
+        pane_binding(
+            "panes:navigate_down",
+            "Switch panes down",
+            WorkspaceAction::NavigatePane(Direction::Down),
+        )
+        .with_key_binding("cmdorctrl-alt-down"),
+        // Warp's key, on the Mac only (Ctrl+Shift+Enter sends a message elsewhere).
+        pane_binding(
+            "panes:toggle_maximize",
+            "Maximize the pane, or show all panes",
+            WorkspaceAction::ToggleMaximizePane,
+        )
+        .with_mac_key_binding("cmd-shift-enter"),
+    ]);
     // Server-wide search (MatterLite.md §10.5), as Alt+6.
     bindings.push(
         binding(
@@ -382,8 +476,8 @@ pub struct Workspace {
     settings_shown: bool,
     /// Lines shown while no chat is open.
     placeholder: Vec<String>,
-    /// The active tab's content, supplied by the app.
-    content: Option<Box<dyn crate::ToolPane>>,
+    /// The active tab's content, supplied by the app: one view, or split panes.
+    content: Panes,
     banner: Option<Banner>,
     banner_mouse_state: MouseStateHandle,
     window: warpui::WindowId,
@@ -472,7 +566,7 @@ impl Workspace {
             settings: None,
             settings_shown: false,
             placeholder: Vec::new(),
-            content: None,
+            content: Panes::default(),
             banner: None,
             banner_mouse_state: MouseStateHandle::default(),
             window: ctx.window_id(),
@@ -548,8 +642,109 @@ impl Workspace {
         content: Option<Box<dyn crate::ToolPane>>,
         ctx: &mut ViewContext<Self>,
     ) {
-        self.content = content;
+        self.content = content.map(Panes::single).unwrap_or_default();
         ctx.notify();
+    }
+
+    /// The active tab's split panes (M9 step 9): `views` in `layout`'s leaf order, `layout`
+    /// holding their indices, and the one with the focus.
+    pub fn set_panes(
+        &mut self,
+        layout: PaneNode<usize>,
+        views: Vec<Box<dyn crate::ToolPane>>,
+        focused: usize,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let mut panes = Panes::new(layout, views, focused);
+        panes.keep_state_of(&self.content);
+        self.content = panes;
+        ctx.notify();
+    }
+
+    /// The panes' shares after [`WorkspaceEvent::PanesResized`] ([`PaneNode::flexes`]).
+    pub fn pane_flexes(&self) -> Vec<f32> {
+        self.content.flexes()
+    }
+
+    /// Whether the focused pane has room to split in the direction.
+    fn can_split(&self, direction: Direction, ctx: &ViewContext<Self>) -> bool {
+        self.content
+            .can_split(direction, &|id| ctx.element_position_by_id(id))
+    }
+
+    fn handle_pane_action(&mut self, action: WorkspaceAction, ctx: &mut ViewContext<Self>) {
+        let chat_shown = self.active_tab.is_some() && !self.is_settings_shown();
+        match action {
+            WorkspaceAction::FocusPane(index) => {
+                let moved = self.content.set_focused(index);
+                if moved {
+                    ctx.emit(WorkspaceEvent::PaneFocused(index));
+                    ctx.notify();
+                }
+            }
+            WorkspaceAction::NavigatePane(direction) => {
+                if !chat_shown || self.content.is_maximized() {
+                    return;
+                }
+                let next = self
+                    .content
+                    .neighbour(direction, &|id| ctx.element_position_by_id(id));
+                if let Some(next) = next
+                    && self.content.set_focused(next)
+                {
+                    self.content.focus(ctx);
+                    ctx.emit(WorkspaceEvent::PaneFocused(next));
+                    ctx.notify();
+                }
+            }
+            WorkspaceAction::SplitPane(direction) => {
+                if chat_shown && self.can_split(direction, ctx) {
+                    if self.content.is_maximized() {
+                        self.content.toggle_maximized();
+                        ctx.notify();
+                    }
+                    ctx.emit(WorkspaceEvent::SplitPane(direction));
+                }
+            }
+            WorkspaceAction::ClosePane => {
+                if chat_shown {
+                    ctx.emit(WorkspaceEvent::ClosePane);
+                }
+            }
+            WorkspaceAction::ToggleMaximizePane => {
+                if chat_shown && self.content.toggle_maximized() {
+                    self.content.focus(ctx);
+                    ctx.notify();
+                }
+            }
+            WorkspaceAction::StartDragPaneDivider { divider, axis, at } => {
+                self.content.start_drag(divider, axis, at);
+                ctx.notify();
+            }
+            WorkspaceAction::DragPaneDivider(at) => {
+                let changed = self
+                    .content
+                    .drag_to(at, &|id| ctx.element_position_by_id(id));
+                if changed {
+                    ctx.notify();
+                }
+            }
+            WorkspaceAction::DropPaneDivider => {
+                let ended = self.content.end_drag();
+                if ended {
+                    ctx.emit(WorkspaceEvent::PanesResized);
+                    ctx.notify();
+                }
+            }
+            WorkspaceAction::ResetPaneSizes(divider) => {
+                let reset = self.content.reset(divider);
+                if reset {
+                    ctx.emit(WorkspaceEvent::PanesResized);
+                    ctx.notify();
+                }
+            }
+            _ => {}
+        }
     }
 
     /// A mention count or unread dot on a toolbelt button.
@@ -602,9 +797,8 @@ impl Workspace {
             settings.focus_from(ctx);
             return;
         }
-        match &self.content {
-            Some(content) if self.active_tab.is_some() => content.focus_from(ctx),
-            _ => ctx.focus_self(),
+        if self.active_tab.is_none() || !self.content.focus(ctx) {
+            ctx.focus_self();
         }
     }
 
@@ -1073,10 +1267,8 @@ impl Workspace {
         {
             return settings.render();
         }
-        if let Some(content) = &self.content
-            && self.active_tab.is_some()
-        {
-            return content.render();
+        if !self.content.is_empty() && self.active_tab.is_some() {
+            return self.content.render(appearance);
         }
         let theme = appearance.theme();
         let font = appearance.ui_font_family();
@@ -1315,6 +1507,15 @@ impl TypedActionView for Workspace {
             WorkspaceAction::CycleTab(forward) => self.cycle_tab(forward, ctx),
             WorkspaceAction::FinishTabCycle(pick) => self.finish_tab_cycle(pick, ctx),
             WorkspaceAction::StartRename(index) => self.start_rename(index, ctx),
+            WorkspaceAction::FocusPane(_)
+            | WorkspaceAction::NavigatePane(_)
+            | WorkspaceAction::SplitPane(_)
+            | WorkspaceAction::ClosePane
+            | WorkspaceAction::ToggleMaximizePane
+            | WorkspaceAction::StartDragPaneDivider { .. }
+            | WorkspaceAction::DragPaneDivider(_)
+            | WorkspaceAction::DropPaneDivider
+            | WorkspaceAction::ResetPaneSizes(_) => self.handle_pane_action(*action, ctx),
             WorkspaceAction::ActivateTabByNumber(number) => {
                 if let Some(last) = self.tabs.len().checked_sub(1) {
                     let index = if number >= 9 { last } else { number - 1 };
