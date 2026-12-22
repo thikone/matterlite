@@ -188,6 +188,18 @@ impl Store {
             None => self.config.get("EnableJoinLeaveMessageByDefault") != Some("false"),
         }
     }
+
+    /// Whether the server allows synced drafts (`AllowSyncedDrafts`).
+    pub fn server_syncs_drafts(&self) -> bool {
+        self.config.bool("AllowSyncedDrafts")
+    }
+
+    /// Drafts are synced with the server: it allows them and `advanced_settings/sync_drafts`
+    /// isn't off (`syncedDraftsAreAllowedAndEnabled`).
+    pub fn syncs_drafts(&self) -> bool {
+        self.server_syncs_drafts()
+            && self.preference("advanced_settings", "sync_drafts") != Some("false")
+    }
 }
 
 /// `areConsecutivePostsBySameUser`.

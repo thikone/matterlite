@@ -102,6 +102,13 @@ enum Internal {
         client_id: String,
         result: Result<Box<mm_model::FileInfo>, String>,
     },
+    /// A draft (or its deletion) went to the server as saved at `updated_at`, or why not.
+    DraftSent {
+        key: drafts::Key,
+        updated_at: i64,
+        synced: bool,
+        error: Option<ApiError>,
+    },
 }
 
 struct Engine {
@@ -169,6 +176,22 @@ struct Engine {
     stopping: bool,
     /// Commands that came before the server first answered ([`Engine::check_token`]).
     deferred: Vec<Command>,
+    /// The drafts in the cache (M9 step 10a).
+    drafts: HashMap<drafts::Key, drafts::Local>,
+    /// Drafts are compared with the server's from the end of the start on.
+    drafts_ready: bool,
+    /// Drafts were synced at the last check (to sync them when that turns on).
+    drafts_on: bool,
+    /// The connection was lost: drafts are compared again once it's back.
+    drafts_stale: bool,
+}
+
+#[path = "drafts.rs"]
+mod drafts;
+
+/// The files kept with a draft in the cache (`mm_cache::Draft::extra`).
+pub fn draft_files(extra: &str) -> Vec<mm_model::FileInfo> {
+    drafts::Extra::parse(extra).files
 }
 
 pub(crate) fn now_ms() -> i64 {
@@ -246,6 +269,10 @@ pub(crate) async fn run(
         sense_results,
         stopping: false,
         deferred: Vec::new(),
+        drafts: HashMap::new(),
+        drafts_ready: false,
+        drafts_on: false,
+        drafts_stale: false,
     };
     if engine.config.offline {
         engine.run_offline(&commands).await;
@@ -436,6 +463,9 @@ impl Engine {
         };
         self.plan_eager();
         self.resend_outbox().await;
+        self.drafts_ready = true;
+        self.drafts_on = self.syncs_drafts();
+        self.sync_drafts().await;
         Some(output)
     }
 
@@ -479,6 +509,11 @@ impl Engine {
                     HashMap::new()
                 }),
             );
+        }
+        if cache.is_some()
+            && let Some(dir) = &self.account_dir
+        {
+            self.drafts = drafts::load(mm_cache::drafts(dir));
         }
         if let Some(cache) = cache {
             match cache.into_writer() {
@@ -586,6 +621,7 @@ impl Engine {
                 | Command::SenseModes(_)
                 | Command::SetUiState { .. }
                 | Command::SetSync(_)
+                | Command::SaveDraft { .. }
                 | Command::MarkShown) => self.on_command(command).await,
                 // Downloaded files open; the others are refused.
                 Command::OpenFile(info) => self.open_file(*info).await,
@@ -1037,6 +1073,7 @@ impl Engine {
                             break;
                         }
                         self.emit(Event::Resynced).await;
+                        self.sync_drafts().await;
                         // Edits in quiet channels during the outage, and anything the eager
                         // sync still lacks.
                         self.plan_sweep();
@@ -1080,7 +1117,12 @@ impl Engine {
                 self.emit(Event::Connection(ConnectionState::Connecting))
                     .await;
             }
-            WsOutput::Confirmed { .. } => self.set_online(true).await,
+            WsOutput::Confirmed { .. } => {
+                self.set_online(true).await;
+                if self.drafts_stale {
+                    self.sync_drafts().await;
+                }
+            }
             WsOutput::Disconnected {
                 retry_in,
                 session_confirmed,
@@ -1090,6 +1132,7 @@ impl Engine {
                     self.save_sync_time(now_ms());
                 }
                 self.online = false;
+                self.drafts_stale = true;
                 self.emit(Event::Connection(ConnectionState::Offline { retry_in }))
                     .await;
                 if session_confirmed {
@@ -1134,6 +1177,11 @@ impl Engine {
         if let WsEvent::OpenDialog(dialog) = event {
             self.on_open_dialog(dialog).await;
             return;
+        }
+        match &event {
+            WsEvent::DraftSaved(draft) => return self.on_draft_event(draft, false).await,
+            WsEvent::DraftDeleted(draft) => return self.on_draft_event(draft, true).await,
+            _ => {}
         }
         if let WsEvent::Hello(hello) = &event {
             let hash =
@@ -1187,6 +1235,14 @@ impl Engine {
         }
         if matches!(event, WsEvent::Posted(_)) {
             self.save_show_preferences().await;
+        }
+        if matches!(
+            event,
+            WsEvent::PreferencesChanged(_)
+                | WsEvent::PreferencesDeleted(_)
+                | WsEvent::ConfigChanged(_)
+        ) {
+            self.check_drafts_sync().await;
         }
     }
 
@@ -1845,23 +1901,8 @@ impl Engine {
                 channel,
                 root,
                 message,
-            } => {
-                let op = if message.is_empty() {
-                    Op::DeleteDraft { channel, root }
-                } else {
-                    Op::PutDraft {
-                        channel,
-                        root,
-                        message,
-                        updated_at: now_ms(),
-                    }
-                };
-                if let Some(writer) = &self.writer
-                    && let Err(error) = writer.send(vec![op])
-                {
-                    log::error!("cache: {error}");
-                }
-            }
+                files,
+            } => self.save_draft(channel, root, message, files),
             Command::Typing { channel, root } => {
                 if self.online
                     && let Some(ws) = &self.ws
@@ -4456,6 +4497,12 @@ impl Engine {
                 result,
             } => self.on_job_done(priority, job, result).await,
             Internal::FileDone(finished) => self.on_file_done(*finished).await,
+            Internal::DraftSent {
+                key,
+                updated_at,
+                synced,
+                error,
+            } => self.on_draft_sent(key, updated_at, synced, error),
             Internal::CrtChanged => self.reload_timelines().await,
             Internal::UploadProgress {
                 client_id,

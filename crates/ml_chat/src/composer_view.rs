@@ -331,7 +331,11 @@ impl ComposerView {
             UploadEvent::Done { client_id, info } => (client_id, Upload::Done(info.clone())),
             UploadEvent::Failed { client_id, error } => (client_id, Upload::Failed(error.clone())),
         };
+        let done = matches!(upload, Upload::Done(_));
         if self.attachments.update(client_id, upload) {
+            if done && let Some(target) = self.attachments.target_of(client_id) {
+                self.save_files(target, ctx);
+            }
             ctx.notify();
         }
     }
@@ -406,25 +410,90 @@ impl ComposerView {
         }
     }
 
+    /// A draft changed: deleted from the Drafts list, sent or edited in another app (synced
+    /// drafts). The composer shows it unless it has an edit not saved yet, which is newer.
     fn on_drafts_changed(&mut self, ctx: &mut ViewContext<Self>) {
         let Some(channel) = self.channel.clone() else {
             return;
         };
-        // An edit not saved yet is newer than the saved drafts.
-        if self.unsaved || self.editor.as_ref(ctx).is_empty(ctx) {
+        if self.unsaved {
             return;
         }
-        let gone = Session::as_ref(ctx)
-            .active()
-            .is_some_and(|active| active.draft(&channel, &self.root).is_none());
-        if gone {
+        let (text, files) = {
+            let session = Session::as_ref(ctx);
+            let Some(active) = session.active() else {
+                return;
+            };
+            (
+                active
+                    .draft(&channel, &self.root)
+                    .unwrap_or_default()
+                    .to_owned(),
+                active.draft_files(&channel, &self.root).to_vec(),
+            )
+        };
+        let shown = self.editor.as_ref(ctx).buffer_text(ctx);
+        let shown = if shown.trim().is_empty() { "" } else { &shown };
+        let mut changed = false;
+        if shown != text {
             self.editor.update(ctx, |editor, ctx| {
-                editor.clear_buffer_and_reset_undo_stack(ctx)
+                if text.is_empty() {
+                    editor.clear_buffer_and_reset_undo_stack(ctx)
+                } else {
+                    editor.system_reset_buffer_text(&text, ctx);
+                    editor.move_to_buffer_end(ctx);
+                }
             });
             self.sync_up_key(ctx);
             self.error = None;
+            changed = true;
+        }
+        // The files too, unless some are still uploading here.
+        let uploading = self
+            .attachments
+            .list(&channel, &self.root)
+            .iter()
+            .any(|attachment| !matches!(attachment.upload, Upload::Done(_)));
+        if !uploading && self.attachments.uploaded(&channel, &self.root) != files {
+            for attachment in self.attachments.list(&channel, &self.root) {
+                self.chip_states.remove(&attachment.client_id);
+            }
+            self.attachments.clear(&channel, &self.root);
+            self.restore_files(&channel, &files);
+            changed = true;
+        }
+        if changed {
             ctx.notify();
         }
+    }
+
+    /// Shows a draft's files as attachments (none when the composer has some for it).
+    fn restore_files(&mut self, channel: &ChannelId, files: &[mm_model::FileInfo]) {
+        self.attachments
+            .restore(channel, &self.root, &self.upload_prefix, files);
+        for attachment in self.attachments.list(channel, &self.root) {
+            self.chip_states
+                .entry(attachment.client_id.clone())
+                .or_default();
+        }
+    }
+
+    /// The files of a chat's or thread's next message changed: saved with its draft.
+    fn save_files(&mut self, target: (ChannelId, PostId), ctx: &mut ViewContext<Self>) {
+        if self.channel.as_ref() == Some(&target.0) && self.root == target.1 {
+            self.unsaved = true;
+            self.save_draft(ctx);
+            return;
+        }
+        let files = self.attachments.uploaded(&target.0, &target.1);
+        Session::handle(ctx).update(ctx, |session, ctx| {
+            let text = session
+                .active()
+                .and_then(|active| active.draft(&target.0, &target.1))
+                .unwrap_or_default()
+                .to_owned();
+            session.set_draft(&target.0, &target.1, text, files, ctx)
+        });
     }
 
     /// Shows the composer of a chat (`root` empty) or of a thread in it: its draft, its
@@ -462,6 +531,13 @@ impl ComposerView {
             editor.system_reset_buffer_text(&draft, ctx);
             editor.move_to_buffer_end(ctx);
         });
+        if let Some(channel) = self.channel.clone() {
+            let files = Session::as_ref(ctx)
+                .active()
+                .map(|active| active.draft_files(&channel, &self.root).to_vec())
+                .unwrap_or_default();
+            self.restore_files(&channel, &files);
+        }
         self.sync_up_key(ctx);
         self.update_state(ctx);
     }
@@ -642,8 +718,9 @@ impl ComposerView {
             text.clear();
         }
         let root = self.root.clone();
+        let files = self.attachments.uploaded(&channel, &root);
         Session::handle(ctx).update(ctx, |session, ctx| {
-            session.set_draft(&channel, &root, text, ctx)
+            session.set_draft(&channel, &root, text, files, ctx)
         });
     }
 
@@ -997,7 +1074,7 @@ impl ComposerView {
         self.edits += 1;
         let root = self.root.clone();
         Session::handle(ctx).update(ctx, |session, ctx| {
-            session.set_draft(channel, &root, String::new(), ctx)
+            session.set_draft(channel, &root, String::new(), Vec::new(), ctx)
         });
         self.throttle.reset();
         self.error = None;
@@ -1273,8 +1350,11 @@ impl warpui::TypedActionView for ComposerView {
         match action {
             ComposerAction::Attach => self.pick_files(ctx),
             ComposerAction::Remove(client_id) => {
+                let target = self.attachments.target_of(client_id);
                 if self.attachments.remove(client_id) {
                     Session::as_ref(ctx).send(Command::CancelUpload(client_id.clone()));
+                } else if let Some(target) = target {
+                    self.save_files(target, ctx);
                 }
                 self.chip_states.remove(client_id);
                 self.attach_error = None;

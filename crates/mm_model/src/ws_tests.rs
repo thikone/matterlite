@@ -319,3 +319,27 @@ fn an_open_dialog_carries_its_dialog_as_a_json_string() {
     assert_eq!(open.dialog.elements[2].options[0].value, "s");
     assert!(open.dialog.notify_on_cancel);
 }
+
+#[test]
+fn drafts_saved_and_deleted_elsewhere() {
+    let draft = json!({
+        "create_at": 1, "update_at": 2, "user_id": "u", "channel_id": "c", "root_id": "",
+        "message": "half a thought", "props": {}, "file_ids": ["f"],
+        "metadata": {"files": [{"id": "f", "name": "a.txt"}]}
+    })
+    .to_string();
+    for name in ["draft_created", "draft_updated"] {
+        let WsEvent::DraftSaved(saved) = decode(json!({
+            "event": name, "data": {"draft": draft}, "broadcast": {}, "seq": 1
+        })) else {
+            panic!("{name}");
+        };
+        assert_eq!(saved.message, "half a thought");
+        assert_eq!(saved.update_at, 2);
+        assert_eq!(saved.metadata.unwrap().files[0].name, "a.txt");
+    }
+    assert!(matches!(
+        decode(json!({"event": "draft_deleted", "data": {"draft": draft}, "broadcast": {}, "seq": 2})),
+        WsEvent::DraftDeleted(deleted) if deleted.channel_id.as_str() == "c"
+    ));
+}

@@ -239,6 +239,8 @@ fn drafts_are_saved_replaced_and_deleted() {
         root: root.into(),
         message: message.into(),
         updated_at: at,
+        dirty: true,
+        extra: String::new(),
     };
     cache
         .apply(&[
@@ -266,4 +268,45 @@ fn drafts_are_saved_replaced_and_deleted() {
         })
         .collect();
     assert_eq!(found, [("c1", "", "second"), ("c1", "root", "a reply")]);
+}
+
+#[test]
+fn a_synced_draft_is_clean_and_a_sent_deletion_goes() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut cache, _) = Cache::open(&dir.path().join("cache.sqlite")).unwrap();
+    let put = |channel: &str, message: &str, at: i64| Op::PutDraft {
+        channel: channel.into(),
+        root: PostId::default(),
+        message: message.into(),
+        updated_at: at,
+        dirty: true,
+        extra: r#"{"create_at":1}"#.into(),
+    };
+    let synced = |channel: &str, at: i64| Op::DraftSynced {
+        channel: channel.into(),
+        root: PostId::default(),
+        updated_at: at,
+    };
+    cache
+        .apply(&[
+            put("c1", "sent", 1),
+            synced("c1", 1),
+            // Changed again after the upload started: still to send.
+            put("c2", "older", 1),
+            put("c2", "newer", 2),
+            synced("c2", 1),
+            // A deletion the server has: gone.
+            put("c3", "", 3),
+            synced("c3", 3),
+        ])
+        .unwrap();
+    drop(cache);
+    let mut drafts = mm_cache::drafts(dir.path());
+    drafts.sort_by(|a, b| a.channel.cmp(&b.channel));
+    let found: Vec<_> = drafts
+        .iter()
+        .map(|draft| (draft.channel.as_str(), draft.message.as_str(), draft.dirty))
+        .collect();
+    assert_eq!(found, [("c1", "sent", false), ("c2", "newer", true)]);
+    assert_eq!(drafts[0].extra, r#"{"create_at":1}"#);
 }

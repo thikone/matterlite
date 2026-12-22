@@ -1,0 +1,2 @@
+ALTER TABLE drafts DROP COLUMN extra;
+ALTER TABLE drafts DROP COLUMN dirty;

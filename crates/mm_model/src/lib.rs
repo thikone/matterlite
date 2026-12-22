@@ -37,8 +37,8 @@ pub use dialog::{Dialog, DialogElement, DialogOption, OpenDialogRequest, SubmitD
 pub use error::AppError;
 pub use ids::{CategoryId, ChannelId, EmojiId, FileId, PostId, TeamId, UserId, is_valid_id};
 pub use post::{
-    Emoji, FileInfo, FileInfoList, FileUploadResponse, Post, PostList, PostMetadata, Reaction,
-    ScheduledPost,
+    Draft, Emoji, FileInfo, FileInfoList, FileUploadResponse, Post, PostList, PostMetadata,
+    Reaction, ScheduledPost,
 };
 pub use preference::Preference;
 pub use role::Role;

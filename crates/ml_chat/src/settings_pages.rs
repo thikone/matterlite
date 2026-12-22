@@ -228,6 +228,7 @@ pub enum SettingKey {
     DirectMessages,
     CtrlEnter,
     JoinLeave,
+    SyncDrafts,
     DesktopLevel,
     ThreadReplies,
     NotificationSound,

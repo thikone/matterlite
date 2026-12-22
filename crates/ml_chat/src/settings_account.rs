@@ -276,46 +276,57 @@ pub(crate) fn advanced_sections(store: &Store) -> Vec<Section> {
             (false, true) => 1,
             (false, false) => 2,
         };
-        vec![Section {
-            title: "Messages",
-            rows: vec![
-                row(
-                    SettingKey::CtrlEnter,
-                    if cfg!(target_os = "macos") {
-                        "Send messages on ⌘+Enter"
-                    } else {
-                        "Send messages on Ctrl+Enter"
-                    },
-                    "When on, Ctrl+Enter sends the message and Enter starts a new line.",
-                    choice(&CTRL_ENTER, selected),
-                ),
-                row(
-                    SettingKey::JoinLeave,
-                    "Join and leave messages",
-                    "When on, the system messages saying someone joined or left a channel are \
+        let mut rows = vec![
+            row(
+                SettingKey::CtrlEnter,
+                if cfg!(target_os = "macos") {
+                    "Send messages on ⌘+Enter"
+                } else {
+                    "Send messages on Ctrl+Enter"
+                },
+                "When on, Ctrl+Enter sends the message and Enter starts a new line.",
+                choice(&CTRL_ENTER, selected),
+            ),
+            row(
+                SettingKey::JoinLeave,
+                "Join and leave messages",
+                "When on, the system messages saying someone joined or left a channel are \
                      shown.",
-                    Control::Toggle(store.show_join_leave()),
-                ),
-                row(
-                    SettingKey::PostFormatting,
-                    "Post formatting",
-                    "When on, messages are formatted: links, emoji, styles and line breaks. Off, \
+                Control::Toggle(store.show_join_leave()),
+            ),
+            row(
+                SettingKey::PostFormatting,
+                "Post formatting",
+                "When on, messages are formatted: links, emoji, styles and line breaks. Off, \
                      they show as typed.",
-                    Control::Toggle(flag(store, ADVANCED, "formatting", true)),
-                ),
-                row(
-                    SettingKey::UnreadScrollPosition,
-                    "Scroll position in an unread chat",
-                    "Where a chat with unread messages opens. It is marked read either way.",
-                    choice(
-                        &SCROLL_POSITIONS,
-                        usize::from(
-                            store.preference(ADVANCED, "unread_scroll_position")
-                                == Some("start_from_newest"),
-                        ),
+                Control::Toggle(flag(store, ADVANCED, "formatting", true)),
+            ),
+            row(
+                SettingKey::UnreadScrollPosition,
+                "Scroll position in an unread chat",
+                "Where a chat with unread messages opens. It is marked read either way.",
+                choice(
+                    &SCROLL_POSITIONS,
+                    usize::from(
+                        store.preference(ADVANCED, "unread_scroll_position")
+                            == Some("start_from_newest"),
                     ),
                 ),
-            ],
+            ),
+        ];
+        // Only where the server syncs drafts (`AllowSyncedDrafts`), as in the webapp.
+        if store.server_syncs_drafts() {
+            rows.push(row(
+                SettingKey::SyncDrafts,
+                "Allow message drafts to sync with the server",
+                "When on, unsent messages are saved to the server too, so the webapp and the \
+                 other apps show them. Off, they stay on this computer.",
+                Control::Toggle(store.syncs_drafts()),
+            ));
+        }
+        vec![Section {
+            title: "Messages",
+            rows,
         }]
     }
 }
@@ -451,6 +462,7 @@ fn is_account_key(key: SettingKey) -> bool {
             | SettingKey::DirectMessages
             | SettingKey::CtrlEnter
             | SettingKey::JoinLeave
+            | SettingKey::SyncDrafts
             | SettingKey::DesktopLevel
             | SettingKey::ThreadReplies
             | SettingKey::NotificationSound
@@ -655,6 +667,11 @@ pub(crate) fn preferences_for(
                 "start_from_left_off"
             }
             .to_owned(),
+        )],
+        (SettingKey::SyncDrafts, Change::Toggle) => vec![(
+            ADVANCED,
+            "sync_drafts",
+            toggled(store.syncs_drafts()).to_owned(),
         )],
         (SettingKey::JoinLeave, Change::Toggle) => vec![(
             ADVANCED,

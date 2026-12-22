@@ -478,3 +478,31 @@ fn the_timezone_is_automatic_or_a_valid_name() {
         }
     }
 }
+
+#[test]
+fn drafts_sync_is_offered_where_the_server_syncs_them() {
+    let off = store(json!({"AllowSyncedDrafts": "false"}), &[]);
+    assert!(
+        !keys(&advanced_sections(&off)).contains(&SettingKey::SyncDrafts),
+        "the server doesn't sync drafts"
+    );
+    let on = store(json!({"AllowSyncedDrafts": "true"}), &[]);
+    assert_eq!(
+        control(&advanced_sections(&on), SettingKey::SyncDrafts),
+        Control::Toggle(true),
+        "on unless turned off"
+    );
+    assert_eq!(
+        saved(SettingKey::SyncDrafts, Change::Toggle, &on),
+        [pref("advanced_settings", "sync_drafts", "false")]
+    );
+    let turned_off = store(
+        json!({"AllowSyncedDrafts": "true"}),
+        &[("advanced_settings", "sync_drafts", "false")],
+    );
+    assert!(!turned_off.syncs_drafts());
+    assert_eq!(
+        control(&advanced_sections(&turned_off), SettingKey::SyncDrafts),
+        Control::Toggle(false)
+    );
+}

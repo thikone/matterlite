@@ -731,3 +731,53 @@ async fn commands_run_and_suggest_through_the_webapp_routes() {
     assert_eq!(found[0].complete, "echo");
     assert_eq!(found[0].hint, "[text]");
 }
+
+#[tokio::test]
+async fn drafts_use_the_webapp_routes_with_the_connection_id() {
+    let (mock, client) = server().await;
+    let client = logged_in(client);
+    Mock::given(method("GET"))
+        .and(path("/api/v4/users/u1/teams/t1/drafts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+            {"channel_id": "c1", "root_id": "", "message": "hi", "update_at": 5,
+             "file_ids": null, "props": null}
+        ])))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("POST"))
+        .and(path("/api/v4/drafts"))
+        .and(header("Connection-Id", "conn1"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"channel_id": "c1"})))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v4/users/u1/channels/c1/drafts/r1"))
+        .and(header("Connection-Id", "conn1"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "OK"})))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    Mock::given(method("DELETE"))
+        .and(path("/api/v4/users/u1/channels/c1/drafts"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"status": "OK"})))
+        .expect(1)
+        .mount(&mock)
+        .await;
+    let user = UserId::from("u1");
+    let channel = ChannelId::from("c1");
+    let drafts = client.drafts(&user, &TeamId::from("t1")).await.unwrap();
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].message, "hi");
+    assert!(drafts[0].file_ids.is_empty());
+    client.upsert_draft(&drafts[0], "conn1").await.unwrap();
+    client
+        .delete_draft(&user, &channel, &PostId::from("r1"), "conn1")
+        .await
+        .unwrap();
+    client
+        .delete_draft(&user, &channel, &PostId::default(), "")
+        .await
+        .unwrap();
+}

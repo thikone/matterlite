@@ -82,3 +82,28 @@ fn pasted_images_get_names() {
         "image-3.png"
     );
 }
+
+#[test]
+fn a_drafts_files_come_back_as_uploaded() {
+    let mut attachments = Attachments::default();
+    let (chat, root) = (ChannelId::from("a"), PostId::default());
+    let mut file = *info("f1", 2048);
+    file.name = "notes.txt".into();
+    attachments.restore(&chat, &root, "me", std::slice::from_ref(&file));
+    let list = attachments.list(&chat, &root);
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].name, "notes.txt");
+    assert_eq!(list[0].detail(), crate::file_cards::human_size(2048));
+    assert_eq!(attachments.ready(&chat, &root), Ok(vec![file.clone()]));
+    assert_eq!(
+        attachments.target_of(&list[0].client_id),
+        Some((chat.clone(), root.clone()))
+    );
+    // Restoring again doesn't add them twice.
+    attachments.restore(&chat, &root, "me", std::slice::from_ref(&file));
+    assert_eq!(attachments.list(&chat, &root).len(), 1);
+    // Uploads still running aren't part of the draft.
+    attachments.add(&chat, &root, "me", "b.txt".into(), 5);
+    assert_eq!(attachments.uploaded(&chat, &root), [file]);
+    assert_eq!(attachments.target_of("nope"), None);
+}

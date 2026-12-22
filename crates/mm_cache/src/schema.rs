@@ -145,6 +145,8 @@ diesel::table! {
         root_id -> Text,
         message -> Text,
         updated_at -> BigInt,
+        dirty -> Bool,
+        extra -> Text,
     }
 }
 

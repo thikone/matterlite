@@ -102,12 +102,22 @@ pub enum Op {
     DeleteThread(PostId),
     /// `None` deletes the key.
     Kv(String, Option<String>),
-    /// The unsent text of a chat's (or a thread's) composer.
+    /// The unsent text of a chat's (or a thread's) composer. `dirty`: not on the server yet
+    /// (with an empty `message`: a deletion to send); `extra`: the server's other fields.
     PutDraft {
         channel: ChannelId,
         /// Empty for the channel's composer.
         root: PostId,
         message: String,
+        updated_at: i64,
+        dirty: bool,
+        extra: String,
+    },
+    /// The server has a draft as it was saved at `updated_at`: no longer dirty, and a sent
+    /// deletion goes. Nothing when it changed again since.
+    DraftSynced {
+        channel: ChannelId,
+        root: PostId,
         updated_at: i64,
     },
     DeleteDraft {

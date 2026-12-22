@@ -232,6 +232,10 @@ pub enum WsEvent {
     BookmarkDeleted(Box<ChannelBookmark>),
     /// A channel's bookmarks after one moved, in their new order.
     BookmarksSorted(Vec<ChannelBookmark>),
+    /// `draft_created` / `draft_updated`: one of my drafts was saved by another app or tab.
+    DraftSaved(Box<crate::Draft>),
+    /// `draft_deleted`: one of my drafts was sent or emptied elsewhere.
+    DraftDeleted(Box<crate::Draft>),
     /// An integration asks to show a dialog (opened only for the trigger I sent last).
     OpenDialog(Box<crate::OpenDialogRequest>),
     Unknown(String),
@@ -324,6 +328,10 @@ impl WsEvent {
             "channel_bookmark_sorted" => {
                 Self::BookmarksSorted(field::<BookmarksField>(data)?.bookmarks)
             }
+            "draft_created" | "draft_updated" => {
+                Self::DraftSaved(Box::new(field::<DraftField>(data)?.draft))
+            }
+            "draft_deleted" => Self::DraftDeleted(Box::new(field::<DraftField>(data)?.draft)),
             other => Self::Unknown(other.to_owned()),
         })
     }
@@ -410,6 +418,9 @@ required_field!(
     "bookmarks",
     |update| update.updated.is_none() && update.deleted.is_none()
 );
+required_field!(DraftField, draft: crate::Draft, "draft", |draft| draft
+    .channel_id
+    .is_empty());
 required_field!(BookmarksField, bookmarks: Vec<ChannelBookmark>, "bookmarks", |_list| false);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]

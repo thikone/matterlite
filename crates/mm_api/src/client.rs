@@ -7,10 +7,10 @@ use std::time::Duration;
 use mm_model::error::ids;
 use mm_model::{
     AppError, Channel, ChannelBookmark, ChannelId, ChannelMember, ChannelStats, ClientConfig,
-    Emoji, EmojiId, FileId, FileInfo, FileInfoList, FileUploadResponse, OrderedSidebarCategories,
-    Post, PostId, PostList, Preference, Reaction, Role, ScheduledPost, ServerVersion, SessionToken,
-    SidebarCategory, Status, Team, TeamId, TeamMember, TeamUnread, ThreadList, ThreadResponse,
-    UpdatedBookmark, User, UserId,
+    Draft, Emoji, EmojiId, FileId, FileInfo, FileInfoList, FileUploadResponse,
+    OrderedSidebarCategories, Post, PostId, PostList, Preference, Reaction, Role, ScheduledPost,
+    ServerVersion, SessionToken, SidebarCategory, Status, Team, TeamId, TeamMember, TeamUnread,
+    ThreadList, ThreadResponse, UpdatedBookmark, User, UserId,
 };
 use reqwest::header::{HeaderMap, RETRY_AFTER};
 use reqwest::{Method, RequestBuilder, Response, StatusCode};
@@ -1004,6 +1004,56 @@ impl Client {
             )
             .await?;
         Ok(by_key.into_values().flatten().collect())
+    }
+
+    /// `GET /users/{uid}/teams/{tid}/drafts`: my drafts in the team's channels and in my
+    /// DMs/GMs (with their files). 501 when the server doesn't sync drafts.
+    pub async fn drafts(&self, user_id: &UserId, team_id: &TeamId) -> Result<Vec<Draft>, ApiError> {
+        self.json(self.get(&[
+            "users",
+            user_id.as_str(),
+            "teams",
+            team_id.as_str(),
+            "drafts",
+        ]))
+        .await
+    }
+
+    /// `POST /drafts`: saves a draft (an empty message deletes it, answered with no body). The
+    /// connection id keeps the server's event about it from my own WebSocket.
+    pub async fn upsert_draft(&self, draft: &Draft, connection_id: &str) -> Result<(), ApiError> {
+        self.empty(
+            self.post(&["drafts"])
+                .header("Connection-Id", connection_id)
+                .json(draft),
+        )
+        .await
+    }
+
+    /// `DELETE /users/{uid}/channels/{cid}/drafts[/{root}]`; a draft the server doesn't have
+    /// is no error.
+    pub async fn delete_draft(
+        &self,
+        user_id: &UserId,
+        channel_id: &ChannelId,
+        root_id: &PostId,
+        connection_id: &str,
+    ) -> Result<(), ApiError> {
+        let mut segments = vec![
+            "users",
+            user_id.as_str(),
+            "channels",
+            channel_id.as_str(),
+            "drafts",
+        ];
+        if !root_id.is_empty() {
+            segments.push(root_id.as_str());
+        }
+        self.empty(
+            self.delete(&segments)
+                .header("Connection-Id", connection_id),
+        )
+        .await
     }
 
     /// `DELETE /posts/schedule/{id}`.

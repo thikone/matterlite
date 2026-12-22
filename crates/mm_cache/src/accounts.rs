@@ -112,18 +112,24 @@ pub struct Draft {
     pub channel: ChannelId,
     /// Empty for the channel's composer.
     pub root: PostId,
+    /// Empty for a deletion not sent to the server yet (`dirty`).
     pub message: String,
     pub updated_at: i64,
+    /// Changed here and not on the server yet.
+    pub dirty: bool,
+    /// The server draft's other fields, as JSON ('' for none).
+    pub extra: String,
 }
 
-/// The drafts saved in an account's cache. Empty when the account has no cache yet or it
-/// can't be read (logged).
+/// The drafts saved in an account's cache, deletions to send included. Empty when the account
+/// has no cache yet or it can't be read (logged).
 pub fn drafts(account_dir: &Path) -> Vec<Draft> {
     let path = account_dir.join("cache.sqlite");
     if !path.is_file() {
         return Vec::new();
     }
-    let read = || -> Result<Vec<(String, String, String, i64)>, CacheError> {
+    type Row = (String, String, String, i64, bool, String);
+    let read = || -> Result<Vec<Row>, CacheError> {
         let mut conn = crate::db::open_reader(&path)?;
         Ok(schema::drafts::table
             .select((
@@ -131,17 +137,21 @@ pub fn drafts(account_dir: &Path) -> Vec<Draft> {
                 schema::drafts::root_id,
                 schema::drafts::message,
                 schema::drafts::updated_at,
+                schema::drafts::dirty,
+                schema::drafts::extra,
             ))
             .load(&mut conn)?)
     };
     match read() {
         Ok(rows) => rows
             .into_iter()
-            .map(|(channel, root, message, updated_at)| Draft {
+            .map(|(channel, root, message, updated_at, dirty, extra)| Draft {
                 channel: channel.into(),
                 root: root.into(),
                 message,
                 updated_at,
+                dirty,
+                extra,
             })
             .collect(),
         Err(error) => {

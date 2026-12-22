@@ -69,8 +69,11 @@ pub struct Active {
     pub notices: Vec<String>,
     pub last_error: Option<String>,
     account_dir: PathBuf,
-    /// Unsent composer texts by chat and thread root (saved in the cache).
+    /// Unsent composer texts by chat and thread root (saved in the cache, and synced with the
+    /// server when it allows it).
     drafts: HashMap<(ChannelId, PostId), String>,
+    /// The files uploaded for the unsent messages, by chat and thread root.
+    draft_files: HashMap<(ChannelId, PostId), Vec<mm_model::FileInfo>>,
     /// Who is typing where (`typing` events, live only).
     typing: TypingUsers,
     /// An expiry check of `typing` is scheduled.
@@ -87,11 +90,36 @@ pub struct Active {
 }
 
 impl Active {
+    fn set_draft_here(
+        &mut self,
+        key: (ChannelId, PostId),
+        message: String,
+        files: Vec<mm_model::FileInfo>,
+    ) {
+        if message.is_empty() {
+            self.drafts.remove(&key);
+        } else {
+            self.drafts.insert(key.clone(), message);
+        }
+        if files.is_empty() {
+            self.draft_files.remove(&key);
+        } else {
+            self.draft_files.insert(key, files);
+        }
+    }
+
     /// The unsent text of a chat's composer (`root` empty) or a thread's.
     pub fn draft(&self, channel: &ChannelId, root: &PostId) -> Option<&str> {
         self.drafts
             .get(&(channel.clone(), root.clone()))
             .map(String::as_str)
+    }
+
+    /// The files uploaded for a composer's next message (kept with its draft).
+    pub fn draft_files(&self, channel: &ChannelId, root: &PostId) -> &[mm_model::FileInfo] {
+        self.draft_files
+            .get(&(channel.clone(), root.clone()))
+            .map_or(&[], Vec::as_slice)
     }
 
     /// Every unsent draft: (channel, thread root or empty) and its text.
@@ -1137,33 +1165,36 @@ impl Session {
 
     /// Saves the unsent text of a composer (empty: deletes it); the cache write is the
     /// engine's.
+    /// Saves a composer's unsent text and uploaded files (both empty: none).
     pub fn set_draft(
         &mut self,
         channel: &ChannelId,
         root: &PostId,
         message: String,
+        files: Vec<mm_model::FileInfo>,
         ctx: &mut ModelContext<Self>,
     ) {
         let Some(active) = self.active_mut() else {
             return;
         };
         let key = (channel.clone(), root.clone());
-        if active
+        let same_text = active
             .drafts
             .get(&key)
-            .map_or(message.is_empty(), |old| *old == message)
-        {
+            .map_or(message.is_empty(), |old| *old == message);
+        let same_files = active
+            .draft_files
+            .get(&key)
+            .map_or(files.is_empty(), |old| *old == files);
+        if same_text && same_files {
             return;
         }
-        if message.is_empty() {
-            active.drafts.remove(&key);
-        } else {
-            active.drafts.insert(key, message.clone());
-        }
+        active.set_draft_here(key, message.clone(), files.clone());
         active.engine.send(Command::SaveDraft {
             channel: channel.clone(),
             root: root.clone(),
             message,
+            files,
         });
         ctx.emit(SessionEvent::DraftsChanged);
     }
@@ -1401,7 +1432,18 @@ impl Session {
             .then(|| llm_setup(ctx, &ui_state))
             .flatten();
         config.sense_llm = llm.clone();
-        let drafts = mm_cache::drafts(&account_dir)
+        let saved = mm_cache::drafts(&account_dir);
+        let draft_files = saved
+            .iter()
+            .map(|draft| {
+                (
+                    (draft.channel.clone(), draft.root.clone()),
+                    mm_sync::draft_files(&draft.extra),
+                )
+            })
+            .filter(|(_, files)| !files.is_empty())
+            .collect();
+        let drafts = saved
             .into_iter()
             .filter(|draft| !draft.message.trim().is_empty())
             .map(|draft| ((draft.channel, draft.root), draft.message))
@@ -1435,6 +1477,7 @@ impl Session {
             last_error: None,
             account_dir,
             drafts,
+            draft_files,
             typing: TypingUsers::default(),
             typing_timer: false,
             ui_state,
@@ -1535,6 +1578,15 @@ impl Session {
                 ctx.emit(SessionEvent::StatusChanged);
             }
             Event::CacheOpened(path) => log::info!("cache {}", path.display()),
+            Event::DraftChanged {
+                channel,
+                root,
+                message,
+                files,
+            } => {
+                active.set_draft_here((channel, root), message, files);
+                ctx.emit(SessionEvent::DraftsChanged);
+            }
             Event::Ready { resumed } => {
                 log::info!(
                     "ready ({})",
@@ -1757,6 +1809,13 @@ impl Session {
                 active.hydrated = true;
                 ctx.emit(SessionEvent::BackgroundUnread);
             }
+            // Shown once the account is.
+            Event::DraftChanged {
+                channel,
+                root,
+                message,
+                files,
+            } => active.set_draft_here((channel, root), message, files),
             Event::Notify(notification) => {
                 let account = active.account_id.clone();
                 ctx.emit(SessionEvent::Notify {

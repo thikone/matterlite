@@ -162,6 +162,52 @@ impl Attachments {
             .collect()
     }
 
+    /// The files of a draft (from the cache or another app), shown as uploaded. Nothing when
+    /// the composer has attachments for it already.
+    pub fn restore(
+        &mut self,
+        channel: &ChannelId,
+        root: &PostId,
+        prefix: &str,
+        files: &[FileInfo],
+    ) {
+        let list = self
+            .lists
+            .entry((channel.clone(), root.clone()))
+            .or_default();
+        if !list.is_empty() {
+            return;
+        }
+        for info in files.iter().take(MAX_FILES) {
+            self.next += 1;
+            list.push(Attachment {
+                client_id: format!("{prefix}:{}", self.next),
+                name: info.name.clone(),
+                size: info.size.max(0) as u64,
+                upload: Upload::Done(Box::new(info.clone())),
+            });
+        }
+    }
+
+    /// The files uploaded so far, in order (kept with the draft).
+    pub fn uploaded(&self, channel: &ChannelId, root: &PostId) -> Vec<FileInfo> {
+        self.list(channel, root)
+            .iter()
+            .filter_map(|attachment| match &attachment.upload {
+                Upload::Done(info) => Some(info.as_ref().clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The chat and thread an attachment is for.
+    pub fn target_of(&self, client_id: &str) -> Option<(ChannelId, PostId)> {
+        self.lists
+            .iter()
+            .find(|(_, list)| list.iter().any(|a| a.client_id == client_id))
+            .map(|(target, _)| target.clone())
+    }
+
     /// The post went: its attachments go too.
     pub fn clear(&mut self, channel: &ChannelId, root: &PostId) {
         self.lists.remove(&(channel.clone(), root.clone()));

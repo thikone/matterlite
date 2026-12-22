@@ -34,6 +34,7 @@ use async_channel::{Receiver, Sender};
 use mm_api::ServerUrl;
 use mm_model::{CategoryId, ChannelId, PostId, SessionToken, TeamId, UserId};
 
+pub use engine::draft_files;
 pub use mm_cache::UI_STATE_PREFIX;
 use mm_store::{Store, StoreDelta};
 
@@ -489,12 +490,14 @@ pub enum Command {
     LoadMembers(ChannelId),
     /// Loads a channel's pinned posts (`Store::pinned`).
     LoadPinned(ChannelId),
-    /// Saves the unsent text of a composer in the cache (`message` empty: deletes it).
+    /// Saves the unsent text of a composer and its uploaded files in the cache (both empty:
+    /// deletes it), and on the server when drafts are synced (M9 step 10a).
     SaveDraft {
         channel: ChannelId,
         /// Empty for the channel's composer.
         root: PostId,
         message: String,
+        files: Vec<mm_model::FileInfo>,
     },
     /// Tells the server I'm typing (WebSocket `user_typing`); the caller throttles it to
     /// `TimeBetweenUserTypingUpdatesMilliseconds`. Dropped while offline.
@@ -596,6 +599,15 @@ impl std::fmt::Debug for UploadSource {
 pub enum Event {
     /// The store was filled from the cache; it's shown as stale until [`Event::Ready`].
     Hydrated,
+    /// A draft was saved or deleted in another app (synced drafts): `message` and `files`
+    /// empty when it's gone.
+    DraftChanged {
+        channel: ChannelId,
+        /// Empty for the channel's composer.
+        root: PostId,
+        message: String,
+        files: Vec<mm_model::FileInfo>,
+    },
     /// The cache file was damaged and moved aside; it is refilled from the server.
     CacheMovedAside(PathBuf),
     /// The store is current: after the bootstrap, or `resumed` from the saved WebSocket

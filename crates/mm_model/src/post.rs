@@ -136,6 +136,32 @@ pub struct ScheduledPost {
     pub error_code: String,
 }
 
+/// A message not sent yet, kept on the server so the other apps show it
+/// (`server/public/model/draft.go`; `ServiceSettings.AllowSyncedDrafts`). `root_id` is empty
+/// for a chat's message box. The server sets `update_at` when it saves one; `metadata.files`
+/// comes with the files of `file_ids`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Draft {
+    pub create_at: i64,
+    pub update_at: i64,
+    pub delete_at: i64,
+    pub user_id: UserId,
+    pub channel_id: ChannelId,
+    pub root_id: PostId,
+    pub message: String,
+    #[serde(rename = "type")]
+    pub kind: String,
+    #[serde(deserialize_with = "null_default")]
+    pub props: Map<String, Value>,
+    #[serde(deserialize_with = "null_default")]
+    pub file_ids: Vec<FileId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<PostMetadata>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub priority: Option<Value>,
+}
+
 /// An emoji reaction (`server/public/model/reaction.go`).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]

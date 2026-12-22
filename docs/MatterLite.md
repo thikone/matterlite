@@ -608,6 +608,8 @@ CREATE TABLE timeline_ranges (channel_id TEXT NOT NULL, newest_id TEXT, oldest_i
 CREATE TABLE preferences (category TEXT, name TEXT, value TEXT, PRIMARY KEY(category, name));
 CREATE TABLE kv        (key TEXT PRIMARY KEY, value TEXT);   -- last team/channel, sync times
 CREATE TABLE drafts    (channel_id TEXT, root_id TEXT, message TEXT, updated_at INTEGER,
+                        dirty BOOLEAN,   -- changed here, not on the server yet (M9 10a)
+                        extra TEXT,      -- the server draft's files, type, props, priority
                         PRIMARY KEY(channel_id, root_id));
 -- Files explorer index (§10.9): every FileInfo seen in post.metadata.files or file search
 CREATE TABLE files     (id TEXT PRIMARY KEY, post_id TEXT NOT NULL, channel_id TEXT NOT NULL,
@@ -1645,7 +1647,9 @@ everywhere).
   - Drafts: save per `(channel_id, root_id)` to SQLite on `Event::Edited` (debounced by
     0.5 s, and when the chat changes) through the engine's cache writer, read at sign-in
     (`mm_cache::drafts`), and restore on channel switch with `system_reset_buffer_text`,
-    which also clears the undo stack. Server-synced drafts later.
+    which also clears the undo stack. Synced with the server's drafts (M9 step 10a,
+    `mm_sync::drafts`) where it allows them (`AllowSyncedDrafts`) and Settings › Advanced
+    "Allow message drafts to sync with the server" is on, with the files uploaded for them.
   - ↑ in an empty composer edits the last own post: `propagate_and_no_op_vertical_navigation_keys:
     AtBoundary` delivers `Event::Navigate(Up)` on the first row; act on it when the editor
     `is_empty`. The mode is `AtBoundary` only while the composer is empty (`Never` with text,

@@ -348,6 +348,8 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
             root,
             message,
             updated_at,
+            dirty,
+            extra,
         } => {
             use schema::drafts;
             diesel::replace_into(drafts::table)
@@ -356,7 +358,23 @@ fn apply_one(conn: &mut SqliteConnection, op: &Op) -> QueryResult<()> {
                     drafts::root_id.eq(root.as_str()),
                     drafts::message.eq(message),
                     drafts::updated_at.eq(updated_at),
+                    drafts::dirty.eq(dirty),
+                    drafts::extra.eq(extra),
                 ))
+                .execute(conn)?;
+        }
+        Op::DraftSynced {
+            channel,
+            root,
+            updated_at,
+        } => {
+            use schema::drafts;
+            let row = drafts::table
+                .find((channel.as_str(), root.as_str()))
+                .filter(drafts::updated_at.eq(updated_at));
+            diesel::delete(row.filter(drafts::message.eq(""))).execute(conn)?;
+            diesel::update(row)
+                .set(drafts::dirty.eq(false))
                 .execute(conn)?;
         }
         Op::DeleteDraft { channel, root } => {

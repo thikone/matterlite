@@ -297,7 +297,12 @@ impl Store {
                 self.license = license.clone();
                 deltas.push(StoreDelta::LicenseChanged);
             }
-            WsEvent::Hello(_) | WsEvent::OpenDialog(_) | WsEvent::Unknown(_) => {}
+            // Drafts are the engine's (`mm_sync::drafts`).
+            WsEvent::Hello(_)
+            | WsEvent::OpenDialog(_)
+            | WsEvent::DraftSaved(_)
+            | WsEvent::DraftDeleted(_)
+            | WsEvent::Unknown(_) => {}
         }
         deltas
     }

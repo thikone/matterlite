@@ -1896,3 +1896,92 @@ async fn security_lists_and_changes() {
     );
     engine.shutdown();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn drafts_are_taken_from_the_server_and_sent_to_it() {
+    let server = server().await;
+    let dev = dev_channel();
+    let town = town_square();
+    // The server's drafts: another app's in #dev, and what is sent. Both teams list them, as
+    // they list DMs.
+    let saved = std::sync::Arc::new(std::sync::Mutex::new(vec![json!({
+        "create_at": 1, "update_at": 5, "user_id": ALICE, "channel_id": dev,
+        "root_id": "", "message": "from the webapp", "props": {}, "file_ids": []
+    })]));
+    let listed = saved.clone();
+    Mock::given(method("GET"))
+        .and(path_regex(
+            r"^/api/v4/users/[a-z0-9]+/teams/[a-z0-9]+/drafts$",
+        ))
+        .respond_with(move |_: &Request| {
+            ResponseTemplate::new(200).set_body_json(Value::Array(listed.lock().unwrap().clone()))
+        })
+        .mount(&server)
+        .await;
+    let stored = saved.clone();
+    Mock::given(method("POST"))
+        .and(path("/api/v4/drafts"))
+        .respond_with(move |request: &Request| {
+            let mut draft: Value = serde_json::from_slice(&request.body).unwrap();
+            draft["update_at"] = json!(now_ms());
+            let mut drafts = stored.lock().unwrap();
+            drafts.retain(|d| d["channel_id"] != draft["channel_id"]);
+            drafts.push(draft.clone());
+            ResponseTemplate::new(201).set_body_json(draft)
+        })
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    let events = until(&engine, |event| matches!(event, Event::DraftChanged { .. })).await;
+    let Some(Event::DraftChanged {
+        channel, message, ..
+    }) = events.last()
+    else {
+        unreachable!()
+    };
+    assert_eq!(
+        (channel.as_str(), message.as_str()),
+        (dev.as_str(), "from the webapp")
+    );
+    // Typed here: kept, and sent now or at the next start.
+    engine.send(Command::SaveDraft {
+        channel: town.as_str().into(),
+        root: PostId::default(),
+        message: "written here".into(),
+        files: Vec::new(),
+    });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    engine.send(Command::Shutdown);
+    until(&engine, |event| *event == Event::Stopped).await;
+
+    let engine = start(&server, dir.path(), true);
+    let upload = loop {
+        let requests = server.received_requests().await.unwrap();
+        if let Some(post) = requests
+            .into_iter()
+            .find(|r| r.method.as_str() == "POST" && r.url.path() == "/api/v4/drafts")
+        {
+            break post;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    let body: Value = serde_json::from_slice(&upload.body).unwrap();
+    assert_eq!(body["channel_id"], town);
+    assert_eq!(body["message"], "written here");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    engine.send(Command::Shutdown);
+    until(&engine, |event| *event == Event::Stopped).await;
+    let account = account_dir(&server, dir.path());
+    let mut drafts = mm_cache::drafts(&account);
+    drafts.sort_by(|a, b| a.message.cmp(&b.message));
+    let found: Vec<_> = drafts
+        .iter()
+        .map(|draft| (draft.message.as_str(), draft.dirty))
+        .collect();
+    assert_eq!(
+        found,
+        [("from the webapp", false), ("written here", false)],
+        "both on the server now"
+    );
+}

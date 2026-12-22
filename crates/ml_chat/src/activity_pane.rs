@@ -726,7 +726,7 @@ impl TypedActionView for ActivityPane {
             ActivityAction::DeleteDraft { channel, root } => {
                 let (channel, root) = (channel.clone(), root.clone());
                 Session::handle(ctx).update(ctx, |session, ctx| {
-                    session.set_draft(&channel, &root, String::new(), ctx)
+                    session.set_draft(&channel, &root, String::new(), Vec::new(), ctx)
                 });
             }
             ActivityAction::DeleteScheduled(id) => {
