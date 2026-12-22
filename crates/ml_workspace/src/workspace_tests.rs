@@ -502,3 +502,44 @@ fn the_panes_report_focus_splits_closes_and_resizes() {
         assert!(taken(&mut app, &events).is_empty());
     });
 }
+
+#[test]
+fn the_tab_menu_offers_the_panes_of_the_active_tab_and_beside_for_the_others() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (workspace, events) = add_workspace(&mut app);
+        let options = |app: &App, index| workspace.read(app, |w, _| w.menu_options(index));
+        // One pane: it splits; another tab can open beside it.
+        let active = options(&app, 0);
+        assert!(active.active && !active.split && !active.beside);
+        assert!(options(&app, 1).beside && !options(&app, 1).active);
+        split_in_two(&mut app, &workspace);
+        assert!(options(&app, 0).split);
+        let menu = |item| WorkspaceAction::TabMenu { index: 0, item };
+        act(&mut app, &workspace, menu(TabMenuItem::ToggleMaximize));
+        assert!(options(&app, 0).maximized);
+        act(&mut app, &workspace, menu(TabMenuItem::ToggleMaximize));
+        assert!(!options(&app, 0).maximized);
+        act(&mut app, &workspace, menu(TabMenuItem::MovePaneOut));
+        act(&mut app, &workspace, menu(TabMenuItem::ClosePane));
+        act(
+            &mut app,
+            &workspace,
+            WorkspaceAction::TabMenu {
+                index: 1,
+                item: TabMenuItem::OpenBeside,
+            },
+        );
+        assert_eq!(
+            taken(&mut app, &events),
+            [
+                WorkspaceEvent::MovePaneOut,
+                WorkspaceEvent::ClosePane,
+                WorkspaceEvent::OpenBeside(1),
+            ]
+        );
+        // While Settings shows, no chat tab is active: nothing to split or open beside.
+        open_settings(&mut app, &workspace, true);
+        assert!(!options(&app, 0).active && !options(&app, 1).beside);
+    });
+}

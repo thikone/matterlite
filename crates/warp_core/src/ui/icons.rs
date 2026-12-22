@@ -56,6 +56,8 @@ pub enum Icon {
     Trash,
     Pencil,
     Upload,
+    // MatterLite: split panes (M9 step 9b).
+    SplitRight,
 }
 
 impl From<Icon> for &'static str {
@@ -96,6 +98,7 @@ impl From<Icon> for &'static str {
             Icon::Trash => "bundled/svg/trash-02.svg",
             Icon::Pencil => "bundled/svg/pencil-02.svg",
             Icon::Upload => "bundled/svg/upload-01.svg",
+            Icon::SplitRight => "matterlite/svg/split-right.svg",
             // Drawn for MatterLite (Warp has no lock or archive icon).
             Icon::Lock => "matterlite/svg/lock.svg",
             Icon::Archive => "matterlite/svg/archive.svg",

@@ -53,6 +53,10 @@ fn the_files_page_writes_its_settings() {
         assert!(toml.contains("open_in = \"right_panel\""), "{toml}");
         assert!(toml.contains("soft_wrap = true"), "{toml}");
         assert!(toml.contains("line_numbers = false"), "{toml}");
+        // A split pane beside the chat (M9 step 9b).
+        app.update(|app| apply_setting(SettingKey::OpenFilesIn, Change::Choose(2), app));
+        let toml = std::fs::read_to_string(&path).unwrap();
+        assert!(toml.contains("open_in = \"split_pane\""), "{toml}");
         assert!(toml.contains("document_font_size = 15"), "{toml}");
     });
 }

@@ -874,6 +874,10 @@ impl RootView {
                 self.close_thread(ctx);
                 self.open_key(ChatKey::Thread(root.clone()), ctx);
             }
+            ChannelEvent::OpenBeside(root) => {
+                self.close_thread(ctx);
+                self.split_with(ChatKey::Thread(root.clone()), Direction::Right, ctx);
+            }
             ChannelEvent::Close => {
                 self.close_thread(ctx);
                 self.focus_chat(ctx);
@@ -944,14 +948,22 @@ impl RootView {
                 post: info.post_id.clone(),
                 role: FileRole::Posted,
             };
-            // A file with a tab shows there; else where `files.open_in` says.
+            // A file with a tab or pane shows there; else where `files.open_in` says.
             let key = ChatKey::File(file.clone());
-            if self.tabs.position(&key).is_none()
-                && *ChatSettings::as_ref(ctx).open_files_in.value() == OpenFilesIn::RightPanel
-            {
-                self.show_file_in_panel(file, true, ctx);
-            } else {
-                self.open_key(key, ctx);
+            let open_in = *ChatSettings::as_ref(ctx).open_files_in.value();
+            match open_in {
+                _ if self.tabs.position(&key).is_some() => self.open_key(key, ctx),
+                OpenFilesIn::RightPanel => self.show_file_in_panel(file, true, ctx),
+                // Beside the chat it came from, when that is the one shown.
+                OpenFilesIn::SplitPane
+                    if self
+                        .tabs
+                        .active_key()
+                        .is_some_and(|active| active.is_chat()) =>
+                {
+                    self.split_with(key, Direction::Right, ctx)
+                }
+                OpenFilesIn::SplitPane | OpenFilesIn::NewTab => self.open_key(key, ctx),
             }
         } else {
             self.open_externally(path, ctx);
@@ -1939,6 +1951,20 @@ impl RootView {
                 self.open_switcher(ctx);
             }
             WorkspaceEvent::ClosePane => self.close_focused_pane(ctx),
+            WorkspaceEvent::MovePaneOut => {
+                if let (Some(index), Some(key)) =
+                    (self.tabs.active(), self.tabs.active_key().cloned())
+                    && self.tabs.move_pane_out(index, &key)
+                {
+                    self.after_tabs_change(ctx);
+                    self.focus_chat(ctx);
+                }
+            }
+            WorkspaceEvent::OpenBeside(index) => {
+                if let Some(key) = self.tabs.tabs().get(index).map(|tab| tab.key.clone()) {
+                    self.split_with(key, Direction::Right, ctx);
+                }
+            }
             WorkspaceEvent::PanesResized => {
                 let Some(workspace) = &self.workspace else {
                     return;

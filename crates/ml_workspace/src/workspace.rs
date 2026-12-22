@@ -225,6 +225,11 @@ pub enum WorkspaceEvent {
     ClosePane,
     /// A divider was moved: the owner keeps [`Workspace::pane_flexes`].
     PanesResized,
+    /// "Move pane to new tab" in the active tab's menu: its focused pane.
+    MovePaneOut,
+    /// "Open beside the active tab" in this tab's menu: its chat into a pane beside the
+    /// active tab's focused pane.
+    OpenBeside(usize),
 }
 
 /// Registers the workspace keybindings (MatterLite.md §10.5); all but Esc can be changed
@@ -1162,11 +1167,17 @@ impl Workspace {
     /// The next or previous tab; the Settings tab counts as the last one.
     /// What the tab menu offers for the tab at `index`.
     fn menu_options(&self, index: usize) -> crate::tab_bar::TabMenuOptions {
+        let shown = self.active_tab.filter(|_| !self.is_settings_shown());
+        let active = shown == Some(index);
         crate::tab_bar::TabMenuOptions {
             pinned: self.tabs.get(index).is_some_and(|tab| tab.spec.pinned),
             left: index > 0 && self.can_move_tab(index, index - 1),
             right: self.can_move_tab(index, index + 1),
             tabs_right: self.tabs.iter().skip(index + 1).any(|tab| !tab.spec.pinned),
+            active,
+            split: active && self.content.is_split(),
+            maximized: active && self.content.is_maximized(),
+            beside: shown.is_some() && !active,
         }
     }
 
@@ -1581,13 +1592,39 @@ impl TypedActionView for Workspace {
                     }
                     TabMenuItem::MoveRight => self.move_tab(index, index + 1, ctx),
                     TabMenuItem::Rename => self.start_rename(index, ctx),
+                    TabMenuItem::SplitRight => {
+                        self.handle_pane_action(WorkspaceAction::SplitPane(Direction::Right), ctx)
+                    }
+                    TabMenuItem::SplitDown => {
+                        self.handle_pane_action(WorkspaceAction::SplitPane(Direction::Down), ctx)
+                    }
+                    TabMenuItem::ToggleMaximize => {
+                        self.handle_pane_action(WorkspaceAction::ToggleMaximizePane, ctx)
+                    }
+                    TabMenuItem::ClosePane => {
+                        self.handle_pane_action(WorkspaceAction::ClosePane, ctx)
+                    }
+                    TabMenuItem::MovePaneOut => {
+                        if self.content.is_split() {
+                            ctx.emit(WorkspaceEvent::MovePaneOut);
+                        }
+                    }
+                    TabMenuItem::OpenBeside => ctx.emit(WorkspaceEvent::OpenBeside(index)),
                     _ => ctx.emit(match item {
                         TabMenuItem::TogglePin => WorkspaceEvent::TogglePinTab(index),
                         TabMenuItem::Close => WorkspaceEvent::CloseTab(index),
                         TabMenuItem::CloseOthers => WorkspaceEvent::CloseOtherTabs(index),
                         TabMenuItem::CloseToRight => WorkspaceEvent::CloseTabsToRight(index),
                         TabMenuItem::Reopen => WorkspaceEvent::ReopenClosedTab,
-                        TabMenuItem::MoveLeft | TabMenuItem::MoveRight | TabMenuItem::Rename => {
+                        TabMenuItem::MoveLeft
+                        | TabMenuItem::MoveRight
+                        | TabMenuItem::Rename
+                        | TabMenuItem::SplitRight
+                        | TabMenuItem::SplitDown
+                        | TabMenuItem::ToggleMaximize
+                        | TabMenuItem::MovePaneOut
+                        | TabMenuItem::ClosePane
+                        | TabMenuItem::OpenBeside => {
                             return;
                         }
                     }),

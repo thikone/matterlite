@@ -16,8 +16,8 @@ use pathfinder_geometry::vector::Vector2F;
 use warp_core::ui::appearance::Appearance;
 use warpui::Element;
 use warpui::elements::{
-    ChildAnchor, ConstrainedBox, Container, CrossAxisAlignment, DispatchEventResult, Empty,
-    EventHandler, Flex, Hoverable, MainAxisSize, MouseStateHandle, OffsetPositioning,
+    ChildAnchor, Clipped, ConstrainedBox, Container, CrossAxisAlignment, DispatchEventResult,
+    Empty, EventHandler, Flex, Hoverable, MainAxisSize, MouseStateHandle, OffsetPositioning,
     ParentElement, PositionedElementAnchor, PositionedElementOffsetBounds, Rect, SavePosition,
     Shrinkable, Stack,
 };
@@ -342,7 +342,9 @@ impl Panes {
         let Some(view) = self.views.get(index) else {
             return Empty::new().finish();
         };
-        let mut container = Container::new(view.render());
+        // Each pane draws within its bounds (its menus and pickers are overlays, which aren't
+        // clipped): e.g. a chat's jump buttons in a narrow pane.
+        let mut container = Container::new(Clipped::new(view.render()).finish());
         if index != self.focused {
             container =
                 container.with_foreground_overlay(appearance.theme().inactive_pane_overlay());

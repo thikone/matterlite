@@ -11,9 +11,10 @@ use warpui::{AppContext, SingletonEntity as _};
 use crate::settings::{ChatSettings, OpenFilesIn};
 use crate::settings_pages::{Change, Control, Effect, Section, SettingKey, choice, row};
 
-pub(crate) const OPEN_FILES_IN: [(OpenFilesIn, &str); 2] = [
+pub(crate) const OPEN_FILES_IN: [(OpenFilesIn, &str); 3] = [
     (OpenFilesIn::NewTab, "A new tab"),
     (OpenFilesIn::RightPanel, "The right panel"),
+    (OpenFilesIn::SplitPane, "A pane beside the chat"),
 ];
 
 pub(crate) fn files_page(app: &AppContext) -> Vec<Section> {

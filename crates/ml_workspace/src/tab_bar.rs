@@ -160,12 +160,22 @@ pub enum TabMenuItem {
     CloseOthers,
     CloseToRight,
     Reopen,
+    /// The active tab's panes (M9 step 9b): split the focused pane, which asks for the chat.
+    SplitRight,
+    SplitDown,
+    /// The focused pane fills the tab, or all panes show again.
+    ToggleMaximize,
+    /// The focused pane to a tab of its own.
+    MovePaneOut,
+    ClosePane,
+    /// Another tab's chat into a pane beside the active tab's focused pane.
+    OpenBeside,
 }
 
 #[derive(Default)]
 pub(crate) struct TabMenu {
     pub index: usize,
-    pub mouse_states: [MouseStateHandle; 8],
+    pub mouse_states: [MouseStateHandle; 14],
 }
 
 /// Which of the menu's moves and closes apply to its tab.
@@ -176,6 +186,12 @@ pub(crate) struct TabMenuOptions {
     pub right: bool,
     /// Unpinned tabs right of it, to close.
     pub tabs_right: bool,
+    /// The tab is the one shown (its panes can split); split; its focused pane maximized.
+    pub active: bool,
+    pub split: bool,
+    pub maximized: bool,
+    /// Another chat tab is shown, beside which this tab's chat can open.
+    pub beside: bool,
 }
 
 /// The signed-in account, shown at the right end of the tab bar.
@@ -331,6 +347,8 @@ pub(crate) struct TabBar<'a> {
 struct TabLook {
     close_left: bool,
     indicators: bool,
+    /// No tooltips while a tab's menu is open: they would cover it.
+    tooltips: bool,
 }
 
 /// A tab bar icon button as Warp draws one: sub-text colour, main-text colour and a fill while
@@ -406,6 +424,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
     let look = TabLook {
         close_left,
         indicators,
+        tooltips: menu.is_none(),
     };
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
@@ -900,9 +919,10 @@ fn render_tab(
         tab.spec.tooltip.clone()
     };
     let dragging = tab.draggable_state.is_dragging();
+    let tooltips = look.tooltips;
     let tooltip = appearance.ui_builder().tool_tip(title).build().finish();
     Hoverable::new(tab.tooltip_mouse_state.clone(), move |state| {
-        if !state.is_hovered() || dragging {
+        if !state.is_hovered() || dragging || !tooltips {
             return tab_element;
         }
         let mut stack = Stack::new().with_child(tab_element);
@@ -1012,6 +1032,40 @@ fn render_tab_menu(
         (TabMenuItem::Rename, "Rename tab", true),
         (TabMenuItem::MoveLeft, "Move tab left", options.left),
         (TabMenuItem::MoveRight, "Move tab right", options.right),
+        (
+            TabMenuItem::SplitRight,
+            "Split pane right\u{2026}",
+            options.active,
+        ),
+        (
+            TabMenuItem::SplitDown,
+            "Split pane down\u{2026}",
+            options.active,
+        ),
+        (
+            TabMenuItem::ToggleMaximize,
+            if options.maximized {
+                "Show all panes"
+            } else {
+                "Maximize pane"
+            },
+            options.active && options.split,
+        ),
+        (
+            TabMenuItem::MovePaneOut,
+            "Move pane to new tab",
+            options.active && options.split,
+        ),
+        (
+            TabMenuItem::ClosePane,
+            "Close pane",
+            options.active && options.split,
+        ),
+        (
+            TabMenuItem::OpenBeside,
+            "Open beside the active tab",
+            options.beside,
+        ),
         (TabMenuItem::Close, "Close tab", true),
         (TabMenuItem::CloseOthers, "Close other tabs", true),
         (

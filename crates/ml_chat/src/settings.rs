@@ -32,6 +32,8 @@ pub enum OpenFilesIn {
     NewTab,
     /// The right panel, beside the chat.
     RightPanel,
+    /// A split pane beside the chat, in its tab (M9 step 9b).
+    SplitPane,
 }
 
 define_settings_group!(ChatSettings, settings: [
@@ -41,7 +43,7 @@ define_settings_group!(ChatSettings, settings: [
         supported_platforms: SupportedPlatforms::ALL,
         private: false,
         toml_path: "files.open_in",
-        description: "Where text, code, Markdown and notebook files from chats open: a tab of their own, or the right panel beside the chat.",
+        description: "Where text, code, Markdown and notebook files from chats open: a tab of their own, the right panel beside the chat, or a split pane beside the chat in its tab.",
     },
     max_open_tabs: MaxOpenTabs {
         type: usize,

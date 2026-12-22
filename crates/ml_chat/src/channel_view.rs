@@ -160,6 +160,8 @@ pub enum ChannelAction {
     Close,
     /// The right panel's "Open in tab".
     OpenInTab,
+    /// The right panel's "Open beside the chat" (M9 step 9b).
+    OpenBeside,
     /// The close button of a chat in a split pane (M9 step 9).
     ClosePane,
     /// A file card: open the file (downloading it first), or stop its download.
@@ -192,6 +194,8 @@ pub enum ChannelEvent {
     Close,
     /// "Open in tab": the right panel's thread moves to a chat tab.
     OpenInTab(PostId),
+    /// "Open beside the chat": the right panel's thread moves to a split pane.
+    OpenBeside(PostId),
     /// The close button of a chat in a split pane: close the pane.
     ClosePane,
     /// "(edited)" on my post: show its edit history in the right panel.
@@ -449,6 +453,7 @@ pub struct ChannelView {
     thread_read: Option<(PostId, i64)>,
     follow_state: MouseStateHandle,
     open_in_tab_state: MouseStateHandle,
+    open_beside_state: MouseStateHandle,
     close_state: MouseStateHandle,
     /// The chat is one of a tab's split panes: its header has a close button (M9 step 9).
     in_split: bool,
@@ -661,6 +666,7 @@ impl ChannelView {
             thread_read: None,
             follow_state: MouseStateHandle::default(),
             open_in_tab_state: MouseStateHandle::default(),
+            open_beside_state: MouseStateHandle::default(),
             close_state: MouseStateHandle::default(),
             in_split: false,
             shared: Rc::new(Shared {
@@ -2197,6 +2203,25 @@ impl ChannelView {
             );
         }
         if self.mode == ChatMode::Panel {
+            let tooltip = appearance
+                .ui_builder()
+                .tool_tip("Open beside the chat".to_owned())
+                .build()
+                .finish();
+            row.add_child(
+                icon_button_with_color(
+                    appearance,
+                    Icon::SplitRight,
+                    false,
+                    self.open_beside_state.clone(),
+                    theme.sub_text_color(theme.background()),
+                )
+                .with_tooltip(move || tooltip)
+                .build()
+                .on_click(|ctx, _, _| ctx.dispatch_typed_action(ChannelAction::OpenBeside))
+                .with_cursor(Cursor::PointingHand)
+                .finish(),
+            );
             let tooltip = appearance
                 .ui_builder()
                 .tool_tip("Open in tab".to_owned())
@@ -3948,6 +3973,11 @@ impl TypedActionView for ChannelView {
             ChannelAction::OpenInTab => {
                 if let Some(root) = self.root().cloned() {
                     ctx.emit(ChannelEvent::OpenInTab(root));
+                }
+            }
+            ChannelAction::OpenBeside => {
+                if let Some(root) = self.root().cloned() {
+                    ctx.emit(ChannelEvent::OpenBeside(root));
                 }
             }
             ChannelAction::ToggleFollow => {
