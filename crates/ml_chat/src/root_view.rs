@@ -1448,6 +1448,9 @@ impl RootView {
         };
         crate::a11y::announce(ctx, format!("{title}, dialog. Escape closes it."));
         self.dialog = Some(dialog);
+        // The keys go to the dialog (Escape closes it), not to a field behind it; closing it
+        // gives the focus back (`focus_after_dialog`).
+        ctx.focus_self();
     }
 
     /// Reads out the chat, thread or file now shown (or focused in a split), once each time it

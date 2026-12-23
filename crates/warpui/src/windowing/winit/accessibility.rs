@@ -121,6 +121,25 @@ pub(crate) struct Accessibility {
     adapter: accesskit_winit::Adapter,
     window: Option<Arc<Window>>,
     state: Arc<Mutex<State>>,
+    /// Announcements waiting for [`Accessibility::flush`].
+    pending: Vec<String>,
+}
+
+/// How long announcements are held so that the ones made together are read together: a live
+/// region read out once its text has changed twice would lose the first (switching chats
+/// names the chat, then the message field that takes the keyboard).
+pub(crate) const HOLD: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// The announcements made together, as one text: in order, a repeat once, empty ones left out.
+pub(crate) fn joined(pending: &[String]) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for text in pending {
+        let text = text.trim().trim_end_matches('.');
+        if !text.is_empty() && parts.last() != Some(&text) {
+            parts.push(text);
+        }
+    }
+    (!parts.is_empty()).then(|| parts.join(". "))
 }
 
 impl Accessibility {
@@ -141,6 +160,7 @@ impl Accessibility {
             adapter,
             window: None,
             state,
+            pending: Vec::new(),
         }
     }
 
@@ -156,8 +176,25 @@ impl Accessibility {
         }
     }
 
+    /// Holds `text` until the next [`Accessibility::flush`]; true when it is the first held, so
+    /// the caller schedules the flush [`HOLD`] later.
+    pub(crate) fn queue(&mut self, text: String) -> bool {
+        if text.trim().is_empty() {
+            return false;
+        }
+        self.pending.push(text);
+        self.pending.len() == 1
+    }
+
+    /// Reads out what was held, as one text.
+    pub(crate) fn flush(&mut self) {
+        if let Some(text) = joined(&std::mem::take(&mut self.pending)) {
+            self.announce(text);
+        }
+    }
+
     /// Reads `text` out. The same text twice in a row is read twice too.
-    pub(crate) fn announce(&mut self, text: String) {
+    fn announce(&mut self, text: String) {
         let tree = {
             let mut state = self
                 .state

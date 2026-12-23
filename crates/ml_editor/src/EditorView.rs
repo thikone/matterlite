@@ -4743,6 +4743,10 @@ impl TypedActionView for EditorView {
             | EditorAction::MoveToBufferEnd
             | EditorAction::Left
             | EditorAction::Right
+            // MatterLite (M9 step 10c): not "Up"/"Down" when a one-line field hands the key to
+            // a list (the chat switcher, Settings' pages); a move reads the text it passes.
+            | EditorAction::Up
+            | EditorAction::Down
             | EditorAction::MoveToVisualLineStart
             | EditorAction::MoveToVisualLineEnd
             | EditorAction::MoveForwardOneWord

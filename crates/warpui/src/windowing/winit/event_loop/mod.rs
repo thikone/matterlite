@@ -641,11 +641,27 @@ impl EventLoop {
                     .windows
                     .values()
                     .any(|state| Some(state.window_id) == active);
+                let mut schedule = false;
                 for state in self.state.windows.values_mut() {
                     if (!has_active || Some(state.window_id) == active)
                         && let Some(accessibility) = state.accessibility.as_mut()
                     {
-                        accessibility.announce(text.clone());
+                        schedule |= accessibility.queue(text.clone());
+                    }
+                }
+                // The ones made together are read together.
+                if schedule {
+                    let proxy = self.proxy.clone();
+                    std::thread::spawn(move || {
+                        std::thread::sleep(super::accessibility::HOLD);
+                        let _ = proxy.send_event(CustomEvent::FlushAnnouncements);
+                    });
+                }
+            }
+            Event::UserEvent(CustomEvent::FlushAnnouncements) => {
+                for state in self.state.windows.values_mut() {
+                    if let Some(accessibility) = state.accessibility.as_mut() {
+                        accessibility.flush();
                     }
                 }
             }

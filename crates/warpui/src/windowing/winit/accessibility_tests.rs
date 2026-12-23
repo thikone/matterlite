@@ -55,3 +55,32 @@ fn activation_is_counted_once_per_window() {
     Deactivation(state).deactivate_accessibility();
     assert_eq!(ACTIVE.load(Ordering::Relaxed), before);
 }
+
+#[test]
+fn announcements_made_together_are_read_together() {
+    let texts = |list: &[&str]| {
+        list.iter()
+            .map(|text| (*text).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        joined(&texts(&[
+            "Off-Topic, channel",
+            "Write to Off-Topic, message field"
+        ]))
+        .as_deref(),
+        Some("Off-Topic, channel. Write to Off-Topic, message field")
+    );
+    // Empty ones left out, a repeat once, no doubled full stop.
+    assert_eq!(
+        joined(&texts(&[
+            "",
+            "Dialog. Escape closes it.",
+            "Dialog. Escape closes it.",
+            " "
+        ]))
+        .as_deref(),
+        Some("Dialog. Escape closes it")
+    );
+    assert_eq!(joined(&texts(&["", "  "])), None);
+}
