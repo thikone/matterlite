@@ -101,20 +101,24 @@ fn a_recorded_key_is_saved_and_esc_cancels() {
         view.update(&mut app, |view, ctx| {
             view.select_page(SettingsPage::Shortcuts, ctx)
         });
+        // Keys nothing has on any platform (macOS's editor has Ctrl+Shift+P, for instance).
         let switcher = keybindings::SWITCHER;
 
         act(&mut app, SettingsViewAction::RecordShortcut(switcher));
         assert!(!app.key_bindings_dispatching_enabled(window));
         act(
             &mut app,
-            SettingsViewAction::ShortcutKey(keys("ctrl-shift-P")[0].clone()),
+            SettingsViewAction::ShortcutKey(keys("ctrl-shift-f9")[0].clone()),
         );
         act(&mut app, SettingsViewAction::Shortcut(ShortcutChoice::Save));
         assert!(app.key_bindings_dispatching_enabled(window));
         app.read(|ctx| {
-            assert_eq!(keybindings::keys(ctx, switcher), Some(keys("ctrl-shift-P")));
             assert_eq!(
-                crate::settings_pages::match_count(SettingsPage::Shortcuts, "ctrl shift p", ctx),
+                keybindings::keys(ctx, switcher),
+                Some(keys("ctrl-shift-f9"))
+            );
+            assert_eq!(
+                crate::settings_pages::match_count(SettingsPage::Shortcuts, "ctrl shift f9", ctx),
                 1
             );
         });
@@ -131,7 +135,12 @@ fn a_recorded_key_is_saved_and_esc_cancels() {
         );
         assert!(app.key_bindings_dispatching_enabled(window));
         view.read(&app, |view, _| assert!(view.shortcuts.recording.is_none()));
-        app.read(|ctx| assert_eq!(keybindings::keys(ctx, switcher), Some(keys("ctrl-shift-P"))));
+        app.read(|ctx| {
+            assert_eq!(
+                keybindings::keys(ctx, switcher),
+                Some(keys("ctrl-shift-f9"))
+            )
+        });
 
         // Clear, then Default.
         act(&mut app, SettingsViewAction::RecordShortcut(switcher));

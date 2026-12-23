@@ -97,7 +97,13 @@ fn labels_read_like_the_menus() {
     assert_eq!(label("shift-f3", false), "Shift+F3");
     assert_eq!(label("cmd-k", true), "⌘K");
     assert_eq!(label("cmd-ctrl-t", true), "⌃⌘T");
-    assert_eq!(keys_label(&keys("ctrl-k ctrl-s")), "Ctrl+K Ctrl+S");
+    // The platform's own way: symbols on macOS.
+    let chord = if cfg!(target_os = "macos") {
+        "⌃K ⌃S"
+    } else {
+        "Ctrl+K Ctrl+S"
+    };
+    assert_eq!(keys_label(&keys("ctrl-k ctrl-s")), chord);
 }
 
 fn shortcut(name: &'static str, group: &'static str, now: &str, default: &str) -> Shortcut {
@@ -199,7 +205,12 @@ fn the_file_sets_keys_and_unnamed_shortcuts_keep_their_defaults() {
             assert_eq!(keys_of(ctx, "test:one"), Some(keys("ctrl-shift-Y")));
             assert_eq!(keys_of(ctx, "test:two"), Some(keys("alt-pageup")));
             assert_eq!(keys_of(ctx, "test:editor"), None);
-            assert_eq!(label(ctx, "test:two").as_deref(), Some("Alt+PgUp"));
+            let shown = if cfg!(target_os = "macos") {
+                "⌥PgUp"
+            } else {
+                "Alt+PgUp"
+            };
+            assert_eq!(label(ctx, "test:two").as_deref(), Some(shown));
             // An entry for a shortcut that doesn't exist is reported.
             let error = Keybindings::as_ref(ctx).error().unwrap().to_owned();
             assert!(error.contains("test:gone: no such shortcut"), "{error}");
