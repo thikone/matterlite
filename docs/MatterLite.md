@@ -190,7 +190,9 @@ few `util/` files are extracted, as listed in §3.2).
 - **Custom URL scheme** — built in M8 step 3a (`crates/ml_links`, `M8.md`): `mmauth://`
   registered for the user (Windows registry, a Linux `.desktop` file with `xdg-mime`), and
   a later process hands its link to the running one over a loopback port with two secrets
-  (own code, not Warp's `ipc` crate). macOS needs an app bundle for it.
+  (own code, not Warp's `ipc` crate). macOS needs an app bundle for it. Since M9 (§12 of
+  [`M9.md`](M9.md)) one instance runs per data folder: a later start, link or not, goes to the
+  running one (which shows its window) and exits.
 - **Animated GIF/WebP emoji and images** — check `warpui` `animated_images` example; may be
   sufficient.
 
@@ -1870,8 +1872,9 @@ pre-release when the tag has a suffix): profile `rlto` (thin LTO, stripped), ver
 `GIT_RELEASE_TAG` (else `v<crate version>-dev.<commit>`), checks of the version string in the
 binary, the PE subsystem and the embedded assets, the staged `data/` audited, licences
 (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`), `README.md` and `PROVENANCE.md` included; macOS
-binaries signed ad hoc. Not yet: the Linux `install.sh`, the macOS `Info.plist`, an exe icon
-and version resource.
+binaries signed ad hoc. The Windows executable's icon (MatterLite's mark, drawn in code) and
+version resource came in M9 (`crates/matterlite/build.rs`). Not yet: the Linux `install.sh`,
+the macOS `Info.plist`, icon artwork.
 
 - Shipping the `data/` folder makes the archive portable by default; deleting it switches to
   per-user dirs.
