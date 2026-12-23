@@ -40,7 +40,7 @@ fn a_link_reaches_the_running_instance() {
     let (sender, receiver) = mpsc::channel();
     Listener::bind(&file)
         .unwrap()
-        .run(move |link| sender.send(link).unwrap())
+        .run(move |message| sender.send(message).unwrap())
         .unwrap();
 
     assert!(forward(
@@ -49,19 +49,35 @@ fn a_link_reaches_the_running_instance() {
     ));
     assert_eq!(
         receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
-        "mmauth://callback?MMAUTHTOKEN=t&srv=https%3A%2F%2Fchat"
+        Message::Link("mmauth://callback?MMAUTHTOKEN=t&srv=https%3A%2F%2Fchat".to_owned())
     );
     assert!(!forward(&file, "https://not-a-link"), "only our links");
+    assert!(show(&file));
+    assert_eq!(
+        receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+        Message::Show
+    );
+}
+
+#[test]
+fn one_process_holds_the_instance_lock() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("state").join("instance.lock");
+    let first = lock_instance(&file).unwrap();
+    assert!(first.is_some());
+    assert!(lock_instance(&file).unwrap().is_none(), "held by the first");
+    drop(first);
+    assert!(lock_instance(&file).unwrap().is_some(), "free again");
 }
 
 #[test]
 fn a_wrong_secret_or_no_instance_is_refused() {
     let dir = tempfile::tempdir().unwrap();
     let file = dir.path().join("links");
-    let (sender, receiver) = mpsc::channel::<String>();
+    let (sender, receiver) = mpsc::channel::<Message>();
     Listener::bind(&file)
         .unwrap()
-        .run(move |link| sender.send(link).unwrap())
+        .run(move |message| sender.send(message).unwrap())
         .unwrap();
     let published = std::fs::read_to_string(&file).unwrap();
     let parts: Vec<&str> = published.split_whitespace().collect();
@@ -70,6 +86,7 @@ fn a_wrong_secret_or_no_instance_is_refused() {
     let forged_text = format!("{} {} {}\n", parts[0], parts[1], "0".repeat(32));
     std::fs::write(&forged, forged_text).unwrap();
     assert!(!forward(&forged, "mmauth://callback"));
+    assert!(!show(&forged));
     assert!(receiver.recv_timeout(Duration::from_millis(300)).is_err());
 
     assert!(!forward(&dir.path().join("missing"), "mmauth://callback"));

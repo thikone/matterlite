@@ -37,11 +37,12 @@ fn main() -> anyhow::Result<()> {
         let exe = std::env::current_exe()?;
         return ml_links::register(&exe).map_err(anyhow::Error::msg);
     }
-    // A link from the OS (`mmauth://`, M8 step 3a): the running instance takes it, and this
-    // process stops before it logs anything.
-    let startup_link = match links::forward_from_args() {
-        Ok(()) => return Ok(()),
-        Err(link) => link,
+    // One instance per data folder: when another runs, it takes this start's link
+    // (`mmauth://`, M8 step 3a) or shows its window, and this process stops before it logs
+    // anything. The lock is held until the process exits.
+    let (startup_link, _instance) = match links::start() {
+        links::Start::Elsewhere => return Ok(()),
+        links::Start::Here { lock, link } => (link, lock),
     };
     let log_dir = warp_core::paths::logs_dir();
     if let Err(err) = ml_logging::init(&log_dir) {

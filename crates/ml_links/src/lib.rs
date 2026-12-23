@@ -10,6 +10,10 @@
 //! secret, so a process that took the port of an instance that stopped gets nothing; the
 //! forwarding process then sends the second with the link, so nobody else can hand in links.
 //! A link carries a session token, so it is never logged.
+//!
+//! One instance per data folder (M9): the instance holds a lock on a file in its state folder
+//! ([`lock_instance`]). A process started while another holds it sends that one its link, or
+//! [`show`] to bring its window to the front, and exits.
 
 use std::ffi::OsString;
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
@@ -30,6 +34,17 @@ pub const SCHEMES: [&str; 2] = ["mmauth", "mmauthbeta"];
 const MAX_LINK: u64 = 16 * 1024;
 /// How long a forwarding process waits for the running instance.
 const TIMEOUT: Duration = Duration::from_secs(2);
+/// Sent instead of a link: bring the window to the front.
+const SHOW: &str = "show";
+
+/// What a later process hands the running instance.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Message {
+    /// One of our links (it holds a token: `Debug` it only through [`describe`]).
+    Link(String),
+    /// MatterLite was started again: show the window.
+    Show,
+}
 
 /// Whether `text` is one of our links (`mmauth:…`, any case).
 pub fn is_link(text: &str) -> bool {
@@ -103,11 +118,11 @@ impl Listener {
         })
     }
 
-    /// Accepts connections on its own thread; each link that comes with the secret goes to
-    /// `on_link`.
+    /// Accepts connections on its own thread; each message that comes with the secret goes to
+    /// `on_message`.
     pub fn run(
         self,
-        on_link: impl Fn(String) + Send + 'static,
+        on_message: impl Fn(Message) + Send + 'static,
     ) -> std::io::Result<std::thread::JoinHandle<()>> {
         std::thread::Builder::new()
             .name("links".into())
@@ -116,7 +131,7 @@ impl Listener {
                     match stream {
                         Ok(stream) => {
                             match receive(stream, &self.server_secret, &self.client_secret) {
-                                Ok(Some(link)) => on_link(link),
+                                Ok(Some(message)) => on_message(message),
                                 Ok(None) => log::warn!("links: a connection without the secret"),
                                 Err(error) => log::warn!("links: {error}"),
                             }
@@ -129,12 +144,13 @@ impl Listener {
     }
 }
 
-/// Shows the server secret, then reads `<client secret>\n<link>\n` and answers `ok` or `no`.
+/// Shows the server secret, then reads `<client secret>\n<link or "show">\n` and answers `ok`
+/// or `no`.
 fn receive(
     stream: TcpStream,
     server_secret: &str,
     client_secret: &str,
-) -> std::io::Result<Option<String>> {
+) -> std::io::Result<Option<Message>> {
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
     let mut writer = stream.try_clone()?;
@@ -145,15 +161,29 @@ fn receive(
     let mut link = String::new();
     reader.read_line(&mut link)?;
     let link = link.trim_end().to_owned();
-    let accepted = same(given.trim_end(), client_secret) && is_link(&link);
-    writer.write_all(if accepted { b"ok\n" } else { b"no\n" })?;
-    Ok(accepted.then_some(link))
+    let message = if link == SHOW {
+        Some(Message::Show)
+    } else {
+        is_link(&link).then_some(Message::Link(link))
+    };
+    let message = message.filter(|_| same(given.trim_end(), client_secret));
+    writer.write_all(if message.is_some() { b"ok\n" } else { b"no\n" })?;
+    Ok(message)
 }
 
 /// Hands `link` to the instance that published `file`. True when it took it; false when no
 /// instance answers (start normally then and handle the link here).
 pub fn forward(file: &Path, link: &str) -> bool {
-    match try_forward(file, link) {
+    send(file, link)
+}
+
+/// Asks the instance that published `file` to show its window. True when it answered.
+pub fn show(file: &Path) -> bool {
+    send(file, SHOW)
+}
+
+fn send(file: &Path, line: &str) -> bool {
+    match try_send(file, line) {
         Ok(taken) => taken,
         Err(error) => {
             log::debug!("links: no running instance ({error})");
@@ -162,7 +192,7 @@ pub fn forward(file: &Path, link: &str) -> bool {
     }
 }
 
-fn try_forward(file: &Path, link: &str) -> std::io::Result<bool> {
+fn try_send(file: &Path, line: &str) -> std::io::Result<bool> {
     let published = std::fs::read_to_string(file)?;
     let mut parts = published.split_whitespace();
     let port: u16 = parts
@@ -189,10 +219,35 @@ fn try_forward(file: &Path, link: &str) -> std::io::Result<bool> {
             "the port isn't the instance's any more",
         ));
     }
-    writer.write_all(format!("{client_secret}\n{link}\n").as_bytes())?;
+    writer.write_all(format!("{client_secret}\n{line}\n").as_bytes())?;
     let mut answer = String::new();
     reader.read_line(&mut answer)?;
     Ok(answer.trim_end() == "ok")
+}
+
+/// The lock that makes a process its data folder's one instance: held until the process
+/// exits (the OS releases it then, even after a crash).
+pub struct InstanceLock {
+    _file: std::fs::File,
+}
+
+/// Takes the instance lock on `file` (created if missing). `None` when another process holds
+/// it: an instance runs on this data folder.
+pub fn lock_instance(file: &Path) -> std::io::Result<Option<InstanceLock>> {
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file)?;
+    match handle.try_lock() {
+        Ok(()) => Ok(Some(InstanceLock { _file: handle })),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
+        Err(std::fs::TryLockError::Error(error)) => Err(error),
+    }
 }
 
 /// Removes the published file (at quit), so no later process connects to a port this
