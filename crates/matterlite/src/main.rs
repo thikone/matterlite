@@ -118,6 +118,7 @@ fn main() -> anyhow::Result<()> {
             AddWindowOptions {
                 title: Some(format!("MatterLite {VERSION}")),
                 start_hidden: hidden,
+                icon: tray::window_icon(),
                 ..Default::default()
             },
             ml_chat::RootView::new,

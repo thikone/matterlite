@@ -1334,6 +1334,13 @@ fn create_window(
     )]
     let mut most_overlapping_monitor: Option<MonitorHandle> = None;
 
+    // MatterLite: the app's icon where the window carries one itself (X11).
+    #[cfg(not(any(windows, target_os = "macos")))]
+    if let Some(icon) = &window_options.icon {
+        window_attributes.window_icon =
+            winit::window::Icon::from_rgba(icon.rgba.clone(), icon.width, icon.height).ok();
+    }
+
     #[cfg(windows)]
     {
         // WARNING: Do not use [`WindowAttributes::with_no_redirection_bitmap`] as that caused:

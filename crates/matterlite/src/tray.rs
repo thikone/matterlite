@@ -160,6 +160,21 @@ pub fn bring_to_front(ctx: &mut AppContext) {
     Tray::handle(ctx).update(ctx, |tray, ctx| tray.open_window(ctx));
 }
 
+/// The window's icon: the mark, on Linux (X11). Windows takes the executable's icon
+/// (`build.rs`); macOS windows have none.
+pub fn window_icon() -> Option<warpui::platform::WindowIcon> {
+    if !cfg!(any(windows, target_os = "macos")) {
+        const SIZE: usize = 64;
+        Some(warpui::platform::WindowIcon {
+            rgba: icon::mark::pixels(icon::mark::Badge::None, SIZE),
+            width: SIZE as u32,
+            height: SIZE as u32,
+        })
+    } else {
+        None
+    }
+}
+
 /// Started at login with `window.start_in_tray` on: the window starts in the tray, if the
 /// icon is shown (else there would be no way to open it).
 pub fn starts_hidden(ctx: &AppContext) -> bool {

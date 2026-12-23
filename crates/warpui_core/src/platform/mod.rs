@@ -108,6 +108,22 @@ pub struct WindowOptions {
     pub window_instance: Option<String>,
     /// MatterLite: created without being shown (see `AddWindowOptions::start_hidden`).
     pub start_hidden: bool,
+    /// MatterLite: the window's icon (see `AddWindowOptions::icon`).
+    pub icon: Option<WindowIcon>,
+}
+
+/// MatterLite: a window icon, `width`×`height` RGBA pixels, rows top to bottom.
+#[derive(Clone)]
+pub struct WindowIcon {
+    pub rgba: Vec<u8>,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl std::fmt::Debug for WindowIcon {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "WindowIcon({}x{})", self.width, self.height)
+    }
 }
 
 impl std::fmt::Debug for WindowOptions {
@@ -126,6 +142,7 @@ impl std::fmt::Debug for WindowOptions {
             .field("backend_preference", &self.backend_preference)
             .field("window_instance", &self.window_instance)
             .field("start_hidden", &self.start_hidden)
+            .field("icon", &self.icon)
             .finish()
     }
 }

@@ -33,6 +33,10 @@ watcher.workspace = true
 windows = { workspace = true, features = ["Win32_UI_WindowsAndMessaging"] }
 winreg.workspace = true
 
+# The executable's icon and version information (build.rs).
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
+
 [target.'cfg(target_os = "linux")'.dependencies]
 # Asking D-Bus whether a tray host runs before showing the tray icon.
 zbus.workspace = true

@@ -183,6 +183,9 @@ pub struct AddWindowOptions {
     /// MatterLite: create the window without showing it (an app started into the tray). It
     /// shows when focused. Windows and Linux; on macOS hide it after creating it.
     pub start_hidden: bool,
+    /// MatterLite: the window's icon, used on Linux (X11; Wayland takes the desktop entry's).
+    /// Windows takes the executable's icon resource; macOS windows have none.
+    pub icon: Option<crate::platform::WindowIcon>,
 }
 
 #[derive(Debug, Default)]
