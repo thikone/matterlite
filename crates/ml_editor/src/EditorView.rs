@@ -46,7 +46,7 @@ use warp_util::user_input::UserInput;
 use warpui::accessibility::{AccessibilityContent, ActionAccessibilityContent, WarpA11yRole};
 use warpui::r#async::Timer;
 use warpui::clipboard::ClipboardContent;
-use warpui::elements::{DEFAULT_UI_LINE_HEIGHT_RATIO, Hoverable, MouseStateHandle};
+use warpui::elements::{Clipped, DEFAULT_UI_LINE_HEIGHT_RATIO, Hoverable, MouseStateHandle};
 use warpui::fonts::{Cache as FontCache, FamilyId, Properties};
 use warpui::keymap::{EditableBinding, FixedBinding, PerPlatformKeystroke};
 use warpui::platform::{Cursor, OperatingSystem};
@@ -4928,9 +4928,16 @@ impl View for EditorView {
             self.vim_mode(ctx),
         );
 
-        Hoverable::new(self.hover_handle.clone(), |_state| editor_element.finish())
+        let editor = Hoverable::new(self.hover_handle.clone(), |_state| editor_element.finish())
             .with_cursor(Cursor::IBeam)
-            .finish()
+            .finish();
+        // MatterLite: a one-line field scrolled to the end of a long text paints that text from
+        // before its left edge; clipped, it stays in the field wherever the field is used.
+        if self.single_line {
+            Clipped::new(editor).finish()
+        } else {
+            editor
+        }
     }
 
     fn keymap_context(&self, ctx: &AppContext) -> warpui::keymap::Context {
