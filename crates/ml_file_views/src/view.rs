@@ -45,6 +45,7 @@ use warpui::elements::{
 use warpui::event::ModifiersState;
 use warpui::keymap::{EditableBinding, FixedBinding, Keystroke};
 use warpui::platform::Cursor;
+use warpui::text_layout::ClipConfig;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::units::Pixels;
 use warpui::{
@@ -1049,25 +1050,38 @@ impl FileView {
             .with_main_axis_size(MainAxisSize::Max)
             .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
             .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            // The name and details give way first, ending in "…", so the buttons stay in view.
             .with_child(
                 Shrinkable::new(
                     1.,
                     Flex::row()
                         .with_cross_axis_alignment(CrossAxisAlignment::Center)
                         .with_child(
-                            Text::new_inline(name, font, size + 1.)
-                                .with_color(theme.main_text_color(theme.background()).into_solid())
-                                .finish(),
-                        )
-                        .with_child(
-                            Container::new(
-                                Text::new_inline(details.join(" · "), font, size - 1.)
+                            Shrinkable::new(
+                                1.,
+                                Text::new_inline(name, font, size + 1.)
                                     .with_color(
-                                        theme.sub_text_color(theme.background()).into_solid(),
+                                        theme.main_text_color(theme.background()).into_solid(),
                                     )
+                                    .with_clip(ClipConfig::ellipsis())
                                     .finish(),
                             )
-                            .with_margin_left(10.)
+                            .finish(),
+                        )
+                        .with_child(
+                            Shrinkable::new(
+                                1.,
+                                Container::new(
+                                    Text::new_inline(details.join(" · "), font, size - 1.)
+                                        .with_color(
+                                            theme.sub_text_color(theme.background()).into_solid(),
+                                        )
+                                        .with_clip(ClipConfig::ellipsis())
+                                        .finish(),
+                                )
+                                .with_margin_left(10.)
+                                .finish(),
+                            )
                             .finish(),
                         )
                         .finish(),
@@ -1197,8 +1211,10 @@ impl FileView {
 
         let mut header = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            // Clipped: in a narrow pane the buttons are cut off at its edge rather than drawn
+            // over the pane or panel beside it.
             .with_child(
-                ConstrainedBox::new(row.finish())
+                ConstrainedBox::new(Clipped::new(row.finish()).finish())
                     .with_height(HEADER_HEIGHT)
                     .finish(),
             );
