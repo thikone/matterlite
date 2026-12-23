@@ -785,7 +785,7 @@ impl SettingsView {
                             &open.states,
                             &open.scroll,
                             move |index| SettingsViewAction::Change(key, Change::Choose(index)),
-                            SettingsViewAction::CloseDropdown,
+                            (SettingsViewAction::CloseDropdown, &self.button_states[&key]),
                         ),
                     ),
                     None => button,

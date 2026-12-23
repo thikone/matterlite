@@ -3888,11 +3888,14 @@ impl View for ChannelView {
             );
         }
         if let Some((post, anchor, up)) = &self.picking {
-            let picker = warpui::elements::Dismiss::new(ChildView::new(&self.picker).finish())
+            let mut picker = warpui::elements::Dismiss::new(ChildView::new(&self.picker).finish())
                 .on_dismiss(|ctx, _| {
                     ctx.dispatch_typed_action(ChannelAction::Post(PostAction::ClosePicker))
-                })
-                .finish();
+                });
+            if let Some(button) = self.posts.picker_button_position(post, *anchor) {
+                picker = picker.with_anchor_position(button);
+            }
+            let picker = picker.finish();
             stack.add_positioned_overlay_child(
                 picker,
                 self.posts.picker_positioning(post, *anchor, *up),

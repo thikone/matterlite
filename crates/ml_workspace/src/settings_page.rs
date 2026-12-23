@@ -272,8 +272,9 @@ pub fn dropdown_button<A: Action + Clone>(
         .finish()
 }
 
-/// The open list of a dropdown, the chosen option checked; a click outside reports
-/// `dismiss`. A long list (the installed fonts) scrolls.
+/// The open list of a dropdown, the chosen option checked. `(dismiss, button)`: a click outside
+/// reports `dismiss`, and a click on the dropdown's button (its mouse state) only that, without
+/// opening the list again. A long list (the installed fonts) scrolls.
 pub fn dropdown_menu<A: Action + Clone>(
     appearance: &Appearance,
     options: &[String],
@@ -281,7 +282,7 @@ pub fn dropdown_menu<A: Action + Clone>(
     states: &[MouseStateHandle],
     scroll: &ClippedScrollStateHandle,
     choose: impl Fn(usize) -> A,
-    dismiss: A,
+    (dismiss, button): (A, &MouseStateHandle),
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let background = theme.surface_1();
@@ -364,6 +365,7 @@ pub fn dropdown_menu<A: Action + Clone>(
     .finish();
     warpui::elements::Dismiss::new(menu)
         .on_dismiss(move |ctx, _| ctx.dispatch_typed_action(dismiss.clone()))
+        .with_anchor(button.clone())
         .finish()
 }
 

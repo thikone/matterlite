@@ -5,7 +5,7 @@
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 
-use super::Point;
+use super::{MouseStateHandle, Point};
 use crate::event::DispatchedEvent;
 use crate::{
     AfterLayoutContext, AppContext, ClipBounds, Element, Event, EventContext, LayoutContext,
@@ -24,6 +24,16 @@ pub struct Dismiss {
     /// are handled by the [`Dismiss`] rather than being propagated further down in the element
     /// hierarchy.
     prevent_interaction_with_other_elements: bool,
+    /// The button that opened the child (MatterLite): a press on it only dismisses.
+    anchor: Option<Anchor>,
+}
+
+/// How a [`Dismiss`] knows the button that opened its child.
+enum Anchor {
+    /// The button's mouse state: pressed on when the mouse is over it.
+    State(MouseStateHandle),
+    /// The id the button's position is saved under (`SavePosition`).
+    Position(String),
 }
 
 impl Dismiss {
@@ -33,7 +43,23 @@ impl Dismiss {
             dismiss_handler: None,
             origin: None,
             prevent_interaction_with_other_elements: false,
+            anchor: None,
         }
+    }
+
+    /// The button that opened the child, by its mouse state (MatterLite). A press on it while
+    /// the child is shown only dismisses the child: the press goes no further, so the button
+    /// doesn't take it as a click and open the child again. Presses elsewhere dismiss and reach
+    /// what is under them, as before.
+    pub fn with_anchor(mut self, anchor: MouseStateHandle) -> Self {
+        self.anchor = Some(Anchor::State(anchor));
+        self
+    }
+
+    /// As [`Self::with_anchor`], for a button whose position is saved under `position_id`.
+    pub fn with_anchor_position(mut self, position_id: impl Into<String>) -> Self {
+        self.anchor = Some(Anchor::Position(position_id.into()));
+        self
     }
 
     /// Attach a handler for when the dismiss is clicked
@@ -101,9 +127,18 @@ impl Element for Dismiss {
         match (self.dismiss_handler.as_mut(), event_at_z_index) {
             // If the event is available at the root z-index, that means it isn't covered by the
             // child element, which means the user is clicking outside of the child element
-            (Some(handler), Some(Event::LeftMouseDown { .. })) => {
+            (Some(handler), Some(Event::LeftMouseDown { position, .. })) => {
                 handler(ctx, app);
-                return self.prevent_interaction_with_other_elements;
+                let on_anchor = match &self.anchor {
+                    None => false,
+                    Some(Anchor::State(state)) => state
+                        .lock()
+                        .is_ok_and(|state| state.is_mouse_over_element()),
+                    Some(Anchor::Position(id)) => ctx
+                        .element_position_by_id(id)
+                        .is_some_and(|rect| rect.contains_point(*position)),
+                };
+                return self.prevent_interaction_with_other_elements || on_anchor;
             }
             (None, Some(Event::LeftMouseDown { .. })) => {
                 log::warn!("Dismiss underlay was clicked but no handler was set!");
@@ -145,3 +180,7 @@ impl Element for Dismiss {
         self.child.debug_text_content()
     }
 }
+
+#[cfg(test)]
+#[path = "dismiss_tests.rs"]
+mod tests;

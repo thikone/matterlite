@@ -510,7 +510,7 @@ impl ChannelPane {
                     |index| {
                         ChannelPaneAction::SetSenseMode(crate::settings_pages::CHAT_MODES[index])
                     },
-                    ChannelPaneAction::CloseSenseMenu,
+                    (ChannelPaneAction::CloseSenseMenu, &self.sense_button),
                 ),
             ),
             None => button,
@@ -677,7 +677,7 @@ impl ChannelPane {
                             DESKTOP_LEVELS[index].0,
                         ))
                     },
-                    ChannelPaneAction::CloseNotifyMenu,
+                    (ChannelPaneAction::CloseNotifyMenu, &self.notify_button),
                 ),
             ),
             None => button,

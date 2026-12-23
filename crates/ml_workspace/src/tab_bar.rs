@@ -567,7 +567,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         if let Some(menu) = account_menu {
             let mut stack = Stack::new().with_child(button);
             stack.add_positioned_overlay_child(
-                render_account_menu(menu, keys, appearance),
+                render_account_menu(menu, keys, mouse_state, appearance),
                 OffsetPositioning::offset_from_parent(
                     vec2f(0., 6.),
                     ParentOffsetBounds::WindowByPosition,
@@ -591,7 +591,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
     if let Some(menu) = settings_menu {
         let mut stack = Stack::new().with_child(settings_button);
         stack.add_positioned_overlay_child(
-            render_settings_menu(menu, zoom, keys, appearance),
+            render_settings_menu(menu, zoom, keys, settings_mouse_state, appearance),
             OffsetPositioning::offset_from_parent(
                 vec2f(0., 6.),
                 ParentOffsetBounds::WindowByPosition,
@@ -1122,6 +1122,7 @@ fn render_settings_menu(
     menu: &SettingsMenu,
     zoom: u16,
     keys: &ShortcutLabels,
+    button: &MouseStateHandle,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -1211,6 +1212,7 @@ fn render_settings_menu(
     .finish();
     warpui::elements::Dismiss::new(menu)
         .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseSettingsMenu))
+        .with_anchor(button.clone())
         .finish()
 }
 
@@ -1285,6 +1287,7 @@ fn render_zoom_row(menu: &SettingsMenu, zoom: u16, appearance: &Appearance) -> B
 fn render_account_menu(
     menu: &AccountMenu,
     keys: &ShortcutLabels,
+    button: &MouseStateHandle,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -1454,6 +1457,7 @@ fn render_account_menu(
     .finish();
     warpui::elements::Dismiss::new(menu)
         .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseAccountMenu))
+        .with_anchor(button.clone())
         .finish()
 }
 

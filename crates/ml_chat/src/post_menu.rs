@@ -160,6 +160,15 @@ impl<A: Action + Clone> PostMenuHost<A> {
         }
     }
 
+    /// The button the picker opened from, by its saved position: React or the `+` chip. A
+    /// click on it while the picker is open only closes the picker.
+    pub fn picker_button_position(&self, post: &PostId, anchor: PickerAnchor) -> Option<String> {
+        match anchor {
+            PickerAnchor::Toolbar | PickerAnchor::Chip => Some(self.anchor_position(post, anchor)),
+            PickerAnchor::Menu { .. } => None,
+        }
+    }
+
     /// The action of React or the `+` chip: the picker opens upwards from the lower half.
     pub fn open_picker(&self, ctx: &EventContext, post: PostId, anchor: PickerAnchor) -> A {
         let root = ctx.element_position_by_id(self.root_position());
@@ -414,9 +423,13 @@ impl PostMenu {
         .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
         .finish();
         let wrap = host.wrap;
-        Dismiss::new(menu)
-            .on_dismiss(move |ctx, _| ctx.dispatch_typed_action(wrap(PostAction::CloseMenu)))
-            .finish()
+        let menu = Dismiss::new(menu)
+            .on_dismiss(move |ctx, _| ctx.dispatch_typed_action(wrap(PostAction::CloseMenu)));
+        // Opened by More: a click on More only closes it.
+        match self.at {
+            None => menu.with_anchor_position(host.more_position()).finish(),
+            Some(_) => menu.finish(),
+        }
     }
 
     /// Under (or over) the More button, its right edges aligned; or at the right-click

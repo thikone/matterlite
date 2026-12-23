@@ -1970,10 +1970,13 @@ impl HistoryPane {
     }
 
     /// A menu of items `(label, action)`, closed by `close`.
+    /// `button`: the saved position of the button that opened the menu; a click on it only
+    /// closes the menu.
     fn render_menu(
         items: Vec<(String, HistoryAction, Option<ColorU>)>,
         states: &[MouseStateHandle],
         close: HistoryAction,
+        button: Option<&'static str>,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
         let theme = appearance.theme();
@@ -2028,9 +2031,12 @@ impl HistoryPane {
             warpui::elements::Radius::Pixels(6.),
         ))
         .finish();
-        Dismiss::new(menu)
-            .on_dismiss(move |ctx, _| ctx.dispatch_typed_action(close.clone()))
-            .finish()
+        let menu =
+            Dismiss::new(menu).on_dismiss(move |ctx, _| ctx.dispatch_typed_action(close.clone()));
+        match button {
+            Some(button) => menu.with_anchor_position(button).finish(),
+            None => menu.finish(),
+        }
     }
 
     /// "Show:": all messages, mine, mentions, with files, pinned, from an author.
@@ -2064,6 +2070,7 @@ impl HistoryPane {
             items,
             &self.show_states,
             HistoryAction::CloseShowMenu,
+            Some(SHOW_POSITION),
             appearance,
         )
     }
@@ -2109,6 +2116,7 @@ impl HistoryPane {
             items,
             &self.segment_menu_states,
             HistoryAction::CloseSegmentMenu,
+            None,
             appearance,
         ))
     }
@@ -2288,6 +2296,7 @@ impl HistoryPane {
         .finish();
         Dismiss::new(menu)
             .on_dismiss(|ctx, _| ctx.dispatch_typed_action(HistoryAction::CloseFocusMenu))
+            .with_anchor_position(FOCUS_POSITION)
             .finish()
     }
 }

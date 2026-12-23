@@ -408,6 +408,7 @@ impl ChatsView {
         .finish();
         Dismiss::new(menu)
             .on_dismiss(|ctx, _| ctx.dispatch_typed_action(ChatsAction::CloseTeamMenu))
+            .with_anchor(self.team_button_mouse_state.clone())
             .finish()
     }
 
