@@ -315,3 +315,42 @@ fn the_workspace_and_editor_defaults_have_no_conflicts() {
         });
     });
 }
+
+#[test]
+fn keys_a_text_field_keeps_are_flagged_unless_default() {
+    App::test((), |mut app| async move {
+        app.add_singleton_model(|_| {
+            settings::PublicPreferences::new(Box::<InMemoryPreferences>::default())
+        });
+        app.add_singleton_model(|_| {
+            settings::PrivatePreferences::new(Box::<InMemoryPreferences>::default())
+        });
+        app.add_singleton_model(|_| settings::SettingsManager::default());
+        app.update(ml_editor::init);
+        app.read(|ctx| {
+            let fields = field_keys(ctx);
+            let mac = cfg!(target_os = "macos");
+            let send = if mac { "cmd-enter" } else { "ctrl-shift-enter" };
+            let copy = if mac { "cmd-c" } else { "ctrl-c" };
+            for key in ["enter", "shift-enter", send, copy] {
+                let key = Keystroke::parse(key).unwrap();
+                assert!(
+                    fields.contains(&vec![key.clone()]),
+                    "{key:?} isn't a field key"
+                );
+            }
+            // Vim's own keys only work in Vim.
+            assert!(!fields.contains(&keys("ctrl-[")));
+            let list = [
+                shortcut("panes:toggle_maximize", group::PANES, send, ""),
+                shortcut("calendar:today", group::CALENDAR, send, ""),
+                shortcut("tabs:next", group::TABS, "ctrl-pagedown", "ctrl-pagedown"),
+            ];
+            let takes = |name, text: &str| takes_field_keys(&list, &fields, name, &keys(text));
+            assert!(takes("panes:toggle_maximize", send));
+            // The Calendar holds no text field.
+            assert!(!takes("calendar:today", send));
+            assert!(!takes("panes:toggle_maximize", "ctrl-alt-m"));
+        });
+    });
+}

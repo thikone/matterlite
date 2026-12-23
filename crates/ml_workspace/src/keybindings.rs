@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use warpui::keymap::{BindingDescription, DescriptionContext, Keystroke, Trigger};
+use warpui::keymap::{BindingDescription, Context, DescriptionContext, Keystroke, Trigger};
 use warpui::{AppContext, Entity, SingletonEntity};
 
 /// A removed shortcut in the file (Warp's `none`).
@@ -616,6 +616,47 @@ pub fn conflicts<'a>(
                 .is_some_and(|theirs| clash(theirs, keys))
         })
         .collect()
+}
+
+/// The keys text fields keep for themselves: the editor's fixed bindings (outside Vim and an
+/// open IME), such as Enter, Shift+Enter and Ctrl+Shift+Enter (send) in the message field. A
+/// shortcut on one of them doesn't work while a text field has the keyboard, as the message
+/// field has in a chat.
+pub fn field_keys(app: &AppContext) -> Vec<Vec<Keystroke>> {
+    let field = Context {
+        set: ["EditorView"].into_iter().collect(),
+        map: Default::default(),
+    };
+    let mut keys: Vec<Vec<Keystroke>> = Vec::new();
+    for lens in app.get_key_bindings() {
+        // Fixed bindings are the unnamed ones.
+        if !lens.name.is_empty() || !lens.in_context(&field) {
+            continue;
+        }
+        if let Some(found) = trigger_keys(lens.trigger)
+            && !keys.contains(&found)
+        {
+            keys.push(found);
+        }
+    }
+    keys
+}
+
+/// Whether `keys`, given to the shortcut `name`, are keys a text field keeps (see
+/// [`field_keys`]) where that shortcut works. As with [`conflicts`], a shortcut on its default
+/// keys is never flagged.
+pub fn takes_field_keys(
+    shortcuts: &[Shortcut],
+    field_keys: &[Vec<Keystroke>],
+    name: &str,
+    keys: &[Keystroke],
+) -> bool {
+    let Some(this) = shortcuts.iter().find(|shortcut| shortcut.name == name) else {
+        return false;
+    };
+    this.default_keys.as_deref() != Some(keys)
+        && this.scope().overlaps(Scope::TextEditing)
+        && field_keys.iter().any(|theirs| clash(theirs, keys))
 }
 
 /// The same keys, or one is a chord that starts with the other.

@@ -26,6 +26,8 @@ use crate::settings_view::SettingsViewAction;
 
 /// The page is found by these words; then every shortcut is listed.
 const PAGE_TERMS: &str = "keyboard shortcuts keys keybindings hotkeys";
+/// Named in "Also used by" when the keys are a text field's own (Enter, Ctrl+Shift+Enter…).
+const FIELD_KEYS: &str = "text fields while typing, such as the message field";
 
 /// What the recording row's buttons do.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,6 +127,7 @@ pub(crate) fn render(
     let theme = appearance.theme();
     let sub = theme.sub_text_color(theme.background()).into_solid();
     let all = keybindings::shortcuts(app);
+    let fields = keybindings::field_keys(app);
     let shown = visible(query, app);
     let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
     if shown.is_empty() {
@@ -196,13 +199,15 @@ pub(crate) fn render(
         for (position, shortcut) in rows.into_iter().enumerate() {
             let recording = page.recording.as_ref().filter(|r| r.name == shortcut.name);
             column.add_child(match recording {
-                Some(recording) => render_recording(page, shortcut, recording, &all, appearance),
+                Some(recording) => {
+                    render_recording(page, shortcut, recording, &all, &fields, appearance)
+                }
                 None => render_row(
                     page,
                     shortcut,
                     position,
                     page.recording.is_some(),
-                    &all,
+                    (&all, &fields),
                     appearance,
                 ),
             });
@@ -294,14 +299,14 @@ fn render_row(
     shortcut: &Shortcut,
     position: usize,
     disabled: bool,
-    all: &[Shortcut],
+    (all, fields): (&[Shortcut], &[Vec<Keystroke>]),
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
-    let clashes = shortcut
-        .keys
-        .as_deref()
-        .is_some_and(|keys| !keybindings::conflicts(all, shortcut.name, keys).is_empty());
+    let clashes = shortcut.keys.as_deref().is_some_and(|keys| {
+        !keybindings::conflicts(all, shortcut.name, keys).is_empty()
+            || keybindings::takes_field_keys(all, fields, shortcut.name, keys)
+    });
     let stripe = position.is_multiple_of(2);
     let content = |hovered: bool| {
         let mut container = Container::new(columns(
@@ -339,6 +344,7 @@ fn render_recording(
     shortcut: &Shortcut,
     recording: &Recording,
     all: &[Shortcut],
+    fields: &[Vec<Keystroke>],
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -351,7 +357,10 @@ fn render_recording(
         .as_deref()
         .map(|keys| keybindings::conflicts(all, shortcut.name, keys))
         .unwrap_or_default();
-    let message = if taken.is_empty() {
+    let field = keys
+        .as_deref()
+        .is_some_and(|keys| keybindings::takes_field_keys(all, fields, shortcut.name, keys));
+    let message = if taken.is_empty() && !field {
         Text::new_inline(
             "Press the new keys (Esc cancels)".to_owned(),
             appearance.ui_font_family(),
@@ -360,10 +369,13 @@ fn render_recording(
         .with_color(main)
         .finish()
     } else {
-        let names: Vec<String> = taken
+        let mut names: Vec<String> = taken
             .iter()
             .map(|other| format!("{} ({})", other.description, other.group))
             .collect();
+        if field {
+            names.push(FIELD_KEYS.to_owned());
+        }
         Text::new(
             format!("Also used by {}", names.join(", ")),
             appearance.ui_font_family(),

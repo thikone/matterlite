@@ -96,8 +96,10 @@ pub fn setting_row(
         main.a /= 2;
         sub.a /= 2;
     }
+    // The label wraps like the description: a narrow page (a panel open beside it) cuts
+    // nothing off.
     let mut text = Flex::column().with_child(
-        Text::new_inline(label.to_owned(), font, size)
+        Text::new(label.to_owned(), font, size)
             .with_color(main)
             .finish(),
     );

@@ -258,6 +258,14 @@ pub struct BindingLens<'a> {
     pub id: BindingId,
 }
 
+impl BindingLens<'_> {
+    /// Whether the binding applies in `context` (MatterLite: the Shortcuts page checks new
+    /// keys against the keys text fields keep for themselves).
+    pub fn in_context(&self, context: &Context) -> bool {
+        self.context_predicate.eval(context)
+    }
+}
+
 /// A unique identifier for a Binding within the application.
 ///
 /// Used so that bindings can be uniquely identified even if data within them (such as their
