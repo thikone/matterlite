@@ -56,6 +56,11 @@ Check what happens when not all messages are loaded but calendar shows dates sta
 - The Calendar keeps showing the days and months from the chat's creation, so it is clear when the chat started.
 - Days and months with no messages loaded yet look clearly different from days and months without messages, like the "not loaded" blocks in MapWrap.
 - A partly loaded month is split by a diagonal from its bottom left corner to its top right corner: one half shows its heat, the other half the "not loaded" mark.
+- The "not loaded" half is the one on the side of the days not loaded:
+  - the top left half when the month's last day is loaded (the days not loaded come first);
+  - otherwise the bottom right half.
+- A partly loaded day is split the same way by a horizontal line: the top half is marked when the day's end is loaded, otherwise the bottom half.
+- A click on a day or month that is not loaded, or partly loaded, loads that day (a month: its days), so the Calendar shows all its topics and its real heat.
 
 ### Analysis
 - The Calendar runs from the channel's creation date (`create_at`) to today, as MatterLite-Calendar.md §10 specifies.
@@ -73,12 +78,7 @@ Check what happens when not all messages are loaded but calendar shows dates sta
 - `Command::LoadAround` loads around a post, so loading "that date" needs a post of that date first, for example from a server search with `on:YYYY-MM-DD in:<channel>`.
 
 ### Open questions
-- Which half of a partly loaded month shows the heat: the top left or the bottom right?
-- Should a partly loaded day be split the same way, in place of its marked corner?
-- On a click on a day not loaded, which of these should happen:
-  - show the "not loaded" row (as now);
-  - load the messages of that day only, leaving gaps on both sides;
-  - load everything from the oldest loaded message back to that day (many pages in a long chat)?
+None.
 
 ### Resolution
 Pending.
@@ -102,6 +102,7 @@ My status is not updated on my messages - have to go to another chat and back to
 
 ### Expected behavior
 - As in the webapp, my status goes back to Online within about a second of moving the mouse or typing after being Away.
+- The idle time after which MatterLite stops reporting activity is a setting, 60 s by default, as in the Desktop App.
 - The status on my messages changes with it, without switching chats.
 
 ### Analysis
@@ -132,7 +133,7 @@ My status is not updated on my messages - have to go to another chat and back to
 - Not reproduced yet.
 
 ### Open questions
-- Should the idle threshold be 60 s as in the Desktop App, or a setting?
+- Which Settings page holds the idle time?
 
 ### Resolution
 Pending.
@@ -278,7 +279,8 @@ Click in the top of not fully loaded chat loads oldest messages and keeps messag
 ### Expected behavior
 - A click on a "not loaded" block between two loaded stretches loads the messages at the beginning of that gap and shows them at the top of the chat.
 - This works like a click on a segment's strip, which shows the beginning of the segment.
-- A click that loads messages anchors one message at the top of the chat and loads some messages before and after it.
+- A click that loads messages anchors one message at the top of the chat and loads messages from it.
+- It loads as much as scrolling to the "not loaded" row does (one page, `PAGE`: 60 messages), plus enough messages to fill the view.
 - Once those messages are shown, the chat stays still: no more loading, and no scrolling on its own.
 - More loads only when the user scrolls to a "not loaded" row again.
 
@@ -301,7 +303,7 @@ Click in the top of not fully loaded chat loads oldest messages and keeps messag
 - `Job::Newer` makes that request (`crates/mm_sync/src/scheduler.rs`), but `Command::LoadNewer` asks for it only after the last stretch (`load_newer` in `engine.rs`).
 
 ### Open questions
-- How many messages before and after the anchored one, for example a page each way?
+None.
 
 ### Resolution
 Pending.
