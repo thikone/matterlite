@@ -110,6 +110,7 @@ My status is not updated on my messages - have to go to another chat and back to
 ### Expected behavior
 - As in the webapp, my status goes back to Online within about a second of moving the mouse or typing after being Away.
 - The idle time after which MatterLite stops reporting activity is a setting, 60 s by default, as in the Desktop App.
+- As the Desktop App does, MatterLite reports only that the user is active, never inactive; Away is set by the server after inactivity.
 - The setting is at the end of the Chats page, in a new sub-section "Status".
 - It is a local setting in `settings.toml` and applies to every account: MatterLite can be signed in to more than one server, so a value saved to one account would be ambiguous.
 - The status on my messages changes with it, without switching chats.
@@ -597,7 +598,7 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
   - Ctrl+S saves the selected messages, as Save as… does;
   - Ctrl+V pastes into the composer, Ctrl+A selects all of the composer's text, and Ctrl+X cuts in the composer, as every key the chat doesn't use goes there (COMP-002).
 - The message's menu shows the current shortcut next to Copy and Save as….
-- The Windows alternatives are separate entries on the Shortcuts page, set on Windows by default:
+- The Windows alternatives are separate entries on the Shortcuts page, set on Windows and Linux by default:
   - "Copy (alternative)": Ctrl+Insert;
   - "Paste (alternative)": Shift+Insert;
   - "Cut (alternative)": Shift+Delete.
