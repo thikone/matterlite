@@ -103,7 +103,8 @@ My status is not updated on my messages - have to go to another chat and back to
 ### Expected behavior
 - As in the webapp, my status goes back to Online within about a second of moving the mouse or typing after being Away.
 - The idle time after which MatterLite stops reporting activity is a setting, 60 s by default, as in the Desktop App.
-- The setting is on the Advanced page, in a new sub-section "Status", and is saved to the Mattermost account.
+- The setting is at the end of the Chats page, in a new sub-section "Status".
+- It is a local setting in `settings.toml` and applies to every account: MatterLite can be signed in to more than one server, so a value saved to one account would be ambiguous.
 - The status on my messages changes with it, without switching chats.
 
 ### Analysis
@@ -127,11 +128,8 @@ My status is not updated on my messages - have to go to another chat and back to
 - MatterLite never sends `user_update_active_status`: `ClientAction::UserUpdateActiveStatus` exists in `crates/mm_model/src/ws.rs`, but nothing uses it, although WebApp.md §15 says to send it from the system's idle state.
 - So after Away the server keeps my status Away until a new WebSocket connection, a post or a status set by hand, which is the likely cause.
 - Whether the messages on screen also miss a status change is to be checked once the activity is sent.
-- The idle time can be saved on the server:
-  - The server takes a preference in any category of up to 32 characters, with a name of up to 32 characters (`Preference::IsValid` in `server/public/model/preference.go`).
-  - The webapp and the Desktop App have no such preference; the Desktop App's 60 s is fixed.
-  - The Advanced page (`advanced_sections` in `crates/ml_chat/src/settings_account.rs`) saves the webapp's own preferences with `Command::SavePreferences`, and its module comment says the names, values and defaults are the webapp's.
-  - The idle time would be the first preference of MatterLite's own on the server.
+- The webapp and the Desktop App have no setting for the idle time; the Desktop App's 60 s is fixed.
+- The Chats page (`build_page` in `crates/ml_chat/src/settings_pages.rs`) has one section, "Tabs", with `ChatSettings` and `TabSettings` values; "Status" comes after it.
 - `timeline_tests.rs` checks only the status read when rows are built (offline until known, none with "availability_status_on_posts" off).
 - No test was found for a status change redrawing messages already shown.
 - Switching chats shows the right status, so the store holds it by then.
@@ -139,7 +137,7 @@ My status is not updated on my messages - have to go to another chat and back to
 - Not reproduced yet.
 
 ### Open questions
-- Which category and name for the preference: a category of MatterLite's own, such as `matterlite` with `idle_seconds`, or a new name in the webapp's `advanced_settings`?
+None.
 
 ### Resolution
 Pending.
