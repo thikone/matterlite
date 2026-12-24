@@ -386,7 +386,7 @@ Esc discards the changes or goes back to the chat: see Open questions.
 ### Analysis
 - The file view binds Esc only in Vim mode (`vim("escape", "escape")` in `init` in `crates/ml_file_views/src/view.rs`).
 - Without Vim, Esc has no binding there.
-- Typed text goes to the model as it comes (`user_typed` → `FileViewAction::Type` → `FileModel::type_text`), with no filter for control characters.
+- Typed text goes to the model as it comes (`user_typed` → `FileViewAction::Type` → `FileViewModel::type_text`), with no filter for control characters.
 - So Esc's character is likely inserted as text; not reproduced yet.
 - "Discard changes" (`FileViewAction::Discard`) puts the file back as it is on disk, read-only.
 
