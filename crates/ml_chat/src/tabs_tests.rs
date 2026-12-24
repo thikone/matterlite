@@ -25,6 +25,7 @@ fn file_of(name: &str, channel: &str) -> ChatKey {
         name: format!("{name}.txt"),
         channel: channel.into(),
         post: PostId::from(""),
+        root: PostId::default(),
         role: FileRole::Posted,
     })
 }
@@ -240,6 +241,7 @@ fn files_have_tabs_that_are_saved_with_their_names() {
         name: "notes.md".into(),
         channel: "a".into(),
         post: "p1".into(),
+        root: PostId::default(),
         role: FileRole::Posted,
     });
     tabs.open(file.clone());
@@ -454,4 +456,49 @@ fn panes_of_gone_chats_close() {
     tabs.retain(|key| *key != id("a") && *key != id("b"));
     assert!(tabs.tabs().is_empty());
     assert_eq!(tabs.active(), None);
+}
+
+#[test]
+fn closing_a_new_text_file_of_a_thread_shows_the_thread() {
+    // ReportedIssues.md COMP-005: it goes back to the composer it was made from
+    let mut tabs = ChatTabs::new(12);
+    tabs.set_new_at_end(true);
+    let ChatKey::File(mut file) = file_of("s", "a") else {
+        unreachable!()
+    };
+    file.root = PostId::from("ta");
+    for key in [thread("ta"), id("a"), ChatKey::File(file)] {
+        tabs.open(key);
+    }
+    tabs.close(2, channel_of);
+    assert_eq!(names(&tabs), ["thread:ta*", "a"]);
+}
+
+#[test]
+fn a_renamed_file_keeps_its_tab() {
+    // ReportedIssues.md COMP-005
+    let mut tabs = ChatTabs::new(12);
+    tabs.open(id("a"));
+    tabs.open(file_of("f", "a"));
+    tabs.rename(1, Some("Mine".to_owned()));
+    let ChatKey::File(mut renamed) = file_of("f", "a") else {
+        unreachable!()
+    };
+    renamed.name = "notes.md".to_owned();
+    assert!(tabs.replace_key(&file_of("f", "a"), ChatKey::File(renamed.clone())));
+    assert_eq!(tabs.active_key(), Some(&ChatKey::File(renamed.clone())));
+    // the tab's own title stays
+    assert_eq!(tabs.tabs()[1].title.as_deref(), Some("Mine"));
+    // in a split tab, its pane
+    let mut tabs = ChatTabs::new(12);
+    tabs.open(id("a"));
+    assert!(tabs.split(0, file_of("g", "a"), Direction::Right));
+    let ChatKey::File(mut renamed) = file_of("g", "a") else {
+        unreachable!()
+    };
+    renamed.name = "other.md".to_owned();
+    assert!(tabs.replace_key(&file_of("g", "a"), ChatKey::File(renamed.clone())));
+    assert!(tabs.tabs()[0].keys().contains(&&ChatKey::File(renamed)));
+    assert!(tabs.tabs()[0].keys().contains(&&id("a")));
+    assert!(!tabs.replace_key(&id("z"), id("y")));
 }

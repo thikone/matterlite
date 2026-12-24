@@ -233,6 +233,21 @@ impl ComposerView {
         }
     }
 
+    /// The names of the files attached to the next message of a chat (`root` empty) or of a
+    /// thread in it.
+    pub fn attachment_names(&self, channel: &ChannelId, root: &PostId) -> Vec<String> {
+        self.attachments
+            .list(channel, root)
+            .iter()
+            .map(|attachment| attachment.name.clone())
+            .collect()
+    }
+
+    /// The thread this composer replies in; empty: the chat.
+    pub fn root(&self) -> &PostId {
+        &self.root
+    }
+
     /// Attaches text as a file (a snippet).
     pub fn attach_text(&mut self, name: String, text: String, ctx: &mut ViewContext<Self>) {
         let bytes = text.into_bytes();

@@ -59,6 +59,10 @@ pub struct FileTab {
     pub channel: ChannelId,
     /// Empty for a file not posted yet (a snippet, an attachment before sending).
     pub post: PostId,
+    /// For a new text file (a snippet): the thread whose reply it is attached to; empty: the
+    /// chat's next message.
+    #[serde(default, skip_serializing_if = "PostId::is_empty")]
+    pub root: PostId,
     /// What the tab is for, when it isn't a file from a message.
     #[serde(default, skip_serializing_if = "FileRole::is_posted")]
     pub role: FileRole,
@@ -317,6 +321,21 @@ impl ChatTabs {
         true
     }
 
+    /// Puts `new` in place of `old` (a file that was renamed): the tab keeps its place, title
+    /// and panes. False when no tab holds `old`.
+    pub fn replace_key(&mut self, old: &ChatKey, new: ChatKey) -> bool {
+        let Some(tab) = self.tabs.iter_mut().find(|tab| tab.holds(old)) else {
+            return false;
+        };
+        if let Some(panes) = &mut tab.panes {
+            panes.replace(old, new.clone());
+        }
+        if tab.key == *old {
+            tab.key = new;
+        }
+        true
+    }
+
     /// Closes a split tab's focused pane; the pane that takes its place gets the focus.
     /// `None` (nothing done) when the tab isn't split.
     pub fn close_pane(&mut self, index: usize) -> Option<ChatKey> {
@@ -495,7 +514,7 @@ impl ChatTabs {
                 let chat = tab
                     .key
                     .file()
-                    .and_then(|file| self.chat_of(&file.channel, &channel_of));
+                    .and_then(|file| self.chat_of(file, &channel_of));
                 match chat {
                     Some((at, key)) => {
                         self.focus_pane(at, &key);
@@ -512,13 +531,20 @@ impl ChatTabs {
         Some(tab.key)
     }
 
-    /// The tab and pane showing this channel, or else a thread of it; the most recently used
-    /// tab first.
+    /// The tab and pane showing a file's chat: the thread a new text file goes to, else its
+    /// channel, else a thread of the channel; the most recently used tab first.
     fn chat_of(
         &self,
-        channel: &ChannelId,
+        file: &FileTab,
         channel_of: &impl Fn(&ChatKey) -> Option<ChannelId>,
     ) -> Option<(usize, ChatKey)> {
+        let thread = ChatKey::Thread(file.root.clone());
+        if !file.root.is_empty()
+            && let Some(index) = self.position(&thread)
+        {
+            return Some((index, thread));
+        }
+        let channel = &file.channel;
         let shows = |want_thread: bool| {
             self.recent_order().into_iter().find_map(|index| {
                 self.tabs[index]

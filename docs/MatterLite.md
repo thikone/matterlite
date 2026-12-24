@@ -1751,6 +1751,10 @@ Dirty state, "unsaved changes" prompts and external-change detection come from
   adjust it (e.g. fix a config file, crop or rename later).
 - **New snippet**: create a new untitled file in the code editor (choose a language), then
   attach it. Pasting a very long text block into the composer offers "Send as file".
+  Each new file is named `snippet.txt`, `snippet-2.txt`, … so no two files of a message
+  share a name; while editing, its name can be changed in the editor's header (click the
+  name or Rename). It goes back to the composer it was made from, a chat's or a thread's
+  (ReportedIssues.md COMP-005).
 - Respect the client config: `EnableFileAttachments`, `MaxFileSize`, and the per-post file
   limit (10). Show server rejections (`file_upload_rejected` WebSocket event, 413
   responses) inline.

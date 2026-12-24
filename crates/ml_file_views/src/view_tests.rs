@@ -457,3 +457,77 @@ fn escape_asks_the_host_to_close_the_file_outside_vim() {
         assert_eq!(text(&app, &view), "text\n");
     });
 }
+
+#[test]
+fn a_new_text_file_is_renamed_in_the_header_while_editing() {
+    // ReportedIssues.md COMP-005
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("snippet.txt");
+        fs::write(&path, "").unwrap();
+        let view = open(&mut app, &path);
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&view, move |_, event, _| {
+                if let FileViewEvent::Rename(name) = event {
+                    seen.borrow_mut().push(name.clone());
+                }
+            });
+        });
+        // only a renamable file, and only while editing
+        view.update(&mut app, |view, ctx| {
+            view.handle_action(&FileViewAction::StartRename, ctx);
+            assert!(view.rename.is_none());
+            view.set_renamable(true, ctx);
+            view.handle_action(&FileViewAction::StartRename, ctx);
+            assert!(view.rename.is_none());
+            view.handle_action(&FileViewAction::Edit, ctx);
+            view.handle_action(&FileViewAction::StartRename, ctx);
+        });
+        view.read(&app, |view, ctx| {
+            let field = view.rename.as_ref().unwrap().as_ref(ctx);
+            assert_eq!(field.buffer_text(ctx), "snippet.txt");
+            // the name up to its extension is selected
+            assert_eq!(field.selected_text(ctx), "snippet");
+        });
+        view.update(&mut app, |view, ctx| {
+            // a name that can't be a file's stays in the field with why
+            view.submit_rename("a/b.txt", ctx);
+            assert!(view.rename_error.is_some());
+            assert!(events.borrow().is_empty());
+            // the same name only closes the field
+            view.submit_rename("snippet.txt", ctx);
+            assert!(view.rename.is_none());
+            view.handle_action(&FileViewAction::StartRename, ctx);
+            view.submit_rename("notes.md", ctx);
+            // the host refuses: the field stays
+            view.renamed(
+                Err("Another file of this message is named notes.md.".into()),
+                ctx,
+            );
+            assert!(view.rename.is_some() && view.rename_error.is_some());
+            view.renamed(Ok(dir.path().join("notes.md")), ctx);
+            assert!(view.rename.is_none() && view.rename_error.is_none());
+            assert_eq!(view.name(), "notes.md");
+        });
+        assert_eq!(*events.borrow(), ["notes.md"]);
+    });
+}
+
+#[test]
+fn file_names_are_checked_and_selected_up_to_the_extension() {
+    for name in ["notes.txt", "a b.md", ".gitignore", "x"] {
+        assert_eq!(check_file_name(name), Ok(()), "{name}");
+    }
+    for name in [
+        "", ".", "..", "a/b", "a\\b", "a:b", "a?", "a*", "a\"b", "<a>", "a|b", "a.", "a ",
+    ] {
+        assert!(check_file_name(name).is_err(), "{name}");
+    }
+    assert_eq!(stem_len("notes.txt"), 5);
+    assert_eq!(stem_len("archive.tar.gz"), 11);
+    assert_eq!(stem_len(".gitignore"), 10);
+    assert_eq!(stem_len("README"), 6);
+}

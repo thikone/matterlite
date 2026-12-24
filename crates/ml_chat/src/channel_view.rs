@@ -226,8 +226,8 @@ pub enum ChannelEvent {
         images: Vec<mm_model::FileInfo>,
         index: usize,
     },
-    /// "New snippet" in the composer of this chat.
-    NewSnippet(ChannelId),
+    /// "New snippet" in the composer of this chat, or of a thread in it (`root`).
+    NewSnippet { channel: ChannelId, root: PostId },
     /// An attachment chip was clicked (before sending).
     OpenAttachment(Box<mm_model::FileInfo>),
     /// A file the user opened is on disk here.
@@ -620,7 +620,8 @@ impl ChannelView {
             ComposerEvent::EditLast => me.edit_last(ctx),
             ComposerEvent::NewSnippet => {
                 if let Some(channel) = me.channel.clone() {
-                    ctx.emit(ChannelEvent::NewSnippet(channel));
+                    let root = me.composer.as_ref(ctx).root().clone();
+                    ctx.emit(ChannelEvent::NewSnippet { channel, root });
                 }
             }
             ComposerEvent::OpenAttachment(info) => {
@@ -1330,6 +1331,17 @@ impl ChannelView {
             ChatKey::Thread(root) => post.id == *root || post.root_id == *root,
             ChatKey::File(_) => false,
         }
+    }
+
+    /// The names of the files attached to the next message of a chat or thread, in this view's
+    /// composer (it keeps the attachments of every chat it showed).
+    pub fn attachment_names(
+        &self,
+        channel: &ChannelId,
+        root: &PostId,
+        app: &AppContext,
+    ) -> Vec<String> {
+        self.composer.as_ref(app).attachment_names(channel, root)
     }
 
     /// Attaches text as a file to the composer (a snippet).

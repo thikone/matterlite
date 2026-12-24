@@ -107,3 +107,32 @@ fn a_drafts_files_come_back_as_uploaded() {
     assert_eq!(attachments.uploaded(&chat, &root), [file]);
     assert_eq!(attachments.target_of("nope"), None);
 }
+
+#[test]
+fn new_text_files_get_names_no_other_file_of_the_message_has() {
+    // ReportedIssues.md COMP-005
+    let taken = |names: &[&str]| {
+        names
+            .iter()
+            .map(|name| name.to_string())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(unique_name("snippet.txt", &[]), "snippet.txt");
+    assert_eq!(
+        unique_name("snippet.txt", &taken(&["snippet.txt"])),
+        "snippet-2.txt"
+    );
+    assert_eq!(
+        unique_name("snippet.txt", &taken(&["Snippet.TXT", "snippet-2.txt"])),
+        "snippet-3.txt"
+    );
+    // a gap is used again
+    assert_eq!(
+        unique_name("snippet.txt", &taken(&["snippet.txt", "snippet-3.txt"])),
+        "snippet-2.txt"
+    );
+    assert_eq!(unique_name("notes", &taken(&["notes"])), "notes-2");
+    assert_eq!(unique_name(".env", &taken(&[".env"])), ".env-2");
+    assert!(is_taken("NOTES.md", &taken(&["notes.md"])));
+    assert!(!is_taken("notes.md", &taken(&["notes.txt"])));
+}

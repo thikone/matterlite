@@ -18,10 +18,13 @@
 use std::path::{Path, PathBuf};
 
 use ml_editor::vim_registers::{VimSettings, mode_label};
+use ml_editor::{
+    EditorView as TextField, Event as TextFieldEvent, SingleLineEditorOptions, TextOptions,
+};
 use ml_workspace::keybindings::{self, group};
 use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView, icon_button_with_color};
 use rangemap::RangeSet;
-use string_offset::CharOffset;
+use string_offset::{ByteOffset, CharOffset};
 use vim::vim::{Direction, VimMode, VimModel, VimSubscriber as _};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::theme::color::internal_colors;
@@ -39,7 +42,7 @@ use warpui::elements::new_scrollable::{
 };
 use warpui::elements::{
     Align, Border, ChildView, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Fill, Flex,
-    MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, ScrollStateHandle,
+    Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, ScrollStateHandle,
     Scrollable, ScrollableElement, ScrollbarWidth, Shrinkable, Text,
 };
 use warpui::event::ModifiersState;
@@ -295,6 +298,8 @@ pub enum FileViewAction {
     ClosePanel,
     /// Esc (ReportedIssues.md FILE-001): the host closes the file where it is shown.
     Close,
+    /// A click on the name or "Rename" (ReportedIssues.md COMP-005): the name in a field.
+    StartRename,
 }
 
 /// What the host does for the view.
@@ -317,6 +322,9 @@ pub enum FileViewEvent {
     /// Esc: the file closes where it is shown (the panel, its pane or its tab), asking first
     /// about edits not sent or saved.
     Close,
+    /// A new name typed in the header (a valid file name, other than the current one): the
+    /// host renames the file and answers with [`FileView::renamed`].
+    Rename(String),
     /// Save as… put the file in the download folder, at this path (`files.download_folder`).
     Saved(PathBuf),
     /// Saving into the download folder failed.
@@ -367,6 +375,14 @@ pub struct FileView {
     send_label: Option<String>,
     /// The last edited state reported.
     edited: bool,
+    /// Whether the name can be changed in the header while editing (a new text file).
+    renamable: bool,
+    /// The name being changed, in a field in place of the name.
+    rename: Option<ViewHandle<TextField>>,
+    /// Why the name typed can't be used, in place of the details.
+    rename_error: Option<String>,
+    rename_mouse_state: MouseStateHandle,
+    name_mouse_state: MouseStateHandle,
     horizontal_scroll_state: ScrollStateHandle,
     find: Option<Find>,
     go_to_line: Option<ViewHandle<SearchBarView>>,
@@ -428,6 +444,11 @@ impl FileView {
             close_mouse_state: Default::default(),
             send_label: None,
             edited: false,
+            renamable: false,
+            rename: None,
+            rename_error: None,
+            rename_mouse_state: Default::default(),
+            name_mouse_state: Default::default(),
             horizontal_scroll_state: Default::default(),
             find: None,
             go_to_line: None,
@@ -476,12 +497,114 @@ impl FileView {
             close_mouse_state: Default::default(),
             send_label: None,
             edited: false,
+            renamable: false,
+            rename: None,
+            rename_error: None,
+            rename_mouse_state: Default::default(),
+            name_mouse_state: Default::default(),
             horizontal_scroll_state: Default::default(),
             find: None,
             go_to_line: None,
             vim: Self::add_vim(ctx),
             last_search_direction: Direction::Forward,
             vim_jump_pending: None,
+        }
+    }
+
+    /// Lets the name be changed in the header while editing (a new text file not attached yet,
+    /// ReportedIssues.md COMP-005).
+    pub fn set_renamable(&mut self, renamable: bool, ctx: &mut ViewContext<Self>) {
+        self.renamable = renamable;
+        ctx.notify();
+    }
+
+    /// The file's name, as the header shows it.
+    fn name(&self) -> String {
+        self.path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| self.path.display().to_string())
+    }
+
+    /// The name in a field, selected up to its extension as file managers do: Enter renames,
+    /// Esc or leaving the field doesn't.
+    fn start_rename(&mut self, ctx: &mut ViewContext<Self>) {
+        if !self.renamable || !self.is_editing(ctx) {
+            return;
+        }
+        if let Some(field) = &self.rename {
+            ctx.focus(field);
+            return;
+        }
+        let name = self.name();
+        let options = SingleLineEditorOptions {
+            text: TextOptions::ui_text(None, Appearance::as_ref(ctx)),
+            ..Default::default()
+        };
+        let field = ctx.add_typed_action_view(|ctx| TextField::single_line(options, ctx));
+        field.update(ctx, |field, ctx| {
+            field.system_reset_buffer_text(&name, ctx);
+            let stem = stem_len(&name);
+            field.select_ranges_by_byte_offset([ByteOffset::from(0)..ByteOffset::from(stem)], ctx);
+        });
+        ctx.subscribe_to_view(&field, |me, field, event, ctx| {
+            if me.rename.as_ref() != Some(&field) {
+                return;
+            }
+            match event {
+                TextFieldEvent::Enter => {
+                    let name = field.as_ref(ctx).buffer_text(ctx);
+                    me.submit_rename(name.trim(), ctx);
+                }
+                TextFieldEvent::Escape | TextFieldEvent::Blurred => me.end_rename(ctx),
+                TextFieldEvent::Edited(_) if me.rename_error.is_some() => {
+                    me.rename_error = None;
+                    ctx.notify();
+                }
+                _ => {}
+            }
+        });
+        ctx.focus(&field);
+        self.rename = Some(field);
+        self.rename_error = None;
+        ctx.notify();
+    }
+
+    /// Asks the host to rename the file, unless the name is the same or can't be a file's.
+    fn submit_rename(&mut self, name: &str, ctx: &mut ViewContext<Self>) {
+        if name == self.name() {
+            self.end_rename(ctx);
+            return;
+        }
+        match check_file_name(name) {
+            Ok(()) => ctx.emit(FileViewEvent::Rename(name.to_owned())),
+            Err(error) => {
+                self.rename_error = Some(error);
+                ctx.notify();
+            }
+        }
+    }
+
+    /// The host renamed the file (now at `path`), or says why it couldn't (the field stays).
+    pub fn renamed(&mut self, result: Result<PathBuf, String>, ctx: &mut ViewContext<Self>) {
+        match result {
+            Ok(path) => {
+                self.path = path;
+                self.end_rename(ctx);
+            }
+            Err(error) => {
+                self.rename_error = Some(error);
+                ctx.notify();
+            }
+        }
+    }
+
+    /// Closes the name's field; the text gets the keys again.
+    fn end_rename(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.rename.take().is_some() {
+            self.rename_error = None;
+            ctx.focus_self();
+            ctx.notify();
         }
     }
 
@@ -1009,11 +1132,7 @@ impl FileView {
         let theme = appearance.theme();
         let font = appearance.ui_font_family();
         let size = appearance.ui_font_size();
-        let name = self
-            .path
-            .file_name()
-            .map(|name| name.to_string_lossy().into_owned())
-            .unwrap_or_else(|| self.path.display().to_string());
+        let name = self.name();
 
         let mut details = vec![
             match self.kind {
@@ -1059,6 +1178,36 @@ impl FileView {
             .to_string(),
         );
 
+        let renamable = self.renamable && self.is_editing(app);
+        let name: Box<dyn Element> = match &self.rename {
+            Some(field) => ConstrainedBox::new(ChildView::new(field).finish())
+                .with_width(320.)
+                .finish(),
+            None => {
+                let text = Text::new_inline(name, font, size + 1.)
+                    .with_color(theme.main_text_color(theme.background()).into_solid())
+                    .with_clip(ClipConfig::ellipsis())
+                    .finish();
+                if renamable {
+                    // a click on the name changes it (ReportedIssues.md COMP-005)
+                    Hoverable::new(self.name_mouse_state.clone(), move |_| text)
+                        .on_click(|ctx, _, _| {
+                            ctx.dispatch_typed_action(FileViewAction::StartRename)
+                        })
+                        .with_cursor(Cursor::IBeam)
+                        .finish()
+                } else {
+                    text
+                }
+            }
+        };
+        let (details, details_color) = match &self.rename_error {
+            Some(error) => (error.clone(), theme.ui_error_color()),
+            None => (
+                details.join(" · "),
+                theme.sub_text_color(theme.background()).into_solid(),
+            ),
+        };
         let mut row = Flex::row()
             .with_main_axis_size(MainAxisSize::Max)
             .with_main_axis_alignment(MainAxisAlignment::SpaceBetween)
@@ -1069,26 +1218,13 @@ impl FileView {
                     1.,
                     Flex::row()
                         .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_child(
-                            Shrinkable::new(
-                                1.,
-                                Text::new_inline(name, font, size + 1.)
-                                    .with_color(
-                                        theme.main_text_color(theme.background()).into_solid(),
-                                    )
-                                    .with_clip(ClipConfig::ellipsis())
-                                    .finish(),
-                            )
-                            .finish(),
-                        )
+                        .with_child(Shrinkable::new(1., name).finish())
                         .with_child(
                             Shrinkable::new(
                                 1.,
                                 Container::new(
-                                    Text::new_inline(details.join(" · "), font, size - 1.)
-                                        .with_color(
-                                            theme.sub_text_color(theme.background()).into_solid(),
-                                        )
+                                    Text::new_inline(details, font, size - 1.)
+                                        .with_color(details_color)
                                         .with_clip(ClipConfig::ellipsis())
                                         .finish(),
                                 )
@@ -1148,6 +1284,13 @@ impl FileView {
                 &self.edit_mouse_state,
                 "Edit".to_owned(),
                 FileViewAction::Edit,
+            ));
+        }
+        if renamable && self.rename.is_none() {
+            buttons.add_child(button(
+                &self.rename_mouse_state,
+                "Rename".to_owned(),
+                FileViewAction::StartRename,
             ));
         }
         if self.is_edited(app) {
@@ -1577,10 +1720,14 @@ impl TypedActionView for FileView {
                 }
                 ctx.notify();
             }
-            FileViewAction::Discard => self.discard(ctx),
+            FileViewAction::Discard => {
+                self.end_rename(ctx);
+                self.discard(ctx);
+            }
             FileViewAction::OpenInTab => ctx.emit(FileViewEvent::OpenInTab),
             FileViewAction::ClosePanel => ctx.emit(FileViewEvent::ClosePanel),
             FileViewAction::Close => ctx.emit(FileViewEvent::Close),
+            FileViewAction::StartRename => self.start_rename(ctx),
             FileViewAction::SendNewVersion => {
                 if let Some(text) = self.text(ctx) {
                     let name = self
@@ -1593,6 +1740,37 @@ impl TypedActionView for FileView {
             }
         }
     }
+}
+
+/// The bytes of a file name before its extension ("notes" in "notes.txt"); all of it for a
+/// name with none or only a leading dot (".gitignore").
+fn stem_len(name: &str) -> usize {
+    match name.rfind('.') {
+        Some(dot) if dot > 0 => dot,
+        _ => name.len(),
+    }
+}
+
+/// Whether `name` can be a file's name on every system: not empty, not "." or "..", without
+/// a path separator, a character Windows refuses (`: * ? " < > |`) or a control character,
+/// and not ending in a dot or space (Windows drops them).
+fn check_file_name(name: &str) -> Result<(), String> {
+    if name.is_empty() {
+        return Err("Enter a name.".to_owned());
+    }
+    if name == "." || name == ".." {
+        return Err(format!("\"{name}\" can't be a file's name."));
+    }
+    if name
+        .chars()
+        .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+    {
+        return Err("A name can't contain / \\ : * ? \" < > |.".to_owned());
+    }
+    if name.ends_with('.') || name.ends_with(' ') {
+        return Err("A name can't end with a dot or a space.".to_owned());
+    }
+    Ok(())
 }
 
 impl EditorView for FileView {

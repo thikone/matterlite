@@ -230,6 +230,30 @@ pub fn pasted_image_name(filename: Option<&str>, mime_type: &str, n: usize) -> S
     format!("image-{n}.{extension}")
 }
 
+/// Whether another file of the message has this name, compared ignoring case (as Windows and
+/// macOS file systems do).
+pub fn is_taken(name: &str, taken: &[String]) -> bool {
+    taken
+        .iter()
+        .any(|other| other.to_lowercase() == name.to_lowercase())
+}
+
+/// `name`, or else the first of `stem-2.ext`, `stem-3.ext`, … no other file of the message has
+/// (ReportedIssues.md COMP-005: every new text file was `snippet.txt`).
+pub fn unique_name(name: &str, taken: &[String]) -> String {
+    if !is_taken(name, taken) {
+        return name.to_owned();
+    }
+    let (stem, extension) = match name.rfind('.') {
+        Some(dot) if dot > 0 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    (2..)
+        .map(|n| format!("{stem}-{n}{extension}"))
+        .find(|candidate| !is_taken(candidate, taken))
+        .expect("a free number")
+}
+
 #[cfg(test)]
 #[path = "attachments_tests.rs"]
 mod tests;

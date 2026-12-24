@@ -852,7 +852,9 @@ impl RootView {
                 ctx.notify();
             }
             ChannelEvent::OpenFile { path, info } => self.open_file(path.clone(), info, ctx),
-            ChannelEvent::NewSnippet(channel) => self.new_snippet(channel.clone(), ctx),
+            ChannelEvent::NewSnippet { channel, root } => {
+                self.new_snippet(channel.clone(), root.clone(), ctx)
+            }
             ChannelEvent::OpenAttachment(info) => {
                 self.open_key(
                     ChatKey::File(FileTab {
@@ -860,6 +862,7 @@ impl RootView {
                         name: info.name.clone(),
                         channel: info.channel_id.clone(),
                         post: PostId::default(),
+                        root: PostId::default(),
                         role: FileRole::Attachment,
                     }),
                     ctx,
@@ -955,6 +958,7 @@ impl RootView {
                 name: info.name.clone(),
                 channel: info.channel_id.clone(),
                 post: info.post_id.clone(),
+                root: PostId::default(),
                 role: FileRole::Posted,
             };
             // A file with a tab or pane shows there; else where `files.open_in` says.
@@ -1088,7 +1092,7 @@ impl RootView {
 
     /// "New snippet" (§14.2): an empty text file in the account's snippets folder, open for
     /// writing in a tab of its own; "Attach to message" puts it in the chat's composer.
-    fn new_snippet(&mut self, channel: ChannelId, ctx: &mut ViewContext<Self>) {
+    fn new_snippet(&mut self, channel: ChannelId, root: PostId, ctx: &mut ViewContext<Self>) {
         let Some(dir) = Session::as_ref(ctx)
             .active()
             .map(|active| active.account_dir().to_owned())
@@ -1098,10 +1102,9 @@ impl RootView {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |time| time.as_millis());
-        let path = dir
-            .join("snippets")
-            .join(stamp.to_string())
-            .join("snippet.txt");
+        let taken = self.names_taken(&channel, &root, None, ctx);
+        let name = crate::attachments::unique_name("snippet.txt", &taken);
+        let path = dir.join("snippets").join(stamp.to_string()).join(&name);
         let created = path
             .parent()
             .map_or(Ok(()), std::fs::create_dir_all)
@@ -1113,13 +1116,119 @@ impl RootView {
         self.open_key(
             ChatKey::File(FileTab {
                 id: format!("snippet-{stamp}").into(),
-                name: "snippet.txt".to_owned(),
+                name,
                 channel,
                 post: PostId::default(),
+                root,
                 role: FileRole::Snippet(path),
             }),
             ctx,
         );
+    }
+
+    /// The names a new text file of a message (a chat's, or a thread's: `root`) can't take: the
+    /// files attached to it in a composer, and the other new text files open for it (but
+    /// `except`).
+    fn names_taken(
+        &self,
+        channel: &ChannelId,
+        root: &PostId,
+        except: Option<&mm_model::FileId>,
+        ctx: &ViewContext<Self>,
+    ) -> Vec<String> {
+        // every chat view's composer keeps the attachments of the chats it showed
+        let views = self
+            .channel
+            .iter()
+            .chain(self.thread.iter())
+            .chain(self.pane_views.iter());
+        let mut taken: Vec<String> = views
+            .flat_map(|view| view.as_ref(ctx).attachment_names(channel, root, ctx))
+            .collect();
+        let files = self.tabs.all_keys();
+        let open = files
+            .iter()
+            .filter_map(ChatKey::file)
+            .chain(self.panel_file.iter())
+            .filter(|file| matches!(file.role, FileRole::Snippet(_)))
+            .filter(|file| file.channel == *channel && file.root == *root)
+            .filter(|file| Some(&file.id) != except);
+        taken.extend(open.map(|file| file.name.clone()));
+        taken
+    }
+
+    /// A new text file's name from its header (ReportedIssues.md COMP-005): refused when
+    /// another file of its message has it; else the file on disk and its tab take it.
+    fn rename_snippet(&mut self, file: &FileTab, name: &str, ctx: &mut ViewContext<Self>) {
+        let FileRole::Snippet(path) = &file.role else {
+            return;
+        };
+        let Some(view) = self.file_views.get(&file.id).cloned() else {
+            return;
+        };
+        let taken = self.names_taken(&file.channel, &file.root, Some(&file.id), ctx);
+        let result = if crate::attachments::is_taken(name, &taken) {
+            Err(format!("Another file of this message is named {name}."))
+        } else {
+            let renamed = path.with_file_name(name);
+            std::fs::rename(path, &renamed)
+                .map(|()| renamed)
+                .map_err(|error| format!("Couldn't rename the file: {error}"))
+        };
+        if let Ok(renamed) = &result {
+            let renamed = FileTab {
+                name: name.to_owned(),
+                role: FileRole::Snippet(renamed.clone()),
+                ..file.clone()
+            };
+            self.tabs
+                .replace_key(&ChatKey::File(file.clone()), ChatKey::File(renamed.clone()));
+            if self.panel_file.as_ref() == Some(file) {
+                self.panel_file = Some(renamed);
+            }
+            self.after_tabs_change(ctx);
+        }
+        view.update(ctx, |view, ctx| view.renamed(result, ctx));
+    }
+
+    /// The file's tab as it is now (a rename changes it), or `file` as it was opened.
+    fn current_file_tab(&self, file: &FileTab) -> FileTab {
+        self.panel_file
+            .iter()
+            .cloned()
+            .chain(
+                self.tabs
+                    .all_keys()
+                    .into_iter()
+                    .filter_map(|key| key.file().cloned()),
+            )
+            .find(|open| open.id == file.id)
+            .unwrap_or_else(|| file.clone())
+    }
+
+    /// Shows the composer a new text file goes to and runs `update` on its view: its chat's,
+    /// or its thread's (the thread's tab, or else the right panel).
+    fn with_composer(
+        &mut self,
+        file: &FileTab,
+        ctx: &mut ViewContext<Self>,
+        update: impl FnOnce(&mut ChannelView, &mut ViewContext<ChannelView>),
+    ) {
+        if file.root.is_empty() {
+            self.with_chat(file, ctx, update);
+            return;
+        }
+        let key = ChatKey::Thread(file.root.clone());
+        let view = if self.tabs.position(&key).is_some() {
+            self.open_key(key, ctx);
+            self.focused_chat_view()
+        } else {
+            self.open_thread(file.root.clone(), true, ctx);
+            self.thread.clone()
+        };
+        if let Some(view) = view {
+            view.update(ctx, update);
+        }
     }
 
     /// Shows the file's chat and runs `update` on its view (to reach its composer).
@@ -1676,60 +1785,10 @@ impl RootView {
                 ml_file_views::FileView::waiting(path, "Downloading…".to_owned(), ctx)
             })
         };
-        let tab = file.clone();
-        ctx.subscribe_to_view(&view, move |me, _, event, ctx| match event {
-            ml_file_views::FileViewEvent::OpenExternally(path) => {
-                me.open_externally(path.clone(), ctx)
-            }
-            ml_file_views::FileViewEvent::OpenLink(url) => ctx.open_url(url),
-            ml_file_views::FileViewEvent::SendNewVersion { name, text } => match &tab.role {
-                FileRole::Posted => me.send_new_version(&tab, name.clone(), text.clone(), ctx),
-                FileRole::Snippet(path) => {
-                    let path = path.clone();
-                    me.with_chat(&tab, ctx, |view, ctx| {
-                        view.attach_text(name.clone(), text.clone(), ctx)
-                    });
-                    me.close_file_tab(&tab, ctx);
-                    if let Some(dir) = path.parent() {
-                        let _ = std::fs::remove_dir_all(dir);
-                    }
-                }
-                FileRole::Attachment => {
-                    let id = tab.id.clone();
-                    me.with_chat(&tab, ctx, |view, ctx| {
-                        view.replace_attachment(&id, name.clone(), text.clone(), ctx)
-                    });
-                    me.close_file_tab(&tab, ctx);
-                }
-            },
-            ml_file_views::FileViewEvent::EditedChanged => me.on_file_edited(&tab, ctx),
-            ml_file_views::FileViewEvent::OpenInTab => {
-                if me.panel_file.as_ref() == Some(&tab) {
-                    // The tab takes the view as it is (edits included), then the panel closes.
-                    me.open_key(ChatKey::File(tab.clone()), ctx);
-                    me.close_thread(ctx);
-                } else {
-                    // A split pane's: the file moves to a tab of its own (M9 step 9).
-                    let key = ChatKey::File(tab.clone());
-                    if let Some(index) = me.tabs.position(&key)
-                        && me.tabs.move_pane_out(index, &key)
-                    {
-                        me.after_tabs_change(ctx);
-                        me.focus_chat(ctx);
-                    }
-                }
-            }
-            ml_file_views::FileViewEvent::ClosePanel => {
-                if me.panel_file.as_ref() == Some(&tab) {
-                    me.close_thread(ctx);
-                    me.focus_chat(ctx);
-                } else {
-                    me.close_pane_of(&ChatKey::File(tab.clone()), ctx);
-                }
-            }
-            ml_file_views::FileViewEvent::Close => me.close_file(&tab, ctx),
-            ml_file_views::FileViewEvent::Saved(path) => me.show_saved(path.clone(), ctx),
-            ml_file_views::FileViewEvent::SaveFailed(error) => me.show_error(error.clone(), ctx),
+        let opened = file.clone();
+        ctx.subscribe_to_view(&view, move |me, _, event, ctx| {
+            let tab = me.current_file_tab(&opened);
+            me.on_file_view_event(&tab, event, ctx);
         });
         let label = match &file.role {
             FileRole::Posted => "Send as new version",
@@ -1740,11 +1799,77 @@ impl RootView {
         view.update(ctx, |view, ctx| {
             view.set_send_label(Some(label.to_owned()), ctx);
             if snippet {
+                view.set_renamable(true, ctx);
                 view.edit_now(ctx);
             }
         });
         self.file_views.insert(file.id.clone(), view.clone());
         view
+    }
+
+    /// What a file's view asks of the host; `tab` is the file as it is now.
+    fn on_file_view_event(
+        &mut self,
+        tab: &FileTab,
+        event: &ml_file_views::FileViewEvent,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        match event {
+            ml_file_views::FileViewEvent::OpenExternally(path) => {
+                self.open_externally(path.clone(), ctx)
+            }
+            ml_file_views::FileViewEvent::OpenLink(url) => ctx.open_url(url),
+            ml_file_views::FileViewEvent::SendNewVersion { name, text } => match &tab.role {
+                FileRole::Posted => self.send_new_version(tab, name.clone(), text.clone(), ctx),
+                FileRole::Snippet(path) => {
+                    let path = path.clone();
+                    // the composer it was made from (ReportedIssues.md COMP-005)
+                    self.with_composer(tab, ctx, |view, ctx| {
+                        view.attach_text(name.clone(), text.clone(), ctx)
+                    });
+                    self.close_file_tab(tab, ctx);
+                    if let Some(dir) = path.parent() {
+                        let _ = std::fs::remove_dir_all(dir);
+                    }
+                }
+                FileRole::Attachment => {
+                    let id = tab.id.clone();
+                    self.with_chat(tab, ctx, |view, ctx| {
+                        view.replace_attachment(&id, name.clone(), text.clone(), ctx)
+                    });
+                    self.close_file_tab(tab, ctx);
+                }
+            },
+            ml_file_views::FileViewEvent::EditedChanged => self.on_file_edited(tab, ctx),
+            ml_file_views::FileViewEvent::OpenInTab => {
+                if self.panel_file.as_ref() == Some(tab) {
+                    // The tab takes the view as it is (edits included), then the panel closes.
+                    self.open_key(ChatKey::File(tab.clone()), ctx);
+                    self.close_thread(ctx);
+                } else {
+                    // A split pane's: the file moves to a tab of its own (M9 step 9).
+                    let key = ChatKey::File(tab.clone());
+                    if let Some(index) = self.tabs.position(&key)
+                        && self.tabs.move_pane_out(index, &key)
+                    {
+                        self.after_tabs_change(ctx);
+                        self.focus_chat(ctx);
+                    }
+                }
+            }
+            ml_file_views::FileViewEvent::ClosePanel => {
+                if self.panel_file.as_ref() == Some(tab) {
+                    self.close_thread(ctx);
+                    self.focus_chat(ctx);
+                } else {
+                    self.close_pane_of(&ChatKey::File(tab.clone()), ctx);
+                }
+            }
+            ml_file_views::FileViewEvent::Close => self.close_file(tab, ctx),
+            ml_file_views::FileViewEvent::Rename(name) => self.rename_snippet(tab, name, ctx),
+            ml_file_views::FileViewEvent::Saved(path) => self.show_saved(path.clone(), ctx),
+            ml_file_views::FileViewEvent::SaveFailed(error) => self.show_error(error.clone(), ctx),
+        }
     }
 
     /// Shows a thread in the right panel (`focus`: with the keyboard in its composer), or

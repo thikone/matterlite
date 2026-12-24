@@ -518,7 +518,7 @@ None.
 ## COMP-005: Every new text file gets the same name
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 Attaching new text file multiple times should name them unique rather than always naming them `snippet.txt`.
@@ -541,7 +541,31 @@ Attaching new text file multiple times should name them unique rather than alway
 None.
 
 ### Resolution
-Pending.
+- A new text file gets a name no other file of its message has (`unique_name` and `is_taken` in `crates/ml_chat/src/attachments.rs`, used by `RootView::new_snippet` in `crates/ml_chat/src/root_view.rs`).
+  - Names are compared ignoring case, as Windows and macOS file systems do.
+  - The names taken are those of the files attached to the message in a composer, and of the other new text files open for it (`RootView::names_taken`; user decision).
+  - A number freed by a removed file is used again.
+- The name can be changed in the file editor's header while editing, for a new text file only (user decision):
+  - a click on the name, or the Rename button, turns the name into a field with the name selected up to its extension (`FileViewAction::StartRename` in `crates/ml_file_views/src/view.rs`);
+  - Enter renames; Esc or leaving the field cancels;
+  - a name that can't be a file's (empty, `.` or `..`, a path separator, `: * ? " < > |`, a control character, a dot or space at the end) is refused in the header with why (`check_file_name`);
+  - a name another file of the message has is refused by the host with why (`RootView::rename_snippet`);
+  - the file on disk is renamed, and its tab takes the new name with its place, title and panes kept (`ChatTabs::replace_key` in `crates/ml_chat/src/tabs.rs`);
+  - the attachment gets the new name.
+- "Rename tab" still changes only the tab's title, and the header keeps showing the file's name.
+- A new text file now goes back to the composer it was made from (user decision; it went to the chat's composer even when made from a thread's):
+  - `FileTab.root` keeps the thread, and `ChannelEvent::NewSnippet` carries it;
+  - "Attach to message" attaches it there: the thread's tab, or else the thread in the right panel (`RootView::with_composer`);
+  - closing its tab shows that thread's tab first (`ChatTabs::chat_of`, TAB-001).
+- A file view's events now find the file's tab as it is now (`RootView::current_file_tab`), since a rename changes it.
+- Not changed: the highlighting stays the one picked when the file was opened (a `.txt` renamed to `.rs` gets no Rust highlighting until it is opened again).
+- `docs/MatterLite.md` §14.2: the New snippet entry.
+- Tests:
+  - `new_text_files_get_names_no_other_file_of_the_message_has` (`crates/ml_chat/src/attachments_tests.rs`);
+  - `a_new_text_file_is_renamed_in_the_header_while_editing` and `file_names_are_checked_and_selected_up_to_the_extension` (`crates/ml_file_views/src/view_tests.rs`);
+  - `a_renamed_file_keeps_its_tab` and `closing_a_new_text_file_of_a_thread_shows_the_thread` (`crates/ml_chat/src/tabs_tests.rs`).
+- Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+- Not tested: live in the app (the header field, attaching from a thread), and on the Linux VM.
 
 ### Verification
 Pending.
