@@ -8,6 +8,16 @@
 - Only mark issues as Verified after successful acceptance verification.
 - New issues can be added to the list any time by user or agent.
 
+# Issues list
+
+- [CAL-001](#cal-001-calendar-days-not-loaded-look-like-days-without-messages): Calendar days not loaded look like days without messages.
+- [CHAT-001](#chat-001-my-status-on-my-own-messages-stays-away): My status on my own messages stays Away.
+- [COMP-001](#comp-001-the-composer-has-no-right-click-menu): The composer has no right-click menu.
+- [CHAT-002](#chat-002-message-text-cannot-be-selected): Message text cannot be selected.
+- [COMP-002](#comp-002-typing-outside-the-composer-does-not-go-to-the-composer): Typing outside the composer does not go to the composer.
+- [COMP-003](#comp-003-the-composer-has-no-send-button): The composer has no send button.
+- [MAP-001](#map-001-loading-from-mapwrap-leaves-history-between-not-loaded): Loading from MapWrap leaves history between not loaded.
+
 ## UI-001: Example of UI issue
 
 - Reported: 2026-12-24
@@ -29,7 +39,7 @@ Pending.
 ### Verification
 Pending.
 
-## CAL-001: Calendar days older than the loaded history
+## CAL-001: Calendar days not loaded look like days without messages
 
 - Reported: 2026-12-24
 - Status: Open
@@ -43,20 +53,27 @@ Check what happens when not all messages are loaded but calendar shows dates sta
 3. Click a day older than the oldest loaded message.
 
 ### Expected behavior
-To be decided: see Open questions.
+- The Calendar keeps showing the days and months from the chat's creation, so it is clear when the chat started.
+- Days and months with no messages loaded yet look clearly different from days and months without messages, like the "not loaded" blocks in MapWrap.
 
 ### Analysis
 - The Calendar runs from the channel's creation date (`create_at`) to today, as MatterLite-Calendar.md §10 specifies.
 - `CalendarModel` in `crates/ml_chat/src/calendar.rs` takes the earliest of the creation date, the oldest loaded message and today as its first day.
-- The days older than the oldest loaded message are one gap up to the creation date: hatched, "not loaded", with no count or heat.
+- The days older than the oldest loaded message are one gap up to the creation date, with no count or heat.
+- The Calendar marks days not loaded (`day_cell` and `hatch` in `crates/ml_chat/src/calendar_view.rs`), but more weakly than MapWrap does:
+  - Week and Month: a faint fill (the muted colour at 14 %) with a dashed edge, and no stripes.
+  - MapWrap's gap block (`paint` in `crates/ml_chat/src/map_wrap.rs`) has a dashed edge and a stripe every 4 px.
+  - Year: a day not loaded is a square in the muted colour at 30 %, next to the faint squares of loaded days without messages.
+  - All: a month is marked only when none of its days is loaded; a partly loaded month has no mark.
+  - A partly loaded day gets a marked corner and a "+" after its count ("12+").
 - A click on a gap day (`CalendarAction::OpenGap` → `HistoryEvent::ShowGap` → `ChannelView::show_gap_on` in `channel_map.rs`) only scrolls the chat to that gap's "not loaded" row.
 - Nothing is loaded for the clicked day itself.
 - The row of the gap above the newest stretch loads older pages by itself once it is near the viewport (`LOAD_MARGIN` in `channel_view.rs`), so the click can start loading from the newest stretch backwards.
 - `Command::LoadAround` loads around a post, so loading "that date" needs a post of that date first, for example from a server search with `on:YYYY-MM-DD in:<channel>`.
 
 ### Open questions
-- Should the Calendar show the days before the oldest loaded message (as now), or start at the oldest loaded message?
-- On a click on such a day, which of these should happen:
+- Should a partly loaded month at the Year and All levels get a partial mark, as a partly loaded day gets its corner?
+- On a click on a day not loaded, which of these should happen:
   - show the "not loaded" row (as now);
   - load the messages of that day only, leaving gaps on both sides;
   - load everything from the oldest loaded message back to that day (many pages in a long chat)?
@@ -89,12 +106,19 @@ The status on my messages changes to Online as soon as my status changes, withou
 - A `status_change` WebSocket event updates `store.statuses` and gives `StoreDelta::StatusChanged` (`crates/mm_store/src/apply.rs`).
 - A status fetch does the same (`Store::set_statuses` in `crates/mm_store/src/store.rs`).
 - On that delta `ChannelView` rebuilds its rows when the user wrote or reacted to a shown post (`shows_user` in `crates/ml_chat/src/channel_view.rs`).
+- The status is part of each post row's hash in `channel_view.rs`, so a rebuilt row is drawn again when its status changes.
+- The server sends `status_change` only to the user whose status changed (docs/M1.md).
+- So my own status comes from that event, and other users' statuses come from the status poll.
+- The poll (`poll_statuses` in `crates/mm_sync/src/engine.rs`, about every 60 s) asks for my status too.
+- The server sets an automatic Away back to Online only on a new WebSocket connection, a new post (`set_online`, on by default) or a status set by hand (`SetStatusOnline` in `server/channels/app/platform/status.go`).
+- M4's acceptance saw bob's change to Do not disturb arrive live (docs/M4.md), which is the poll path.
+- `timeline_tests.rs` checks only the status read when rows are built (offline until known, none with "availability_status_on_posts" off).
+- No test was found for a status change redrawing messages already shown.
 - Switching chats shows the right status, so the store holds it by then.
 - Either no `StatusChanged` arrives for my own change, or the rebuilt rows are not redrawn.
 - Not reproduced yet.
 
 ### Open questions
-- Do other users' statuses on their messages change while the chat is open?
 - Do the tab bar's account picture and the chat list show Online at the same time as the messages still show Away?
 
 ### Resolution
@@ -239,36 +263,32 @@ Click in the top of not fully loaded chat loads oldest messages and keeps messag
 3. Click the "not loaded" block between the oldest messages and the rest.
 
 ### Expected behavior
-To be decided: see Open questions.
+- A click that loads messages anchors one message at the top of the chat and loads some messages before and after it.
+- Once those messages are shown, the chat stays still: no more loading, and no scrolling on its own.
+- More loads only when the user scrolls to a "not loaded" row again.
 
 ### Analysis
 - MapWrap shows the loaded messages and a block for each gap (`MapModel::gaps` with `GapKind::Older`, `Between` and `Newer` in `crates/ml_chat/src/map_wrap.rs`).
 - A click on a message scrolls the chat to its time (`MapAction::Scrub` → `scroll_to_time` in `channel_map.rs`), and a click on a segment jumps to its first message.
 - A click on a gap block shows its "not loaded" row (`MapAction::Gap` → `show_gap`).
-- The chat loads older pages by itself while the row above the newest stretch (`HoleKind::Older`) is near the viewport (`LOAD_MARGIN` in `channel_view.rs`).
-- A row between two older stretches (`HoleKind::Gap`) waits for its Load button or the history backfill.
-- `Command::LoadOlder` always extends the newest stretch (`load_older` in `crates/mm_sync/src/engine.rs`), not the stretch on screen.
+- The same endless loading after scrolling up to the "not loaded" row was fixed in `22f8007` ("loading older posts no longer runs to the start of the history"):
+  - the list kept the first visible row in place, and that was the "not loaded" row, so each older page went in under it and the row asked for the next page;
+  - since then the list keeps the first visible message or activity row in place (`RowKey::holds_place` in `timeline.rs`, used in `timeline_list.rs`).
+- A click on the gap block gets around that fix, judging by the code (not reproduced yet):
+  - With the newest messages loaded, the newest hole is `HoleKind::Older` (`hole_kind` in `timeline.rs`), even with an older stretch loaded above it.
+  - `show_gap` puts that hole's row 40 px below the top (`HOLE_OFFSET` in `channel_map.rs`), so the first visible message is the newest one of the older stretch, above the hole.
+  - The chat loads older pages by itself while that row is within `LOAD_MARGIN` (4) rows of the viewport (`channel_view.rs`).
+  - `Command::LoadOlder` extends the newest stretch (`load_older` in `crates/mm_sync/src/engine.rs`), so each page goes in below the hole.
+  - The message kept in place is above the hole, so the hole stays in view and asks for the next page.
+- A hole between two older stretches (`HoleKind::Gap`) waits for its Load button (`ChannelAction::LoadGap`, a `LoadAround` of the message below it) or the history backfill.
 - What loaded the oldest messages on the click in step 2 is not confirmed yet.
 
 ### Open questions
-- The second sentence of the description can be read two ways:
-  - it says what happens now, and the self-propelling loading after a click on the block is unwanted;
-  - it says what is wanted: a click on the block fills the gap page after page, as scrolling to the "not loaded" row did.
-- Should a click at the top of MapWrap load the oldest messages at all, or only scroll to the oldest loaded one?
+- Which message is anchored after a click on the gap block: the newest message above the gap, or the oldest below it?
+- How many messages before and after it, for example a page each way?
 
 ### Resolution
 Pending.
 
 ### Verification
 Pending.
-
-# Issues list
-
-- [CAL-001](#cal-001-calendar-days-older-than-the-loaded-history): Calendar days older than the loaded history.
-- [CHAT-001](#chat-001-my-status-on-my-own-messages-stays-away): My status on my own messages stays Away.
-- [COMP-001](#comp-001-the-composer-has-no-right-click-menu): The composer has no right-click menu.
-- [CHAT-002](#chat-002-message-text-cannot-be-selected): Message text cannot be selected.
-- [COMP-002](#comp-002-typing-outside-the-composer-does-not-go-to-the-composer): Typing outside the composer does not go to the composer.
-- [COMP-003](#comp-003-the-composer-has-no-send-button): The composer has no send button.
-- [MAP-001](#map-001-loading-from-mapwrap-leaves-history-between-not-loaded): Loading from MapWrap leaves history between not loaded.
-
