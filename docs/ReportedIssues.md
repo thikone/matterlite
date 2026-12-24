@@ -597,6 +597,11 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
   - Ctrl+S saves the selected messages, as Save as… does;
   - Ctrl+V pastes into the composer, Ctrl+A selects all of the composer's text, and Ctrl+X cuts in the composer, as every key the chat doesn't use goes there (COMP-002).
 - The message's menu shows the current shortcut next to Copy and Save as….
+- The Windows alternatives are separate entries on the Shortcuts page, set on Windows by default:
+  - "Copy (alternative)": Ctrl+Insert;
+  - "Paste (alternative)": Shift+Insert;
+  - "Cut (alternative)": Shift+Delete.
+- They work wherever their main shortcut does: on selected messages (copy), in every text field and the file view (COMP-001), and in the composer from the chat (COMP-002).
 - Selecting every message is done by scrolling to the top and Shift+clicking the oldest message.
 
 ### Analysis
@@ -606,11 +611,10 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
 - Esc in a chat marks it read today (`ChannelAction::MarkRead`, bound to `escape` in `crates/ml_chat/src/channel_view.rs`).
 - Ctrl+S is bound only in the file view while editing (`file_viewer:save_as`, Save a copy), so it is free in a chat.
 - A shortcut has one key sequence and one user override (`EditableBinding`'s `trigger` and `custom_trigger` in `crates/warpui_core/src/keymap.rs`; `Trigger::Keystrokes` is a chord such as Ctrl+K Ctrl+S, not a list of alternatives).
-- So an alternative copy shortcut needs either a second binding of its own or a second trigger on a binding.
+- So each alternative is a binding of its own, with the same action as its main shortcut.
 
 ### Open questions
-- An alternative shortcut: a second binding of its own on the Shortcuts page ("Copy (alternative)"), or a second key on each binding?
-- Do the other Windows alternatives come too: Shift+Insert to paste and Shift+Delete to cut?
+None.
 
 ### Resolution
 Pending.
