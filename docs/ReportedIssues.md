@@ -614,7 +614,7 @@ Pending.
 ## CHAT-003: Hovering other messages while a menu is open moves the menu
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 Messages have actions bar that is shown on mouse hover on right most side. Some actions open popup menu. While such popup menu is open showing actions bar for other messages on mouse hover does not make sense and only makes popup menu jump as anchor changes or something.
@@ -639,7 +639,15 @@ Messages have actions bar that is shown on mouse hover on right most side. Some 
 None.
 
 ### Resolution
-Pending.
+- While a message's menu or emoji picker is open, only that message shows its action bar and hover background; other messages show neither when hovered (`shows_actions` in `crates/ml_chat/src/post_menu.rs`, used for each post row in `crates/ml_chat/src/channel_view.rs`).
+- So no other action bar draws the More or React button whose saved position the open menu or picker is placed at, and it stays where it opened.
+- This covers the menu from More and from a right-click, and the picker from React, from the `+` chip and from the menu.
+- Once the menu or picker closes, the message under the pointer shows its action bar again.
+- Other places checked: the History pane's menus are placed at fixed buttons, not per row, and no other list uses the post action bar.
+- The rule is per chat view: a menu open in the chat doesn't hide the action bars in the right panel's thread, which saves its positions under ids of its own.
+- Test: `only_the_post_with_the_open_menu_or_picker_shows_its_toolbar` (`crates/ml_chat/src/post_menu_tests.rs`).
+- Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+- Not tested: live in the app, and on the Linux VM.
 
 ### Verification
 Pending.

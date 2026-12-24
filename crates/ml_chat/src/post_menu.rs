@@ -498,6 +498,22 @@ pub struct ToolbarState {
     pub quick: Vec<(String, Box<dyn Element>)>,
 }
 
+/// Whether a post shows its toolbar and hover background: its own menu or emoji picker is
+/// open, or it is hovered while no other post's is (ReportedIssues.md CHAT-003: every toolbar
+/// saves its More and React buttons under one position, so another post's toolbar moved the
+/// open menu or picker to its own buttons).
+pub fn shows_actions(
+    post: &PostId,
+    hovered: bool,
+    menu: Option<&PostId>,
+    picker: Option<&PostId>,
+) -> bool {
+    if menu.is_none() && picker.is_none() {
+        return hovered;
+    }
+    menu == Some(post) || picker == Some(post)
+}
+
 /// The toolbar of a post: icon buttons in a small card.
 pub fn render_toolbar<A: Action + Clone>(
     host: PostMenuHost<A>,

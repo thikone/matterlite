@@ -70,7 +70,7 @@ use ml_workspace::icon_button_with_color;
 
 use crate::post_menu::{
     PickerAnchor, PostAction, PostMenu, PostMenuHost, PostMenuItem, ToolbarState, ToolbarStates,
-    render_toolbar,
+    render_toolbar, shows_actions,
 };
 use crate::session::{Session, SessionEvent};
 use crate::tabs::ChatKey;
@@ -3008,6 +3008,7 @@ fn render_row_content(
             let flashing = state.flash.as_ref() == Some(&id);
             let menu_open = state.menu.as_ref() == Some(&id);
             let picker_open = state.picker.as_ref() == Some(&id);
+            let (menu, picker) = (state.menu.as_ref(), state.picker.as_ref());
             let editing = state
                 .editing
                 .as_ref()
@@ -3018,7 +3019,8 @@ fn render_row_content(
             let menu_id = id.clone();
             let posts = shared.posts;
             Hoverable::new(mouse_state, |mouse| {
-                let highlighted = has_actions && (mouse.is_hovered() || menu_open || picker_open);
+                let highlighted =
+                    has_actions && shows_actions(&id, mouse.is_hovered(), menu, picker);
                 let mut post =
                     Container::new(render_post(shared, style, data, editing, appearance));
                 if flashing {

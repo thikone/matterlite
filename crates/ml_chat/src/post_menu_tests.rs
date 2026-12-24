@@ -84,3 +84,17 @@ fn add_reaction_follows_the_emoji_picker() {
     };
     assert_eq!(labels(no_picker, 0), [vec!["Reply"]]);
 }
+
+#[test]
+fn only_the_post_with_the_open_menu_or_picker_shows_its_toolbar() {
+    // ReportedIssues.md CHAT-003: hovering other posts moved the open menu
+    let (a, b) = (PostId::from("a"), PostId::from("b"));
+    // nothing open: the hovered post
+    assert!(shows_actions(&a, true, None, None));
+    assert!(!shows_actions(&a, false, None, None));
+    // a's menu or picker open: a, hovered or not, and never b
+    for (menu, picker) in [(Some(&a), None), (None, Some(&a))] {
+        assert!(shows_actions(&a, false, menu, picker));
+        assert!(!shows_actions(&b, true, menu, picker));
+    }
+}
