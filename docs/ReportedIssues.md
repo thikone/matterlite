@@ -169,7 +169,7 @@ No popup menu in composer to paste or copy anything.
 - Each item appears only when it can be done:
   - Cut and Copy only with text selected (Cut only where the text can be edited);
   - Paste only with text to paste, where the text can be edited;
-  - Select all only with text to select.
+  - Select all always, even when there is no text to select.
 - The menu is in every text field, and in a file tab or the right panel's file view, while viewing or editing the file.
 
 ### Analysis
@@ -181,7 +181,7 @@ No popup menu in composer to paste or copy anything.
 - Paste can check for text with `ctx.clipboard().read()`, as `EditorView`'s paste does.
 
 ### Open questions
-- With nothing to show (no text and nothing to paste), should a right-click open no menu at all?
+None.
 
 ### Resolution
 Pending.
@@ -204,6 +204,8 @@ Selecting text of a message is not implemented.
 ### Expected behavior
 - A drag selects text within one message only, and Ctrl+C copies it.
 - The message's menu (the post menu, from More or a right-click) gets Copy HTML and Copy Markdown next to Copy text, and Save as text, HTML or Markdown.
+- Copy text copies the text as shown, not the Markdown as today.
+- Saving is one "Save as…" item, with the format chosen in the save dialog where the system allows it.
 - With text selected in the message, every copy and save item takes only the selected text, in its format.
 - Without a selection, they take the whole message.
 - Select all selects the message's text.
@@ -216,10 +218,10 @@ Selecting text of a message is not implemented.
 - The save dialog exists: `FileView::save_as` uses `open_save_file_picker`.
 - A right-click on a message opens the post menu today, so the two menus have to be told apart or joined.
 - CHAT-004 wants the same copy and save formats for selected messages.
+- WarpUI's save dialog takes a default file name and folder only (`SaveFilePickerConfiguration` in `crates/warpui_core/src/platform/file_picker.rs`), so a format choice needs file type filters added to it on each platform.
 
 ### Open questions
-- "Copy text" copies the message's Markdown today: does it become the text as shown, now that Copy Markdown is there?
-- Saving: one "Save as…" item with the format chosen in the save dialog, or one item per format?
+- Where the save dialog can't offer the formats, is the format taken from the extension typed (`.txt`, `.html`, `.md`)?
 
 ### Resolution
 Pending.
@@ -241,17 +243,22 @@ Move back to composer on typing text automatically and don't miss first typed ch
 3. Type a letter.
 
 ### Expected behavior
-The composer takes the focus and gets every typed character, the first one included.
+- Typing while the chat has the focus goes to the composer: the character is typed at the composer's last cursor position, and the composer takes the focus.
+- No typed character is lost, the first one included.
+- Typing elsewhere (other panes, text fields) is not redirected.
+- While a menu is open, typing is not redirected.
+- After a click on MapWrap, typing is redirected too.
 
 ### Analysis
 - `ChannelView` (`crates/ml_chat/src/channel_view.rs`) has no handler that passes typed characters (`Event::TypedCharacters`) on to the composer.
 - The webapp does this in `shouldFocusMainTextbox` (`webapp/channels/src/utils/post_utils.ts`), called on every key press by `use_textbox_focus.tsx`.
 - It moves the focus for a single printable key without Ctrl, Alt or Cmd, and for Ctrl+V.
 - It keeps the focus where it is in inputs, text areas and editable text, and for Space on a button or link.
+- A left click anywhere in the chat's column, MapWrap included, focuses the chat view itself (`ChannelAction::Focus` sets `focus_timeline`), so the composer loses the keyboard.
+- Otherwise a focused `ChannelView` passes the focus on to the composer (`on_focus`).
 
 ### Open questions
-- Only while the focus is in the chat, or anywhere except text fields and views with their own letter keys (the Calendar, MapWrap, lists)?
-- Should Ctrl+V paste into the composer from outside it, as in the webapp?
+- Should Ctrl+V while the chat has the focus paste into the composer, as in the webapp?
 
 ### Resolution
 Pending.
@@ -272,16 +279,22 @@ Add send button.
 2. Look at the composer.
 
 ### Expected behavior
-A button in the composer sends the message, as Enter does.
+- A send button in the composer sends the message, as Enter does, and is disabled while there is nothing to send.
+- The composer also gets an emoji picker button, and a Show Formatting / Hide Formatting button, as in the Mattermost desktop app.
 
 ### Analysis
 - The composer's row (`ComposerView::render` in `crates/ml_chat/src/composer_view.rs`) holds the editor, the Vim badge, and the snippet and attach buttons.
 - A send button would go after the attach button.
 - The webapp's is `webapp/channels/src/components/advanced_text_editor/send_button/send_button.tsx`.
+- The webapp's emoji button opens its picker (`use_editor_emoji_picker.tsx`), shortcut Ctrl+Alt+E (`msgShowEmojiPicker`).
+- Show Formatting / Hide Formatting (`toggle_formatting_bar.tsx`) shows or hides the formatting bar (`formatting_bar/`: bold, italic, strike, heading, link, code, quote, bulleted and numbered list), shortcut Ctrl+Alt+T.
+- The webapp keeps the bar hidden or shown per composer kind (post, comment, edit) in the `advanced_text_editor` preference category.
+- MatterLite's emoji picker (`EmojiPickerView` in `crates/ml_chat/src/emoji_picker.rs`) is used for reactions only, and the composer has no formatting keys or bar.
 
 ### Open questions
-- Disabled while there is nothing to send?
-- The same button for an edit in place (Save)?
+- Does the send button act as Save while a message is being edited?
+- Does MatterLite save the formatting bar's state in the webapp's `advanced_text_editor` preference, so both apps share it, or locally?
+- Do the formatting buttons follow the webapp's set, and do they get the webapp's shortcuts (Ctrl+B, Ctrl+I, …)?
 
 ### Resolution
 Pending.
@@ -418,7 +431,7 @@ Closing tab with attached file opens next tab on the left instead of going back 
 
 ### Expected behavior
 - Closing a file tab shows the chat the file belongs to, when its tab is open.
-- Otherwise the most recently used tab is shown, not the tab next to it.
+- Otherwise, and on closing any other tab, the most recently used tab is shown, not the tab next to it.
 
 ### Analysis
 - `ChatTabs::close` (`crates/ml_chat/src/tabs.rs`) makes the tab now at the closed tab's place active: the right neighbour, or the left one when the closed tab was the last.
@@ -427,7 +440,7 @@ Closing tab with attached file opens next tab on the left instead of going back 
 - The tabs keep a most-recently-used order (`used`) for Ctrl+Tab.
 
 ### Open questions
-- Closing any other tab, a chat tab included, shows the tab next to it today: should that become the most recently used tab too?
+None.
 
 ### Resolution
 Pending.
@@ -449,14 +462,15 @@ Attaching new text file multiple times should name them unique rather than alway
 3. Do it again.
 
 ### Expected behavior
-- Each new text file gets a name of its own: `snippet.txt`, `snippet-2.txt`, `snippet-3.txt`, and so on.
+- Each new text file gets a name not used by the other files attached to the same message: `snippet.txt`, `snippet-2.txt`, `snippet-3.txt`, and so on.
+- The file can be renamed while its editor is open.
 
 ### Analysis
 - `RootView::new_snippet` (`crates/ml_chat/src/root_view.rs`) writes each new file to `snippets/<time in ms>/snippet.txt` in the account's folder, and names its tab "snippet.txt".
 - The folders keep the files apart on disk, but the names are all the same.
 
 ### Open questions
-- Unique among what: the files attached to the draft, the open tabs, or every snippet kept on disk for the account?
+- How is it renamed: by a click on the name in the file view's header, from the tab's menu (its "Rename tab" changes only the tab's title today), or both?
 
 ### Resolution
 Pending.
@@ -477,9 +491,11 @@ Buttons should have tooltips with short description and assosiated keyboard shor
 2. Hover the buttons: Discard changes, Send as new version, Save as…, Open with app.
 
 ### Expected behavior
-- Every button shows a tooltip after the pointer rests on it for 2 seconds.
-- The tooltip says what happens on a click, and shows the button's shortcut if it has one.
-- Every button's action can be given a keyboard shortcut.
+- Every action button shows a tooltip after the pointer rests on it for a delay, 2000 ms by default.
+- The delay is a setting on the Appearance page, and 0 turns these tooltips off.
+- The tooltips are there to show a new user what a button does and its shortcut: the tooltip says what happens on a click, and shows the shortcut if it has one.
+- Every action button can be given a keyboard shortcut.
+- Other tooltips stay as they are, and the tab tooltips keep their 700 ms.
 
 ### Analysis
 - The file view's text buttons (`button` in `FileView::render`, `crates/ml_file_views/src/view.rs`) have no tooltip; only the right panel's icon buttons have one.
@@ -492,7 +508,7 @@ Buttons should have tooltips with short description and assosiated keyboard shor
 - A shortcut for every button means an action with a name and a description for each, an `EditableBinding` like the other shortcuts (M9 step 5), so it shows on the Shortcuts page.
 
 ### Open questions
-- Do the tab tooltips move from 700 ms to 2 seconds as well?
+- Which buttons count as action buttons: every button that does something on a click (the composer's, the file view's, the tool panel's, the chat header's, dialogs' buttons), or a list?
 
 ### Resolution
 Pending.
@@ -555,6 +571,7 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
 - Each copied or saved message carries its author, date and time.
 - With more than one message selected, a right-click opens a menu with only the copy and save items: Copy, Copy as HTML, Copy as Markdown, and saving as plain text, HTML or Markdown.
 - With one message selected, a right-click opens the post menu, which has the same copy and save items (CHAT-002).
+- A plain click on a message or Esc clears the selection; switching tabs keeps it.
 
 ### Analysis
 - The chat has no message selection.
@@ -562,7 +579,7 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
 - CHAT-002 asks for the same copy and save formats for the text of one message; the two can share the formats and the save dialog.
 
 ### Open questions
-- What clears the selection: a plain click on a message, Esc, switching chats?
+None.
 
 ### Resolution
 Pending.
