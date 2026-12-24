@@ -4,6 +4,7 @@
 
 pub mod browser;
 pub mod fonts;
+pub mod idle;
 pub mod platform;
 pub mod rendering;
 pub mod windowing;

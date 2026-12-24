@@ -6,6 +6,7 @@
 mod a11y;
 mod account_form;
 pub mod account_theme;
+mod activity;
 mod activity_pane;
 mod attachments;
 mod bookmarks;
@@ -79,6 +80,7 @@ pub fn init(app: &mut warpui::AppContext) {
     app.add_singleton_model(|ctx| {
         let mut session = Session::new(warp_core::paths::servers_dir());
         session.watch_settings(ctx);
+        session.watch_activity(ctx);
         session
     });
     app.add_singleton_model(account_theme::AccountThemeFollower::new);

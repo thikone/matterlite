@@ -157,6 +157,7 @@ pub enum SettingKey {
     CursorType,
     CursorBlink,
     MaxOpenTabs,
+    AwayAfter,
     // Tabs (M9 step 8b).
     NewTabPlacement,
     TabCloseButton,
@@ -496,6 +497,31 @@ const WEEKENDS: [(Weekends, &str); 3] = [
     (Weekends::Narrow, "Narrow"),
 ];
 pub const MAX_OPEN_TABS: (usize, usize) = (1, 50);
+/// The idle seconds after which activity is no longer reported (ReportedIssues.md CHAT-001).
+pub const AWAY_AFTER_SECS: (usize, usize) = (10, 3600);
+
+/// The idle time after which activity is no longer reported, its setting clamped.
+pub fn away_after(app: &AppContext) -> std::time::Duration {
+    let secs = *ChatSettings::as_ref(app).away_after_secs.value();
+    std::time::Duration::from_secs(secs.clamp(AWAY_AFTER_SECS.0, AWAY_AFTER_SECS.1) as u64)
+}
+
+/// The next idle time up or down: by 10 s below a minute, by 30 s up to 5 minutes, then by
+/// a minute.
+fn away_after_step(secs: usize, up: bool) -> usize {
+    let step = |secs: usize| match secs {
+        0..60 => 10,
+        60..300 => 30,
+        _ => 60,
+    };
+    let secs = secs.clamp(AWAY_AFTER_SECS.0, AWAY_AFTER_SECS.1);
+    let next = if up {
+        secs + step(secs)
+    } else {
+        secs.saturating_sub(step(secs - 1))
+    };
+    next.clamp(AWAY_AFTER_SECS.0, AWAY_AFTER_SECS.1)
+}
 const NEW_TAB_PLACEMENTS: [(NewTabPlacement, &str); 2] = [
     (NewTabPlacement::AfterCurrentTab, "After the current tab"),
     (NewTabPlacement::AfterAllTabs, "After all tabs"),
@@ -516,46 +542,62 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
         SettingsPage::Chats => {
             let chats = ChatSettings::as_ref(app);
             let tabs = TabSettings::as_ref(app);
-            vec![Section {
-                title: "Tabs",
-                rows: vec![
-                    row(
-                        SettingKey::MaxOpenTabs,
-                        "Open chat tabs",
-                        "chats.max_open_tabs",
+            vec![
+                Section {
+                    title: "Tabs",
+                    rows: vec![
+                        row(
+                            SettingKey::MaxOpenTabs,
+                            "Open chat tabs",
+                            "chats.max_open_tabs",
+                            Control::Number {
+                                value: *chats.max_open_tabs.value(),
+                                min: MAX_OPEN_TABS.0,
+                                max: MAX_OPEN_TABS.1,
+                                step: 1,
+                            },
+                        ),
+                        row(
+                            SettingKey::NewTabPlacement,
+                            "New tabs",
+                            "tabs.new_tab_placement",
+                            choice(&NEW_TAB_PLACEMENTS, tabs.new_tab_placement.value()),
+                        ),
+                        row(
+                            SettingKey::TabCloseButton,
+                            "Close button",
+                            "tabs.close_button_position",
+                            choice(&CLOSE_BUTTON_SIDES, tabs.close_button_position.value()),
+                        ),
+                        row(
+                            SettingKey::TabIndicators,
+                            "Unread marks on tabs",
+                            "tabs.show_indicators",
+                            Control::Toggle(*tabs.show_indicators.value()),
+                        ),
+                        row(
+                            SettingKey::CtrlTab,
+                            "Ctrl+Tab",
+                            "tabs.ctrl_tab",
+                            choice(&CTRL_TAB, tabs.ctrl_tab.value()),
+                        ),
+                    ],
+                },
+                Section {
+                    title: "Status",
+                    rows: vec![row(
+                        SettingKey::AwayAfter,
+                        "Seconds idle before activity stops",
+                        "status.away_after_secs",
                         Control::Number {
-                            value: *chats.max_open_tabs.value(),
-                            min: MAX_OPEN_TABS.0,
-                            max: MAX_OPEN_TABS.1,
-                            step: 1,
+                            value: away_after(app).as_secs() as usize,
+                            min: AWAY_AFTER_SECS.0,
+                            max: AWAY_AFTER_SECS.1,
+                            step: 10,
                         },
-                    ),
-                    row(
-                        SettingKey::NewTabPlacement,
-                        "New tabs",
-                        "tabs.new_tab_placement",
-                        choice(&NEW_TAB_PLACEMENTS, tabs.new_tab_placement.value()),
-                    ),
-                    row(
-                        SettingKey::TabCloseButton,
-                        "Close button",
-                        "tabs.close_button_position",
-                        choice(&CLOSE_BUTTON_SIDES, tabs.close_button_position.value()),
-                    ),
-                    row(
-                        SettingKey::TabIndicators,
-                        "Unread marks on tabs",
-                        "tabs.show_indicators",
-                        Control::Toggle(*tabs.show_indicators.value()),
-                    ),
-                    row(
-                        SettingKey::CtrlTab,
-                        "Ctrl+Tab",
-                        "tabs.ctrl_tab",
-                        choice(&CTRL_TAB, tabs.ctrl_tab.value()),
-                    ),
-                ],
-            }]
+                    )],
+                },
+            ]
         }
         SettingsPage::Notifications => {
             let chats = ChatSettings::as_ref(app);
@@ -1313,6 +1355,10 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
                 max_open_tabs,
                 stepped(value, up, 1, MAX_OPEN_TABS)
             );
+        }
+        (SettingKey::AwayAfter, Change::Step(up)) => {
+            let secs = *ChatSettings::as_ref(app).away_after_secs.value();
+            set!(ChatSettings, away_after_secs, away_after_step(secs, up));
         }
         (SettingKey::NewTabPlacement, Change::Choose(index)) => {
             if let Some((value, _)) = NEW_TAB_PLACEMENTS.get(index) {

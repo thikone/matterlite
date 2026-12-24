@@ -420,3 +420,49 @@ fn chats_set_on_their_own_are_listed_and_any_chat_is_found_by_name() {
         assert_eq!(found[0].key, SettingKey::ChatMode(0));
     });
 }
+
+#[test]
+fn the_idle_time_before_activity_stops_is_on_the_chats_page() {
+    // ReportedIssues.md CHAT-001: the end of the Chats page, in a section "Status"
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        let sections = app.read(|app| page_sections(SettingsPage::Chats, "", app));
+        let last = sections.last().unwrap();
+        assert_eq!(last.title, "Status");
+        assert_eq!(last.rows[0].key, SettingKey::AwayAfter);
+        let secs =
+            |app: &App| match find_row(app, SettingsPage::Chats, SettingKey::AwayAfter).control {
+                Control::Number { value, .. } => value,
+                control => panic!("{control:?}"),
+            };
+        assert_eq!(secs(&app), 60);
+        app.update(|app| apply(SettingKey::AwayAfter, Change::Step(true), app));
+        assert_eq!(secs(&app), 90);
+        for _ in 0..200 {
+            app.update(|app| apply(SettingKey::AwayAfter, Change::Step(true), app));
+        }
+        assert_eq!(secs(&app), AWAY_AFTER_SECS.1);
+        for _ in 0..200 {
+            app.update(|app| apply(SettingKey::AwayAfter, Change::Step(false), app));
+        }
+        assert_eq!(secs(&app), AWAY_AFTER_SECS.0);
+    });
+}
+
+#[test]
+fn the_idle_time_steps_by_more_as_it_grows() {
+    let ups: Vec<usize> = std::iter::successors(Some(10), |&secs| {
+        Some(away_after_step(secs, true)).filter(|&next| next != secs)
+    })
+    .collect();
+    assert_eq!(&ups[..8], [10, 20, 30, 40, 50, 60, 90, 120]);
+    assert!(ups.contains(&300) && ups.contains(&360) && ups.ends_with(&[3600]));
+    // down retraces the same values
+    assert_eq!(away_after_step(360, false), 300);
+    assert_eq!(away_after_step(300, false), 270);
+    assert_eq!(away_after_step(60, false), 50);
+    assert_eq!(away_after_step(10, false), 10);
+    // a value from settings.toml outside the range is clamped
+    assert_eq!(away_after_step(5, true), 20);
+}

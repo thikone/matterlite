@@ -525,6 +525,8 @@ Protocol details: `WebApp §3–§7`.
   PostEdited(Post), … , Unknown{event, data} }`, doing the **second JSON parse** of string
   fields here (WebApp §7.7).
 - Outgoing: `user_typing`, `presence`, `user_update_active_status`, `get_statuses_by_ids`.
+  `user_update_active_status` only ever says "active", from the system's idle time, as the
+  Desktop App does (`warpui::idle`, `ml_chat::activity`; ReportedIssues.md CHAT-001).
 - Treat OS sleep/resume and network changes as reasons to reconnect immediately
   (reset backoff).
 

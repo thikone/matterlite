@@ -545,6 +545,8 @@ pub struct Session {
     storage: Option<(String, mm_cache::StorageUsage)>,
     /// The Security page's data, by account (M9 step 7d).
     security: Option<(String, Security)>,
+    /// When to tell the servers I'm active (ReportedIssues.md CHAT-001).
+    activity: crate::activity::ActivityReporter,
 }
 
 /// What the Security page shows of an account (M9 step 7d), as the engine last reported it.
@@ -576,7 +578,29 @@ impl Session {
             focus: HashMap::new(),
             storage: None,
             security: None,
+            activity: Default::default(),
         }
+    }
+
+    /// Reads the idle time every second and tells every signed-in account's server I'm
+    /// active when the reporter says so (call once, from the singleton's constructor).
+    pub fn watch_activity(&mut self, ctx: &mut ModelContext<Self>) {
+        let _ = ctx.spawn(
+            async {
+                warpui::r#async::Timer::after(crate::activity::CHECK_EVERY).await;
+                // off the main thread: it may wait for a D-Bus call on Linux
+                warpui::idle::idle_time()
+            },
+            |me, idle, ctx| {
+                let away_after = crate::settings_pages::away_after(ctx);
+                if me.activity.check(idle, away_after, Instant::now()) {
+                    for active in &me.running {
+                        active.engine.send(Command::ReportActive);
+                    }
+                }
+                me.watch_activity(ctx);
+            },
+        );
     }
 
     /// The shown account's Security page data ([`Session::load_security`]).

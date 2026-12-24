@@ -53,6 +53,14 @@ define_settings_group!(ChatSettings, settings: [
         toml_path: "chats.max_open_tabs",
         description: "How many unpinned chat tabs stay open; opening another closes the least recently used one.",
     },
+    away_after_secs: AwayAfterSecs {
+        type: usize,
+        default: 60,
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "status.away_after_secs",
+        description: "Seconds without input on the computer after which MatterLite stops telling your servers you're active (10 to 3600). They set you Away after their own timeout; your first input after that sets you Online again.",
+    },
     desktop_notifications: DesktopNotifications {
         type: bool,
         default: true,

@@ -1076,6 +1076,18 @@ impl EventLoop {
 
     /// Handles a [`winit::event::WindowEvent`].
     fn handle_window_event(&mut self, window_id: winit::window::WindowId, evt: WindowEvent) {
+        // MatterLite: the idle time where the system's can't be read (ReportedIssues.md CHAT-001)
+        if matches!(
+            evt,
+            WindowEvent::KeyboardInput { .. }
+                | WindowEvent::CursorMoved { .. }
+                | WindowEvent::MouseInput { .. }
+                | WindowEvent::MouseWheel { .. }
+                | WindowEvent::Touch(_)
+                | WindowEvent::Ime(_)
+        ) {
+            crate::idle::note_input();
+        }
         let Some(event) = self.convert_window_event(window_id, evt) else {
             return;
         };

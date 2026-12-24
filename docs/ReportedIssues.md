@@ -113,7 +113,7 @@ Pending.
 ## CHAT-001: My status on my own messages stays Away
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 My status is not updated on my messages - have to go to another chat and back to make them change to online after being away.
@@ -165,7 +165,29 @@ My status is not updated on my messages - have to go to another chat and back to
 None.
 
 ### Resolution
-Pending.
+- MatterLite now tells the server the user is active, as the Desktop App does: `Command::ReportActive` sends `user_update_active_status` with `user_is_active: true, manual: false` over the WebSocket (`crates/mm_sync/src/engine.rs`); the server sets an automatic Away back to Online and sends `status_change`, which redraws my messages (`StoreDelta::StatusChanged`).
+- The idle time is read every second, off the main thread (`Session::watch_activity` in `crates/ml_chat/src/session.rs`).
+- `ActivityReporter` (`crates/ml_chat/src/activity.rs`) decides when to report, as the Desktop App's `UserActivityMonitor`:
+  - less idle time than the setting counts as active;
+  - activity is reported at once when the user is back, then at most every 60 s;
+  - inactivity is never reported; the server sets Away after its `UserStatusAwayTimeout` (5 minutes by default) without a report.
+- Every signed-in account is told (user decision).
+- The idle time is the system's, so input in any app counts (user decision; `crates/warpui/src/idle.rs`, new):
+  - Windows: `GetLastInputInfo` (the `windows` feature `Win32_UI_Input_KeyboardAndMouse` added to `crates/warpui/Cargo.toml`);
+  - macOS: `CGEventSourceSecondsSinceLastEventType`;
+  - Linux on X11: the XScreenSaver extension, `libXss` loaded at run time with `x11-dl`;
+  - Linux on Wayland under GNOME: Mutter's `org.gnome.Mutter.IdleMonitor` `GetIdletime` over D-Bus (`zbus`).
+  - Elsewhere, input in MatterLite's own windows, which the event loop notes (`idle::note_input` in `crates/warpui/src/windowing/winit/event_loop/mod.rs`).
+  - Deviation: KDE on Wayland isn't read, since its `org.freedesktop.ScreenSaver` `GetSessionIdleTime` answers NotSupported there (kscreenlocker `interface.cpp`); it uses MatterLite's own input.
+- The setting is `status.away_after_secs`, 60 by default, 10 to 3600, on the Chats page in a new last section "Status" ("Seconds idle before activity stops"; `crates/ml_chat/src/settings.rs`, `crates/ml_chat/src/settings_pages.rs`).
+  - The page's number control has − and + buttons only, so it steps by 10 s below a minute, by 30 s up to 5 minutes, then by a minute (`away_after_step`); a value in `settings.toml` outside the range is clamped.
+- `docs/MatterLite.md` §7.2: the outgoing `user_update_active_status`.
+- Tests:
+  - `activity_is_reported_on_return_and_then_once_a_minute` (`crates/ml_chat/src/activity_tests.rs`);
+  - `the_idle_time_before_activity_stops_is_on_the_chats_page` and `the_idle_time_steps_by_more_as_it_grows` (`crates/ml_chat/src/settings_pages_tests.rs`);
+  - `input_in_the_app_resets_its_idle_time` and, on Windows and macOS, `the_system_idle_time_can_be_read` (`crates/warpui/src/idle_tests.rs`).
+- Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows (the system idle time read); `cargo clippy -D warnings` and the `warpui` and `ml_chat` tests on the Linux VM, the idle time read from GNOME's Mutter over the VM's Wayland session bus.
+- Not tested: live against a server (Away needs 5 minutes without input), X11's XScreenSaver, and macOS (not built).
 
 ### Verification
 Pending.

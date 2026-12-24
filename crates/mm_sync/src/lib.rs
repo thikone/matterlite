@@ -499,6 +499,10 @@ pub enum Command {
         message: String,
         files: Vec<mm_model::FileInfo>,
     },
+    /// Tells the server I'm at the computer (WebSocket `user_update_active_status`, as the
+    /// Desktop App does): it sets me Online again after an automatic Away. Dropped while
+    /// offline (ReportedIssues.md CHAT-001).
+    ReportActive,
     /// Tells the server I'm typing (WebSocket `user_typing`); the caller throttles it to
     /// `TimeBetweenUserTypingUpdatesMilliseconds`. Dropped while offline.
     Typing {

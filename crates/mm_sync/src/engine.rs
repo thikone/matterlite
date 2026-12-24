@@ -1913,6 +1913,16 @@ impl Engine {
                     });
                 }
             }
+            Command::ReportActive => {
+                if self.online
+                    && let Some(ws) = &self.ws
+                {
+                    ws.send(mm_model::ws::ClientAction::UserUpdateActiveStatus {
+                        user_is_active: true,
+                        manual: false,
+                    });
+                }
+            }
             Command::SavePreferences(preferences) => self.save_preferences(preferences).await,
             Command::SetNotifyProps(props) => self.set_notify_props(props).await,
             Command::PatchProfile(patch) => {
