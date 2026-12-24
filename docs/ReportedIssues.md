@@ -55,6 +55,7 @@ Check what happens when not all messages are loaded but calendar shows dates sta
 ### Expected behavior
 - The Calendar keeps showing the days and months from the chat's creation, so it is clear when the chat started.
 - Days and months with no messages loaded yet look clearly different from days and months without messages, like the "not loaded" blocks in MapWrap.
+- A partly loaded month is split by a diagonal from its bottom left corner to its top right corner: one half shows its heat, the other half the "not loaded" mark.
 
 ### Analysis
 - The Calendar runs from the channel's creation date (`create_at`) to today, as MatterLite-Calendar.md §10 specifies.
@@ -72,7 +73,8 @@ Check what happens when not all messages are loaded but calendar shows dates sta
 - `Command::LoadAround` loads around a post, so loading "that date" needs a post of that date first, for example from a server search with `on:YYYY-MM-DD in:<channel>`.
 
 ### Open questions
-- Should a partly loaded month at the Year and All levels get a partial mark, as a partly loaded day gets its corner?
+- Which half of a partly loaded month shows the heat: the top left or the bottom right?
+- Should a partly loaded day be split the same way, in place of its marked corner?
 - On a click on a day not loaded, which of these should happen:
   - show the "not loaded" row (as now);
   - load the messages of that day only, leaving gaps on both sides;
@@ -99,7 +101,8 @@ My status is not updated on my messages - have to go to another chat and back to
 4. Look at the status on my pictures in the chat.
 
 ### Expected behavior
-The status on my messages changes to Online as soon as my status changes, without switching chats.
+- As in the webapp, my status goes back to Online within about a second of moving the mouse or typing after being Away.
+- The status on my messages changes with it, without switching chats.
 
 ### Analysis
 - A post's status comes from `store.statuses` when the chat's rows are built (`Author.presence` in `crates/ml_chat/src/timeline.rs`).
@@ -112,6 +115,16 @@ The status on my messages changes to Online as soon as my status changes, withou
 - The poll (`poll_statuses` in `crates/mm_sync/src/engine.rs`, about every 60 s) asks for my status too.
 - The server sets an automatic Away back to Online only on a new WebSocket connection, a new post (`set_online`, on by default) or a status set by hand (`SetStatusOnline` in `server/channels/app/platform/status.go`).
 - M4's acceptance saw bob's change to Do not disturb arrive live (docs/M4.md), which is the poll path.
+- The webapp tells the server about activity:
+  - The Desktop App reports activity (`DesktopApp.onUserActivityUpdate`), and the webapp sends `user_update_active_status` with `user_is_active` over the WebSocket.
+  - The code is `updateActiveStatus` in `webapp/channels/src/components/logged_in/logged_in.tsx` and `userUpdateActiveStatus` in `webapp/platform/client/src/websocket.ts`.
+  - The Desktop App (`src/main/UserActivityMonitor.ts` in mattermost/desktop) reads the system idle time (`powerMonitor.getSystemIdleTime()`) every second.
+  - More than 60 s idle counts as inactive.
+  - It reports active on the first tick after the user is back, then at most every 60 s while active; it never reports inactive.
+  - The server (`userUpdateActiveStatus` in `server/channels/wsapi/user.go`) sets Online at once, and `status_change` brings it back to the client: hence about a second.
+- MatterLite never sends `user_update_active_status`: `ClientAction::UserUpdateActiveStatus` exists in `crates/mm_model/src/ws.rs`, but nothing uses it, although WebApp.md §15 says to send it from the system's idle state.
+- So after Away the server keeps my status Away until a new WebSocket connection, a post or a status set by hand, which is the likely cause.
+- Whether the messages on screen also miss a status change is to be checked once the activity is sent.
 - `timeline_tests.rs` checks only the status read when rows are built (offline until known, none with "availability_status_on_posts" off).
 - No test was found for a status change redrawing messages already shown.
 - Switching chats shows the right status, so the store holds it by then.
@@ -119,7 +132,7 @@ The status on my messages changes to Online as soon as my status changes, withou
 - Not reproduced yet.
 
 ### Open questions
-- Do the tab bar's account picture and the chat list show Online at the same time as the messages still show Away?
+- Should the idle threshold be 60 s as in the Desktop App, or a setting?
 
 ### Resolution
 Pending.
@@ -263,6 +276,8 @@ Click in the top of not fully loaded chat loads oldest messages and keeps messag
 3. Click the "not loaded" block between the oldest messages and the rest.
 
 ### Expected behavior
+- A click on a "not loaded" block between two loaded stretches loads the messages at the beginning of that gap and shows them at the top of the chat.
+- This works like a click on a segment's strip, which shows the beginning of the segment.
 - A click that loads messages anchors one message at the top of the chat and loads some messages before and after it.
 - Once those messages are shown, the chat stays still: no more loading, and no scrolling on its own.
 - More loads only when the user scrolls to a "not loaded" row again.
@@ -282,10 +297,11 @@ Click in the top of not fully loaded chat loads oldest messages and keeps messag
   - The message kept in place is above the hole, so the hole stays in view and asks for the next page.
 - A hole between two older stretches (`HoleKind::Gap`) waits for its Load button (`ChannelAction::LoadGap`, a `LoadAround` of the message below it) or the history backfill.
 - What loaded the oldest messages on the click in step 2 is not confirmed yet.
+- Loading the beginning of a gap means a page after the newest message above it (`GET /channels/{id}/posts?after=`).
+- `Job::Newer` makes that request (`crates/mm_sync/src/scheduler.rs`), but `Command::LoadNewer` asks for it only after the last stretch (`load_newer` in `engine.rs`).
 
 ### Open questions
-- Which message is anchored after a click on the gap block: the newest message above the gap, or the oldest below it?
-- How many messages before and after it, for example a page each way?
+- How many messages before and after the anchored one, for example a page each way?
 
 ### Resolution
 Pending.
