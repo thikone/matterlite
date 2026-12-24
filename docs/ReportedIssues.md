@@ -589,8 +589,9 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
 - The usual text shortcuts work, with their macOS counterparts (⌘ in place of Ctrl), as users expect:
   - Ctrl+C copies the selected messages, as Copy does;
   - Ctrl+V pastes into the composer (COMP-002);
-  - Ctrl+A selects every message of the chat;
+  - Ctrl+A selects all of the composer's text, as Ctrl+V goes to the composer (COMP-002);
   - Ctrl+X copies, as Ctrl+C does, since messages can't be cut out of a chat.
+- Selecting every message is done by scrolling to the top and Shift+clicking the oldest message.
 
 ### Analysis
 - The chat has no message selection.
@@ -599,7 +600,7 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
 - Esc in a chat marks it read today (`ChannelAction::MarkRead`, bound to `escape` in `crates/ml_chat/src/channel_view.rs`).
 
 ### Open questions
-- Ctrl+A and Ctrl+X above are my reading: does Ctrl+A select every message of the chat (or, with text selected in a message, all of that message's text), and does Ctrl+X copy?
+- Ctrl+X above is my reading: does it copy as Ctrl+C does, or do nothing?
 
 ### Resolution
 Pending.
