@@ -6,6 +6,29 @@ fn id(name: &str) -> ChatKey {
     ChatKey::Channel(ChannelId::from(name))
 }
 
+/// A channel key's own channel; threads "t<channel>" are in their channel ("ta" in "a").
+fn channel_of(key: &ChatKey) -> Option<ChannelId> {
+    match key {
+        ChatKey::Channel(channel) => Some(channel.clone()),
+        ChatKey::Thread(root) => root.as_str().strip_prefix('t').map(ChannelId::from),
+        ChatKey::File(_) => None,
+    }
+}
+
+fn thread(name: &str) -> ChatKey {
+    ChatKey::Thread(PostId::from(name))
+}
+
+fn file_of(name: &str, channel: &str) -> ChatKey {
+    ChatKey::File(FileTab {
+        id: name.into(),
+        name: format!("{name}.txt"),
+        channel: channel.into(),
+        post: PostId::from(""),
+        role: FileRole::Posted,
+    })
+}
+
 fn names(tabs: &ChatTabs) -> Vec<String> {
     tabs.tabs()
         .iter()
@@ -66,24 +89,61 @@ fn the_least_recently_used_unpinned_tab_closes_beyond_the_cap() {
 }
 
 #[test]
-fn closing_activates_the_neighbour_and_reopen_brings_it_back() {
+fn closing_activates_the_most_recently_used_tab_and_reopen_brings_it_back() {
+    // ReportedIssues.md TAB-001: not the neighbour
     let mut tabs = ChatTabs::new(12);
-    for name in ["a", "b", "c"] {
+    for name in ["a", "b", "c", "d"] {
         tabs.open(id(name));
     }
-    tabs.activate(1);
-    assert_eq!(tabs.close(1), Some(id("b")));
-    assert_eq!(names(&tabs), ["a", "c*"]);
-    tabs.close(1);
-    assert_eq!(names(&tabs), ["a*"]);
-    assert_eq!(tabs.reopen(), Some(id("c")));
+    tabs.activate(0);
+    tabs.activate(2);
+    assert_eq!(tabs.close(2, channel_of), Some(id("c")));
+    assert_eq!(names(&tabs), ["a*", "b", "d"]);
+    // closing a tab that isn't shown keeps the shown one
+    tabs.close(1, channel_of);
+    assert_eq!(names(&tabs), ["a*", "d"]);
+    tabs.close(0, channel_of);
+    assert_eq!(names(&tabs), ["d*"]);
+    assert_eq!(tabs.reopen(), Some(id("a")));
     assert_eq!(tabs.reopen(), Some(id("b")));
-    assert_eq!(names(&tabs), ["a", "c", "b*"]);
-    assert_eq!(tabs.reopen(), None);
-    tabs.close(0);
-    tabs.close(0);
-    tabs.close(0);
+    assert_eq!(names(&tabs), ["d", "a", "b*"]);
+    tabs.close(0, channel_of);
+    tabs.close(0, channel_of);
+    tabs.close(0, channel_of);
     assert_eq!(tabs.active(), None);
+}
+
+#[test]
+fn closing_a_file_shows_its_chat_or_else_a_thread_of_it() {
+    // ReportedIssues.md TAB-001
+    let mut tabs = ChatTabs::new(12);
+    tabs.set_new_at_end(true);
+    let close = |tabs: &mut ChatTabs, key: ChatKey| {
+        let index = tabs.position(&key).unwrap();
+        tabs.close(index, channel_of);
+    };
+    for key in [id("a"), thread("tb"), id("c"), file_of("f", "a")] {
+        tabs.open(key);
+    }
+    // a is the chat, though c was used later
+    close(&mut tabs, file_of("f", "a"));
+    assert_eq!(names(&tabs), ["a*", "thread:tb", "c"]);
+    // only a thread of b is open: it is shown
+    tabs.open(file_of("g", "b"));
+    close(&mut tabs, file_of("g", "b"));
+    assert_eq!(names(&tabs), ["a", "thread:tb*", "c"]);
+    // no tab shows its chat: the most recently used tab
+    tabs.activate(2);
+    tabs.open(file_of("h", "z"));
+    close(&mut tabs, file_of("h", "z"));
+    assert_eq!(names(&tabs), ["a", "thread:tb", "c*"]);
+    // in a split tab, the chat's pane gets the focus
+    assert!(tabs.split(0, id("x"), Direction::Right));
+    tabs.activate(2);
+    tabs.open(file_of("i", "a"));
+    close(&mut tabs, file_of("i", "a"));
+    assert_eq!(tabs.active(), Some(0));
+    assert_eq!(tabs.active_key(), Some(&id("a")));
 }
 
 #[test]
@@ -373,7 +433,7 @@ fn split_tabs_are_saved_closed_and_reopened_whole() {
     let mut tabs = back;
     tabs.split(0, id("b"), Direction::Right);
     tabs.split(0, id("d"), Direction::Right);
-    tabs.close(0);
+    tabs.close(0, channel_of);
     tabs.open(id("d"));
     assert_eq!(tabs.reopen(), Some(id("b")));
     let index = tabs.active().unwrap();

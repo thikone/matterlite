@@ -1135,6 +1135,15 @@ impl RootView {
         }
     }
 
+    /// Closes a tab; the next one shown is the file's chat or the most recently used tab.
+    fn close_tab(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
+        let store = Session::as_ref(ctx).store().cloned();
+        let store = store.as_ref().and_then(|store| store.read().ok());
+        self.tabs.close(index, |key| {
+            store.as_deref().and_then(|store| key_channel(store, key))
+        });
+    }
+
     /// Closes a file's tab without asking (its edits went somewhere).
     fn close_file_tab(&mut self, file: &FileTab, ctx: &mut ViewContext<Self>) {
         if let Some(view) = self.file_views.get(&file.id).cloned() {
@@ -1146,7 +1155,7 @@ impl RootView {
                 self.tabs.focus_pane(index, &key);
                 self.tabs.close_pane(index);
             } else {
-                self.tabs.close(index);
+                self.close_tab(index, ctx);
             }
             self.after_tabs_change(ctx);
         }
@@ -1970,7 +1979,7 @@ impl RootView {
                     ctx.notify();
                     return;
                 }
-                self.tabs.close(index);
+                self.close_tab(index, ctx);
                 self.after_tabs_change(ctx);
             }
             WorkspaceEvent::CloseOtherTabs(index) => {
@@ -2376,7 +2385,7 @@ impl RootView {
         }
         Session::as_ref(ctx).send(Command::CloseDirectChat(channel.clone()));
         if let Some(index) = self.tabs.position(&ChatKey::Channel(channel)) {
-            self.tabs.close(index);
+            self.close_tab(index, ctx);
             self.after_tabs_change(ctx);
         }
     }
@@ -4113,7 +4122,7 @@ impl TypedActionView for RootView {
                             self.tabs.focus_pane(index, &key);
                             self.tabs.close_pane(index);
                         } else {
-                            self.tabs.close(index);
+                            self.close_tab(index, ctx);
                         }
                         self.after_tabs_change(ctx);
                     }

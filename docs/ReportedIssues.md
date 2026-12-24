@@ -8,6 +8,23 @@
 - Only mark issues as Verified after successful acceptance verification.
 - New issues can be added to the list any time by user or agent.
 
+# Plan
+
+The issues are fixed one at a time, each in its own commit, the small ones first:
+1. TAB-001, which FILE-001 builds on.
+2. FILE-001.
+3. COMP-005.
+4. CHAT-003.
+5. CHAT-001.
+6. MAP-001.
+7. CAL-001.
+8. COMP-002.
+9. COMP-001.
+10. UI-002 with COMP-004, area by area.
+11. COMP-003.
+12. CHAT-002.
+13. CHAT-004, which reuses CHAT-002's copy and save formats.
+
 # Issues list
 
 - [CAL-001](#cal-001-calendar-days-not-loaded-look-like-days-without-messages): Calendar days not loaded look like days without messages.
@@ -436,7 +453,7 @@ Pending.
 ## TAB-001: Closing a file tab does not go back to its chat
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 Closing tab with attached file opens next tab on the left instead of going back to chat that had the file, if such connection can be found and tab with chat is open.
@@ -459,7 +476,22 @@ Closing tab with attached file opens next tab on the left instead of going back 
 None.
 
 ### Resolution
-Pending.
+- `ChatTabs::close` (`crates/ml_chat/src/tabs.rs`) picks the tab shown after the active tab closes:
+  - for a file tab, the tab showing the file's channel, or else a thread of that channel, the most recently used first; in a split tab, that pane gets the focus (`ChatTabs::chat_of`);
+  - otherwise the most recently used tab (`recent_order`, Ctrl+Tab's order), not the neighbour.
+- `close` takes the channel of a key, since a thread's channel is in the store: `RootView::close_tab` (`crates/ml_chat/src/root_view.rs`) gives it with `key_channel`.
+- Every close of a whole tab goes through it: the tab's close button and Ctrl+W, a sent or saved file, a discarded file, a closed DM.
+- Other closes, unchanged:
+  - "Close tabs to the right" still shows the tab whose menu was used (user decision);
+  - "Close other tabs" shows the tab kept;
+  - chats left or deleted already gave way to the most recently used tab (`retain`);
+  - closing a pane of a split tab is not a tab close;
+  - closing Settings shows the chat tab shown before.
+- Tests in `crates/ml_chat/src/tabs_tests.rs`:
+  - `closing_activates_the_most_recently_used_tab_and_reopen_brings_it_back` (it replaces the neighbour test);
+  - `closing_a_file_shows_its_chat_or_else_a_thread_of_it`: the chat over a tab used later, a thread when no tab shows the channel, the most recently used tab when none shows the chat, and the chat's pane in a split tab.
+- Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+- Not tested: live in the app, and on the Linux VM.
 
 ### Verification
 Pending.

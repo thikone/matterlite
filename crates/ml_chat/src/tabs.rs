@@ -476,26 +476,60 @@ impl ChatTabs {
         }
     }
 
-    /// Closes a tab. When it was the active one, the tab to its right (or else left) becomes
-    /// active, as in Warp.
-    pub fn close(&mut self, index: usize) -> Option<ChatKey> {
+    /// Closes a tab. When it was the active one, a file's chat is shown if a tab shows it
+    /// (ReportedIssues.md TAB-001), or else the most recently used tab.
+    pub fn close(
+        &mut self,
+        index: usize,
+        channel_of: impl Fn(&ChatKey) -> Option<ChannelId>,
+    ) -> Option<ChatKey> {
+        // channel_of: the channel a chat or thread key shows (a thread's from the store)
         if index >= self.tabs.len() {
             return None;
         }
         let tab = self.tabs.remove(index);
         self.remember_closed(tab.clone());
-        self.active = match self.active {
-            _ if self.tabs.is_empty() => None,
+        match self.active {
+            _ if self.tabs.is_empty() => self.active = None,
             Some(active) if active == index => {
-                let next = index.min(self.tabs.len() - 1);
-                self.clock += 1;
-                self.tabs[next].used = self.clock;
-                Some(next)
+                let chat = tab
+                    .key
+                    .file()
+                    .and_then(|file| self.chat_of(&file.channel, &channel_of));
+                match chat {
+                    Some((at, key)) => {
+                        self.focus_pane(at, &key);
+                    }
+                    None => {
+                        let recent = self.recent_order()[0];
+                        self.activate(recent);
+                    }
+                }
             }
-            Some(active) if active > index => Some(active - 1),
-            other => other,
-        };
+            Some(active) if active > index => self.active = Some(active - 1),
+            _ => {}
+        }
         Some(tab.key)
+    }
+
+    /// The tab and pane showing this channel, or else a thread of it; the most recently used
+    /// tab first.
+    fn chat_of(
+        &self,
+        channel: &ChannelId,
+        channel_of: &impl Fn(&ChatKey) -> Option<ChannelId>,
+    ) -> Option<(usize, ChatKey)> {
+        let shows = |want_thread: bool| {
+            self.recent_order().into_iter().find_map(|index| {
+                self.tabs[index]
+                    .keys()
+                    .into_iter()
+                    .filter(|key| key.is_chat() && key.thread().is_some() == want_thread)
+                    .find(|key| channel_of(key).as_ref() == Some(channel))
+                    .map(|key| (index, key.clone()))
+            })
+        };
+        shows(false).or_else(|| shows(true))
     }
 
     /// Closes every unpinned tab but this one.
