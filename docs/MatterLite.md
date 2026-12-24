@@ -1918,6 +1918,7 @@ to be rendered again when the mark changes). Not yet: the Linux `install.sh`, ic
 
 Done: M0 to M9 (each `Mn.md` records its steps as built, and its acceptance and known
 issues at the end).
+In progress: the reported issues ([`ReportedIssues.md`](ReportedIssues.md)).
 
 | Milestone | Content |
 |---|---|
@@ -1931,6 +1932,7 @@ issues at the end).
 | M7 Notifications + search | OS notifications (WarpUI), mention highlighting/keys, tray + dock/taskbar badges, **Search** tab (server-wide messages/files with modifiers), slash commands, interactive buttons/dialogs |
 | M8 Auth + multi-server | Personal access tokens, SSO via system browser + custom URL scheme, multiple servers (store already keyed by `ServerId`) |
 | M9 Polish | Settings (`SettingsView` in a tab, the ⚙ menu: every local setting, Sense per chat, the Mattermost account's settings, Offline & sync, Storage, keyboard shortcuts, Profile & Security), UI zoom (Ctrl+Wheel), theme creator and colour editor, export/upload themes to Mattermost, Warp's tab features (drag to reorder, rename), **split panes** in chat tabs (pane groups), drafts sync, LaTeX, screen-reader announcements on Windows and Linux (AccessKit). Vertical tabs and tab groups dropped; i18n postponed past M9 |
+| Reported issues | The issues reported from using MatterLite on a real server after M9, tracked in [`ReportedIssues.md`](ReportedIssues.md) as a milestone is: a chapter per issue with what is expected, the analysis, the resolution with its files and tests, and the acceptance check (Open, Fixed, Verified) |
 | M10 Collaborative drafts (optional) | Restore Warp's collaborative editing in `ml_editor` (remote edits, remote cursors, CRDT tests); `matterlite-collab` server plugin (session store, relay over plugin WebSocket events); `ml_collab` session layer; "Write together" in the composer, shared draft in the right panel, owner-only send — see [`MatterLite-Collaborate.md`](MatterLite-Collaborate.md) |
 
 ---

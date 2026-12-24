@@ -508,6 +508,7 @@ Buttons should have tooltips with short description and assosiated keyboard shor
 - The tooltips are there to show a new user what a button does and its shortcut: the tooltip says what happens on a click, and shows the shortcut if it has one.
 - Every clickable button can be given a keyboard shortcut.
 - Other tooltips (not on buttons) stay as they are, and the tab tooltips keep their 700 ms.
+- This is a large change, so it is built in steps, area by area (for example the composer, the file view, the tool panel's pages, the chat header, the dialogs).
 
 ### Analysis
 - The file view's text buttons (`button` in `FileView::render`, `crates/ml_file_views/src/view.rs`) have no tooltip; only the right panel's icon buttons have one.
@@ -583,15 +584,22 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
 - Each copied or saved message carries its author, date and time.
 - With more than one message selected, a right-click opens a menu with only the copy and save items: Copy, Copy as HTML, Copy as Markdown, and saving as plain text, HTML or Markdown.
 - With one message selected, a right-click opens the post menu, which has the same copy and save items (CHAT-002).
-- A plain click on a message or Esc clears the selection; switching tabs keeps it.
+- A plain click on a message, Esc, or a drag across a message's text clears the selection; switching tabs keeps it.
+- With messages selected, the first Esc only clears the selection; the next one marks the chat read, as Esc does today.
+- The usual text shortcuts work, with their macOS counterparts (⌘ in place of Ctrl), as users expect:
+  - Ctrl+C copies the selected messages, as Copy does;
+  - Ctrl+V pastes into the composer (COMP-002);
+  - Ctrl+A selects every message of the chat;
+  - Ctrl+X copies, as Ctrl+C does, since messages can't be cut out of a chat.
 
 ### Analysis
 - The chat has no message selection.
 - A long chat keeps only part of its history in rows (`MatterLite.md` §10.4), and parts of it may not be loaded at all.
 - CHAT-002 asks for the same copy and save formats for the text of one message; the two can share the formats and the save dialog.
+- Esc in a chat marks it read today (`ChannelAction::MarkRead`, bound to `escape` in `crates/ml_chat/src/channel_view.rs`).
 
 ### Open questions
-None.
+- Ctrl+A and Ctrl+X above are my reading: does Ctrl+A select every message of the chat (or, with text selected in a message, all of that message's text), and does Ctrl+X copy?
 
 ### Resolution
 Pending.
