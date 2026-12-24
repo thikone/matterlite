@@ -17,6 +17,13 @@
 - [COMP-002](#comp-002-typing-outside-the-composer-does-not-go-to-the-composer): Typing outside the composer does not go to the composer.
 - [COMP-003](#comp-003-the-composer-has-no-send-button): The composer has no send button.
 - [MAP-001](#map-001-loading-from-mapwrap-leaves-history-between-not-loaded): Loading from MapWrap leaves history between not loaded.
+- [COMP-004](#comp-004-the-composer-buttons-have-no-tooltips): The composer buttons have no tooltips.
+- [FILE-001](#file-001-esc-in-the-snippet-editor-types-a-character): Esc in the snippet editor types a character.
+- [TAB-001](#tab-001-closing-a-file-tab-does-not-go-back-to-its-chat): Closing a file tab does not go back to its chat.
+- [COMP-005](#comp-005-every-new-text-file-gets-the-same-name): Every new text file gets the same name.
+- [UI-002](#ui-002-buttons-have-no-tooltips-with-their-shortcuts): Buttons have no tooltips with their shortcuts.
+- [CHAT-003](#chat-003-hovering-other-messages-while-a-menu-is-open-moves-the-menu): Hovering other messages while a menu is open moves the menu.
+- [CHAT-004](#chat-004-messages-cannot-be-selected): Messages cannot be selected.
 
 ## UI-001: Example of UI issue
 
@@ -158,16 +165,23 @@ No popup menu in composer to paste or copy anything.
 2. Right-click in the composer.
 
 ### Expected behavior
-A menu opens at the pointer with Copy and Paste.
+- A right-click opens a menu at the pointer with Cut, Copy, Paste and Select all.
+- Each item appears only when it can be done:
+  - Cut and Copy only with text selected (Cut only where the text can be edited);
+  - Paste only with text to paste, where the text can be edited;
+  - Select all only with text to select.
+- The menu is in every text field, and in a file tab or the right panel's file view, while viewing or editing the file.
 
 ### Analysis
 - The composer is an `EditorView` (`crates/ml_editor/src/EditorView.rs`), which has Copy, Cut and Paste actions on keys but no menu.
 - `EditorView` is also every one-line field (search, Ctrl+K, Settings, dialogs), so a menu there would serve them all.
 - The post menu (`crates/ml_chat/src/post_menu.rs`) and `Dismiss` with its anchor (`crates/warpui_core/src/elements/gui/dismiss.rs`) are the pattern for a menu at the pointer.
+- The file view (`FileView` in `crates/ml_file_views/src/view.rs`) has a text model of its own (`crates/ml_file_views/src/model.rs`), with Copy, Cut, Paste and Select all on keys and no right-click handling.
+- So the menu is needed in two views, best built once and given what each view can do.
+- Paste can check for text with `ctx.clipboard().read()`, as `EditorView`'s paste does.
 
 ### Open questions
-- Which items: Cut, Copy, Paste and Select all, or more (Undo, Redo)?
-- In the composer only, or in every text field?
+- With nothing to show (no text and nothing to paste), should a right-click open no menu at all?
 
 ### Resolution
 Pending.
@@ -181,23 +195,30 @@ Pending.
 - Status: Open
 
 ### Description
-Selecting test of a message is not implemented.
+Selecting text of a message is not implemented.
 
 ### Steps to reproduce
 1. Open a chat.
 2. Drag the pointer across the text of a message.
 
 ### Expected behavior
-The text under the drag is selected, and Ctrl+C copies it.
+- A drag selects text within one message only, and Ctrl+C copies it.
+- A right-click on the message opens a menu with Copy, Copy as HTML, Copy as Markdown and Select all.
+- The text can also be saved to a file as plain text, HTML or Markdown.
 
 ### Analysis
 - Messages are drawn with WarpUI `Text` elements.
 - WarpUI has `SelectableArea` (`crates/warpui_core/src/elements/gui/selectable_area.rs`), and `Text` can be selectable inside one, but no MatterLite view uses it.
-- Today a message's text is copied whole with the post menu's "Copy text" (`crates/ml_chat/src/post_menu.rs`).
+- Today a message's text is copied whole with the post menu's "Copy text" (`crates/ml_chat/src/post_menu.rs`), which copies the message's Markdown (`post.message`, in `channel_view.rs`).
+- MatterLite has no Markdown to HTML conversion yet; the clipboard can hold HTML next to the text (`ClipboardContent.html` in `crates/warpui_core/src/clipboard.rs`).
+- The save dialog exists: `FileView::save_as` uses `open_save_file_picker`.
+- A right-click on a message opens the post menu today, so the two menus have to be told apart or joined.
+- CHAT-004 wants the same copy and save formats for selected messages.
 
 ### Open questions
-- Selection within one message only, or across several messages as in the webapp?
-- Should a copy give the text as shown or the message's Markdown?
+- Does a right-click with no text selected open the post menu as now, and with text selected the new menu?
+- Does Copy as Markdown of part of a message give the Markdown of that part (the shown text mapped back to the source), or of the whole message?
+- Saving: one "Save as…" item with the format chosen in the save dialog, or one item per format?
 
 ### Resolution
 Pending.
@@ -308,6 +329,230 @@ Click in the top of not fully loaded chat loads oldest messages and keeps messag
 
 ### Open questions
 None.
+
+### Resolution
+Pending.
+
+### Verification
+Pending.
+
+## COMP-004: The composer buttons have no tooltips
+
+- Reported: 2026-12-24
+- Status: Open
+
+### Description
+Add tooltips for buttons in composer - attach new text file and attach file.
+
+### Steps to reproduce
+1. Open a chat.
+2. Hover the new text file button and the attach button at the composer's right.
+
+### Expected behavior
+Each button shows a tooltip with what it does, and its shortcut if it has one.
+
+### Analysis
+- The two buttons are `Hoverable` icons in `ComposerView::render` (`crates/ml_chat/src/composer_view.rs`), for `ComposerAction::NewSnippet` and `ComposerAction::Attach`, with no tooltip.
+- The right panel's file buttons show how: `icon_button_with_color(...).with_tooltip(...)` in `crates/ml_file_views/src/view.rs`.
+- `keybindings::label` (`crates/ml_workspace/src/keybindings.rs`) gives a shortcut's keys as menus and tooltips show them.
+- UI-002 asks the same for every button.
+
+### Open questions
+- Should the two actions get shortcuts?
+
+### Resolution
+Pending.
+
+### Verification
+Pending.
+
+## FILE-001: Esc in the snippet editor types a character
+
+- Reported: 2026-12-24
+- Status: Open
+
+### Description
+Pressing `Esc` in editor for snippet.txt inserts character instead of discarding changes or going back to chat.
+
+### Steps to reproduce
+1. Open a chat.
+2. Click the composer's new text file button.
+3. Type some text.
+4. Press Esc.
+
+### Expected behavior
+Esc discards the changes or goes back to the chat: see Open questions.
+
+### Analysis
+- The file view binds Esc only in Vim mode (`vim("escape", "escape")` in `init` in `crates/ml_file_views/src/view.rs`).
+- Without Vim, Esc has no binding there.
+- Typed text goes to the model as it comes (`user_typed` → `FileViewAction::Type` → `FileModel::type_text`), with no filter for control characters.
+- So Esc's character is likely inserted as text; not reproduced yet.
+- "Discard changes" (`FileViewAction::Discard`) puts the file back as it is on disk, read-only.
+
+### Open questions
+- With changes, does Esc discard them (asking first?), or go back to the chat and keep them in the tab?
+- Without changes, does Esc go back to the chat, and does it close the tab?
+- In Vim mode Esc leaves Insert mode; does Esc in Normal mode then do the same as without Vim?
+
+### Resolution
+Pending.
+
+### Verification
+Pending.
+
+## TAB-001: Closing a file tab does not go back to its chat
+
+- Reported: 2026-12-24
+- Status: Open
+
+### Description
+Closing tab with attached file opens next tab on the left instead of going back to chat that had the file, if such connection can be found and tab with chat is open.
+
+### Steps to reproduce
+1. Open a chat and open one of its files (or a new text file) in a tab.
+2. Close the file's tab.
+
+### Expected behavior
+The chat the file belongs to is shown, when its tab is open.
+
+### Analysis
+- `ChatTabs::close` (`crates/ml_chat/src/tabs.rs`) makes the tab now at the closed tab's place active: the right neighbour, or the left one when the closed tab was the last.
+- A file tab knows its chat (`FileTab.channel` in `crates/ml_chat/src/root_view.rs`).
+- "Attach to message" already goes back to the chat (`RootView::with_chat`).
+- The tabs keep a most-recently-used order (`used`) for Ctrl+Tab.
+
+### Open questions
+- When the chat's tab isn't open, should the tab next to it be shown as now, or the most recently used one?
+
+### Resolution
+Pending.
+
+### Verification
+Pending.
+
+## COMP-005: Every new text file gets the same name
+
+- Reported: 2026-12-24
+- Status: Open
+
+### Description
+Attaching new text file multiple times should name them unique rather than always naming them `snippet.txt`.
+
+### Steps to reproduce
+1. Open a chat.
+2. Click the composer's new text file button, and attach the file.
+3. Do it again.
+
+### Expected behavior
+Each new text file gets a name of its own.
+
+### Analysis
+- `RootView::new_snippet` (`crates/ml_chat/src/root_view.rs`) writes each new file to `snippets/<time in ms>/snippet.txt` in the account's folder, and names its tab "snippet.txt".
+- The folders keep the files apart on disk, but the names are all the same.
+
+### Open questions
+- Which names: `snippet.txt`, `snippet-2.txt`, …, or something else (the time, the first line)?
+- Unique among what: the files attached to the draft, the open tabs, or every snippet kept on disk?
+
+### Resolution
+Pending.
+
+### Verification
+Pending.
+
+## UI-002: Buttons have no tooltips with their shortcuts
+
+- Reported: 2026-12-24
+- Status: Open
+
+### Description
+Buttons should have tooltips with short description and assosiated keyboard shortcut if exists - like action buttons when editing a file or snippet.txt.
+
+### Steps to reproduce
+1. Open a file in a tab and click Edit.
+2. Hover the buttons: Discard changes, Send as new version, Save as…, Open with app.
+
+### Expected behavior
+Every button shows a tooltip with a short description, and its shortcut if it has one.
+
+### Analysis
+- The file view's text buttons (`button` in `FileView::render`, `crates/ml_file_views/src/view.rs`) have no tooltip; only the right panel's icon buttons have one.
+- Save as has a shortcut (`file_viewer:save_as`).
+- `keybindings::label` (`crates/ml_workspace/src/keybindings.rs`) gives a shortcut's keys for a tooltip.
+- `ml_chat` and `ml_workspace` use `with_tooltip` in 12 places.
+- COMP-004 is the same for the composer's buttons.
+
+### Open questions
+- Every button in the app, including text buttons whose label already says what they do?
+
+### Resolution
+Pending.
+
+### Verification
+Pending.
+
+## CHAT-003: Hovering other messages while a menu is open moves the menu
+
+- Reported: 2026-12-24
+- Status: Open
+
+### Description
+Messages have actions bar that is shown on mouse hover on right most side. Some actions open popup menu. While such popup menu is open showing actions bar for other messages on mouse hover does not make sense and only makes popup menu jump as anchor changes or something.
+
+### Steps to reproduce
+1. Open a chat.
+2. Hover a message and click More in its action bar.
+3. Move the pointer over other messages.
+
+### Expected behavior
+While a menu or picker opened from a message is open, other messages show no action bar, and the menu stays where it opened.
+
+### Analysis
+- A message shows its action bar while hovered, or while its own menu or picker is open (`highlighted` in `crates/ml_chat/src/channel_view.rs`); an open menu on another message doesn't stop it.
+- Every action bar saves its More button's position under the same id (`more_position()`, `<prefix>:post_more` in `crates/ml_chat/src/post_menu.rs`).
+- A menu opened from More is placed at that position (`with_anchor_position(host.more_position())`).
+- So when another message's bar draws its More button, the menu moves there: the jump.
+- The emoji picker opened from React is placed the same way (`react_position()`).
+
+### Open questions
+- Should other messages also not get the hover background while a menu is open?
+
+### Resolution
+Pending.
+
+### Verification
+Pending.
+
+## CHAT-004: Messages cannot be selected
+
+- Reported: 2026-12-24
+- Status: Open
+
+### Description
+Selecting messages should be possible. Clicking on a message with `Shift` key hold down selects all messages from the end up to and including the message. Clicking with `Ctrl` selects single message, click on another message with `Shift` then selects all messages from the last selected with `Ctrl` up to and including the message. Popup menu should be available with `Copy`, `Copy as HTML` and `Copy as MarkDown` as well as save to file in text, HTML or MarkDown.
+
+### Steps to reproduce
+1. Open a chat.
+2. Shift+click or Ctrl+click a message.
+
+### Expected behavior
+- Shift+click selects every message from the end of the chat up to and including the clicked one.
+- Ctrl+click selects one message.
+- A Shift+click after that selects every message from the last one selected with Ctrl+click up to and including the clicked one.
+- A menu on the selection offers Copy, Copy as HTML and Copy as Markdown, and saving to a file as plain text, HTML or Markdown.
+
+### Analysis
+- The chat has no message selection.
+- A long chat keeps only part of its history in rows (`MatterLite.md` §10.4), and parts of it may not be loaded at all.
+- CHAT-002 asks for the same copy and save formats for the text of one message; the two can share the formats and the save dialog.
+
+### Open questions
+- Is "the end" the newest message?
+- Does a Ctrl+click on a selected message unselect it, and what clears the selection (a plain click, Esc)?
+- A range over messages not loaded: load them, or leave them out?
+- Does each copied or saved message carry its author and time?
+- Does the menu open on a right-click on a selected message, in place of the post menu?
 
 ### Resolution
 Pending.
