@@ -592,11 +592,11 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
 - With one message selected, a right-click opens the post menu, which has the same copy and save items (CHAT-002).
 - A plain click on a message, Esc, or a drag across a message's text clears the selection; switching tabs keeps it.
 - With messages selected, the first Esc only clears the selection; the next one marks the chat read, as Esc does today.
-- The usual text shortcuts work, with their macOS counterparts (⌘ in place of Ctrl), as users expect:
-  - Ctrl+C copies the selected messages, as Copy does;
-  - Ctrl+V pastes into the composer (COMP-002);
-  - Ctrl+A selects all of the composer's text, as Ctrl+V goes to the composer (COMP-002);
-  - Ctrl+X copies, as Ctrl+C does, since messages can't be cut out of a chat.
+- Shortcuts, with their macOS counterparts (⌘ in place of Ctrl):
+  - Ctrl+C copies the selected messages, as Copy does; on Windows Ctrl+Insert does too, as an alternative copy shortcut on the Shortcuts page;
+  - Ctrl+S saves the selected messages, as Save as… does;
+  - Ctrl+V pastes into the composer, Ctrl+A selects all of the composer's text, and Ctrl+X cuts in the composer, as every key the chat doesn't use goes there (COMP-002).
+- The message's menu shows the current shortcut next to Copy and Save as….
 - Selecting every message is done by scrolling to the top and Shift+clicking the oldest message.
 
 ### Analysis
@@ -604,9 +604,13 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
 - A long chat keeps only part of its history in rows (`MatterLite.md` §10.4), and parts of it may not be loaded at all.
 - CHAT-002 asks for the same copy and save formats for the text of one message; the two can share the formats and the save dialog.
 - Esc in a chat marks it read today (`ChannelAction::MarkRead`, bound to `escape` in `crates/ml_chat/src/channel_view.rs`).
+- Ctrl+S is bound only in the file view while editing (`file_viewer:save_as`, Save a copy), so it is free in a chat.
+- A shortcut has one key sequence and one user override (`EditableBinding`'s `trigger` and `custom_trigger` in `crates/warpui_core/src/keymap.rs`; `Trigger::Keystrokes` is a chord such as Ctrl+K Ctrl+S, not a list of alternatives).
+- So an alternative copy shortcut needs either a second binding of its own or a second trigger on a binding.
 
 ### Open questions
-- Ctrl+X above is my reading: does it copy as Ctrl+C does, or do nothing?
+- An alternative shortcut: a second binding of its own on the Shortcuts page ("Copy (alternative)"), or a second key on each binding?
+- Do the other Windows alternatives come too: Shift+Insert to paste and Shift+Delete to cut?
 
 ### Resolution
 Pending.
