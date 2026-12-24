@@ -415,3 +415,45 @@ fn in_the_panel_the_header_buttons_ask_the_host() {
         );
     });
 }
+
+#[test]
+fn escape_asks_the_host_to_close_the_file_outside_vim() {
+    // ReportedIssues.md FILE-001: Esc typed a character into the editor
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        fs::write(&path, "text\n").unwrap();
+        let (window, view) = app.add_window(WindowStyle::NotStealFocus, move |ctx| {
+            FileView::new(path, ctx)
+        });
+        let closes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let seen = closes.clone();
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&view, move |_, event, _| {
+                if *event == FileViewEvent::Close {
+                    seen.set(seen.get() + 1);
+                }
+            });
+        });
+        let escape = |app: &mut App| {
+            let keystroke = Keystroke::parse("escape").unwrap();
+            app.dispatch_keystroke(window, &[view.id()], &keystroke, false)
+                .unwrap()
+        };
+        // viewing, then editing
+        assert!(escape(&mut app));
+        view.update(&mut app, |view, ctx| {
+            view.handle_action(&FileViewAction::Edit, ctx)
+        });
+        assert!(escape(&mut app));
+        assert_eq!(closes.get(), 2);
+        assert_eq!(text(&app, &view), "text\n");
+        // in Vim, Esc stays Vim's and Normal mode does nothing with it
+        set_vim_mode(&mut app, true);
+        escape(&mut app);
+        assert_eq!(closes.get(), 2);
+        assert_eq!(mode(&app, &view), Some(VimMode::Normal));
+        assert_eq!(text(&app, &view), "text\n");
+    });
+}

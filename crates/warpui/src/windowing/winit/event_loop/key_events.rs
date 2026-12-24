@@ -342,6 +342,13 @@ fn us_qwerty_fallback_for_chord(
     })
 }
 
+/// MatterLite: a key's text to send as typed text; none when it is only control characters
+/// (Esc's "\u{1b}", Backspace's "\u{8}", Enter's "\r", Tab's "\t" on Windows), which views get
+/// as key presses and their shortcuts instead (ReportedIssues.md FILE-001).
+pub(super) fn typed_text(text: Option<String>) -> Option<String> {
+    text.filter(|text| !text.chars().all(char::is_control))
+}
+
 #[cfg(test)]
 #[path = "key_events_tests.rs"]
 mod tests;

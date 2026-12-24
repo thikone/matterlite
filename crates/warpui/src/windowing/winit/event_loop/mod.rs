@@ -24,7 +24,7 @@ use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoopProxy};
 use winit::keyboard::{self, KeyCode};
 use winit::window::WindowId as WinitWindowId;
 
-use self::key_events::convert_keyboard_input_event;
+use self::key_events::{convert_keyboard_input_event, typed_text};
 use super::CustomEvent;
 use super::app::ClipboardEvent;
 use super::window::DEFAULT_TITLEBAR_HEIGHT;
@@ -1131,7 +1131,7 @@ impl EventLoop {
                 let result = window_callbacks.dispatch_event(event);
                 if !result.handled
                     && !shortcut_pressed
-                    && let Some(chars) = chars
+                    && let Some(chars) = typed_text(chars)
                 {
                     window_callbacks.dispatch_event(TypedCharacters { chars });
                 }
@@ -1371,7 +1371,8 @@ impl EventLoop {
                         // characters via `SendInput` instead of going through the standard IME
                         // pipeline. The resulting key event has
                         // `logical_key == Key::Unidentified(...)`
-                        event_text.map(|chars| ConvertedEvent::Event(TypedCharacters { chars }))
+                        typed_text(event_text)
+                            .map(|chars| ConvertedEvent::Event(TypedCharacters { chars }))
                     }
                     None => None,
                 }

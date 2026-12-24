@@ -151,6 +151,14 @@ pub fn init(app: &mut AppContext) {
             FileViewAction::GoToLine,
             "cmdorctrl-g",
         ),
+        // Vim keeps Esc while editing (Normal mode does nothing with it)
+        binding(
+            "file_viewer:close",
+            "Close the file (asks first about changes)",
+            FileViewAction::Close,
+            "escape",
+        )
+        .with_context_predicate(id!("FileView") & !id!(VIM)),
         binding(
             "file_viewer:save_as",
             "Save a copy (while editing)",
@@ -285,6 +293,8 @@ pub enum FileViewAction {
     OpenInTab,
     /// In the right panel: close it.
     ClosePanel,
+    /// Esc (ReportedIssues.md FILE-001): the host closes the file where it is shown.
+    Close,
 }
 
 /// What the host does for the view.
@@ -304,6 +314,9 @@ pub enum FileViewEvent {
     OpenInTab,
     /// Shown in the right panel: the panel closes.
     ClosePanel,
+    /// Esc: the file closes where it is shown (the panel, its pane or its tab), asking first
+    /// about edits not sent or saved.
+    Close,
     /// Save as… put the file in the download folder, at this path (`files.download_folder`).
     Saved(PathBuf),
     /// Saving into the download folder failed.
@@ -1567,6 +1580,7 @@ impl TypedActionView for FileView {
             FileViewAction::Discard => self.discard(ctx),
             FileViewAction::OpenInTab => ctx.emit(FileViewEvent::OpenInTab),
             FileViewAction::ClosePanel => ctx.emit(FileViewEvent::ClosePanel),
+            FileViewAction::Close => ctx.emit(FileViewEvent::Close),
             FileViewAction::SendNewVersion => {
                 if let Some(text) = self.text(ctx) {
                     let name = self

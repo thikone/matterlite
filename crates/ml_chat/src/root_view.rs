@@ -1551,6 +1551,29 @@ impl RootView {
         self.focus_chat(ctx);
     }
 
+    /// Esc in a file (ReportedIssues.md FILE-001): the right panel closes, or else the file's
+    /// pane or tab; a file with edits not sent or saved asks first.
+    fn close_file(&mut self, file: &FileTab, ctx: &mut ViewContext<Self>) {
+        if self.panel_file.as_ref() != Some(file) {
+            self.close_pane_of(&ChatKey::File(file.clone()), ctx);
+            return;
+        }
+        if self.is_edited(file, ctx) {
+            self.open_dialog(
+                Dialog::DiscardEdits {
+                    file: file.id.clone(),
+                    name: file.name.clone(),
+                    tab: false,
+                },
+                ctx,
+            );
+            ctx.notify();
+            return;
+        }
+        self.close_thread(ctx);
+        self.focus_chat(ctx);
+    }
+
     /// Closes the pane showing `key` (its close button), asking first for a file with
     /// unsent edits; the tab itself when it isn't split.
     fn close_pane_of(&mut self, key: &ChatKey, ctx: &mut ViewContext<Self>) {
@@ -1704,6 +1727,7 @@ impl RootView {
                     me.close_pane_of(&ChatKey::File(tab.clone()), ctx);
                 }
             }
+            ml_file_views::FileViewEvent::Close => me.close_file(&tab, ctx),
             ml_file_views::FileViewEvent::Saved(path) => me.show_saved(path.clone(), ctx),
             ml_file_views::FileViewEvent::SaveFailed(error) => me.show_error(error.clone(), ctx),
         });
@@ -3223,7 +3247,7 @@ impl RootView {
     /// "Discard your changes?" before an edited file's tab closes.
     fn render_discard_edits(&self, name: &str, appearance: &Appearance) -> Box<dyn Element> {
         let lines = vec![format!(
-            "Your changes to {name} haven't been sent or saved. Closing the tab discards them."
+            "Your changes to {name} haven't been sent or saved. Closing the file discards them."
         )];
         let buttons = vec![
             self.button(
@@ -4104,6 +4128,11 @@ impl TypedActionView for RootView {
                 if let Some(Dialog::DiscardEdits { file, tab, .. }) = self.dialog.take() {
                     if let Some(view) = self.file_views.get(&file).cloned() {
                         view.update(ctx, |view, ctx| view.discard(ctx));
+                    }
+                    // Esc in the right panel's file (FILE-001)
+                    if self.panel_file.as_ref().is_some_and(|open| open.id == file) {
+                        self.close_thread(ctx);
+                        self.focus_chat(ctx);
                     }
                     let found = self
                         .tabs

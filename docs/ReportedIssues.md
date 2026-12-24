@@ -417,7 +417,7 @@ Pending.
 ## FILE-001: Esc in the snippet editor types a character
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 Pressing `Esc` in editor for snippet.txt inserts character instead of discarding changes or going back to chat.
@@ -445,7 +445,26 @@ Pressing `Esc` in editor for snippet.txt inserts character instead of discarding
 None.
 
 ### Resolution
-Pending.
+- Cause: on Windows winit gives Esc the text "\u{1b}", and a key no shortcut takes is sent on as typed text (`crates/warpui/src/windowing/winit/event_loop/mod.rs`); the file view had no Esc shortcut outside Vim and inserted the text as it came.
+- Typed text made only of control characters (Esc, Backspace, Enter, Tab, Delete) is no longer sent, in every view (`typed_text` in `crates/warpui/src/windowing/winit/event_loop/key_events.rs`; user decision).
+  - So no text field gets one either, for example Shift+Esc in the composer.
+  - The keys still work through their shortcuts: Tab and Shift+Tab indent and unindent in the file editor, as in Warp.
+- Esc in the file view is a shortcut, "Close the file (asks first about changes)" (`file_viewer:close`, `FileViewAction::Close`, `FileViewEvent::Close` in `crates/ml_file_views/src/view.rs`), rebindable on the Shortcuts page.
+  - It works while the file is viewed or edited, outside Vim (user decision).
+  - In Vim mode Esc stays Vim's, and in Normal mode it does nothing.
+  - An open find or go-to-line bar takes Esc first and closes.
+- `RootView::close_file` (`crates/ml_chat/src/root_view.rs`) closes the file where it is shown:
+  - in the right panel, the panel;
+  - in a split tab, the file's pane; otherwise its tab, which shows its chat (TAB-001).
+- With changes not sent or saved, it asks first with the "Discard your changes?" dialog; "Discard and close" discards them and closes the file (user decision).
+  - The dialog now also closes the right panel's file, and says "Closing the file discards them." in place of "Closing the tab…".
+- The shortcuts for the file view's other buttons come with UI-002's file view area (user decision).
+- `docs/MatterLite.md` §10.5: the Esc row.
+- Tests:
+  - `escape_asks_the_host_to_close_the_file_outside_vim` (`crates/ml_file_views/src/view_tests.rs`): Esc through the keymap closes while viewing and editing, leaves the text as it is, and stays Vim's in Vim mode;
+  - `control_characters_are_not_typed_text` (`crates/warpui/src/windowing/winit/event_loop/key_events_tests.rs`).
+- Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+- Not tested: live in the app (the dialog and the panel), and on the Linux VM.
 
 ### Verification
 Pending.

@@ -1168,7 +1168,7 @@ the file viewer's editing keys are fixed.
 | `Alt+↑/↓`, `Alt+Shift+↑/↓` | Previous/next chat in the list, previous/next unread |
 | `Ctrl/Cmd+F` | Focus the History search bar for the active chat |
 | `Ctrl/Cmd+Shift+F` | Server-wide Search tab |
-| `Esc` | Mark the active chat read / close the right panel |
+| `Esc` | Mark the active chat read / close the right panel / close the file shown, asking first about changes (outside Vim) |
 | `↑` in empty composer | Edit last own message |
 
 ### 10.6 Tool panel: mapping the webapp's panes

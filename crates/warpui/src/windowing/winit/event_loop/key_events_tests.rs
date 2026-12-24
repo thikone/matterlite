@@ -5,7 +5,19 @@
 use winit::keyboard::Key::Character;
 use winit::keyboard::{KeyCode, NativeKeyCode, PhysicalKey, SmolStr};
 
-use super::{get_input_key, us_qwerty_fallback_for_chord};
+use super::{get_input_key, typed_text, us_qwerty_fallback_for_chord};
+
+#[test]
+fn control_characters_are_not_typed_text() {
+    // ReportedIssues.md FILE-001: Esc typed "\u{1b}" into the file editor
+    for text in ["\u{1b}", "\u{8}", "\r", "\t", "\u{7f}", "\r\n", ""] {
+        assert_eq!(typed_text(Some(text.to_owned())), None, "{text:?}");
+    }
+    for text in ["a", " ", "\u{e9}", "a\t"] {
+        assert_eq!(typed_text(Some(text.to_owned())).as_deref(), Some(text));
+    }
+    assert_eq!(typed_text(None), None);
+}
 
 #[test]
 fn test_get_input_key() {
