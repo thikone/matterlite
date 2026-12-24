@@ -250,6 +250,8 @@ Move back to composer on typing text automatically and don't miss first typed ch
 - While a menu is open, typing is not redirected.
 - After a click on MapWrap, typing is redirected too.
 - Ctrl+V while the chat has the focus pastes into the composer.
+- To be consistent, every key press the chat doesn't use itself goes to the composer the same way: typed characters, Ctrl+V, Ctrl+A, the formatting shortcuts (COMP-003) and the other text keys.
+- Keys the chat uses stay with it, for example Esc (CHAT-004) and Ctrl+C with messages selected.
 
 ### Analysis
 - `ChannelView` (`crates/ml_chat/src/channel_view.rs`) has no handler that passes typed characters (`Event::TypedCharacters`) on to the composer.
@@ -258,6 +260,10 @@ Move back to composer on typing text automatically and don't miss first typed ch
 - It keeps the focus where it is in inputs, text areas and editable text, and for Space on a button or link.
 - A left click anywhere in the chat's column, MapWrap included, focuses the chat view itself (`ChannelAction::Focus` sets `focus_timeline`), so the composer loses the keyboard.
 - Otherwise a focused `ChannelView` passes the focus on to the composer (`on_focus`).
+- WarpUI tries a key press first against the bindings of the focused view and its parents (`dispatch_keystroke` in `crates/warpui_core/src/core/app.rs`).
+- A key no binding takes then reaches the elements as `Event::KeyDown` (`EventHandler`'s keydown callback in `crates/warpui_core/src/elements/gui/event_handler.rs`).
+- A printable character is then sent as `Event::TypedCharacters` (`crates/warpui_core/src/event.rs`).
+- So the chat view can catch the keys it doesn't use at that point and hand them to the composer after focusing it.
 
 ### Open questions
 None.
