@@ -453,7 +453,7 @@ Pending.
 ## TAB-001: Closing a file tab does not go back to its chat
 
 - Reported: 2026-12-24
-- Status: Fixed
+- Status: Verified
 
 ### Description
 Closing tab with attached file opens next tab on the left instead of going back to chat that had the file, if such connection can be found and tab with chat is open.
@@ -494,7 +494,7 @@ None.
 - Not tested: live in the app, and on the Linux VM.
 
 ### Verification
-Pending.
+- 2026-12-24: tested by the user in the app: OK.
 
 ## COMP-005: Every new text file gets the same name
 
