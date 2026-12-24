@@ -206,6 +206,7 @@ Selecting text of a message is not implemented.
 - The message's menu (the post menu, from More or a right-click) gets Copy HTML and Copy Markdown next to Copy text, and Save as text, HTML or Markdown.
 - Copy text copies the text as shown, not the Markdown as today.
 - Saving is one "Save as…" item, with the format chosen in the save dialog where the system allows it.
+- Where it doesn't, the format comes from the extension typed: `.txt`, `.html` or `.md`.
 - With text selected in the message, every copy and save item takes only the selected text, in its format.
 - Without a selection, they take the whole message.
 - Select all selects the message's text.
@@ -221,7 +222,7 @@ Selecting text of a message is not implemented.
 - WarpUI's save dialog takes a default file name and folder only (`SaveFilePickerConfiguration` in `crates/warpui_core/src/platform/file_picker.rs`), so a format choice needs file type filters added to it on each platform.
 
 ### Open questions
-- Where the save dialog can't offer the formats, is the format taken from the extension typed (`.txt`, `.html`, `.md`)?
+None.
 
 ### Resolution
 Pending.
@@ -248,6 +249,7 @@ Move back to composer on typing text automatically and don't miss first typed ch
 - Typing elsewhere (other panes, text fields) is not redirected.
 - While a menu is open, typing is not redirected.
 - After a click on MapWrap, typing is redirected too.
+- Ctrl+V while the chat has the focus pastes into the composer.
 
 ### Analysis
 - `ChannelView` (`crates/ml_chat/src/channel_view.rs`) has no handler that passes typed characters (`Event::TypedCharacters`) on to the composer.
@@ -258,7 +260,7 @@ Move back to composer on typing text automatically and don't miss first typed ch
 - Otherwise a focused `ChannelView` passes the focus on to the composer (`on_focus`).
 
 ### Open questions
-- Should Ctrl+V while the chat has the focus paste into the composer, as in the webapp?
+None.
 
 ### Resolution
 Pending.
@@ -279,8 +281,15 @@ Add send button.
 2. Look at the composer.
 
 ### Expected behavior
-- A send button in the composer sends the message, as Enter does, and is disabled while there is nothing to send.
-- The composer also gets an emoji picker button, and a Show Formatting / Hide Formatting button, as in the Mattermost desktop app.
+- The buttons work as in the Mattermost app.
+- A send button sends the message, as Enter does, and is disabled while there is nothing to send.
+- While a posted message is being edited, the button is Save.
+- An emoji picker button opens the picker for the message (Ctrl+Alt+E).
+- A Show Formatting / Hide Formatting button (Ctrl+Alt+T) shows or hides a formatting bar.
+- The bar has the webapp's buttons and shortcuts:
+  - Bold (Ctrl+B), Italic (Ctrl+I), Strikethrough (Shift+Alt+X), Heading (no shortcut), Link (Ctrl+Alt+K), Code (Ctrl+Alt+C), Quote (Shift+Alt+9), Bulleted list (Shift+Alt+8), Numbered list (Shift+Alt+7);
+  - on macOS ⌘ in place of Ctrl and ⌥ in place of Alt.
+- Whether the bar is hidden is saved in the webapp's preference, so both apps share it.
 
 ### Analysis
 - The composer's row (`ComposerView::render` in `crates/ml_chat/src/composer_view.rs`) holds the editor, the Vim badge, and the snippet and attach buttons.
@@ -288,13 +297,13 @@ Add send button.
 - The webapp's is `webapp/channels/src/components/advanced_text_editor/send_button/send_button.tsx`.
 - The webapp's emoji button opens its picker (`use_editor_emoji_picker.tsx`), shortcut Ctrl+Alt+E (`msgShowEmojiPicker`).
 - Show Formatting / Hide Formatting (`toggle_formatting_bar.tsx`) shows or hides the formatting bar (`formatting_bar/`: bold, italic, strike, heading, link, code, quote, bulleted and numbered list), shortcut Ctrl+Alt+T.
-- The webapp keeps the bar hidden or shown per composer kind (post, comment, edit) in the `advanced_text_editor` preference category.
+- The webapp keeps the bar hidden or shown in the `advanced_text_editor` preference category, per composer: `post` in a channel, `comment` for a reply in the thread pane, `edit` for an edit there (`getFormattingBarPreferenceName` in `advanced_text_editor.tsx`).
+- The shortcuts are the webapp's `keyboard_shortcuts.ts` (`components/keyboard_shortcuts/keyboard_shortcuts_sequence/`).
+- MatterLite edits a posted message in place in its row, with an editor of its own (M4), so the Save button belongs to that editor.
 - MatterLite's emoji picker (`EmojiPickerView` in `crates/ml_chat/src/emoji_picker.rs`) is used for reactions only, and the composer has no formatting keys or bar.
 
 ### Open questions
-- Does the send button act as Save while a message is being edited?
-- Does MatterLite save the formatting bar's state in the webapp's `advanced_text_editor` preference, so both apps share it, or locally?
-- Do the formatting buttons follow the webapp's set, and do they get the webapp's shortcuts (Ctrl+B, Ctrl+I, …)?
+None.
 
 ### Resolution
 Pending.
@@ -463,14 +472,15 @@ Attaching new text file multiple times should name them unique rather than alway
 
 ### Expected behavior
 - Each new text file gets a name not used by the other files attached to the same message: `snippet.txt`, `snippet-2.txt`, `snippet-3.txt`, and so on.
-- The file can be renamed while its editor is open.
+- The file can be renamed in the file editor's header only.
+- "Rename tab" stays a change of the tab's title only, and doesn't change the file's name in the file view's header.
 
 ### Analysis
 - `RootView::new_snippet` (`crates/ml_chat/src/root_view.rs`) writes each new file to `snippets/<time in ms>/snippet.txt` in the account's folder, and names its tab "snippet.txt".
 - The folders keep the files apart on disk, but the names are all the same.
 
 ### Open questions
-- How is it renamed: by a click on the name in the file view's header, from the tab's menu (its "Rename tab" changes only the tab's title today), or both?
+None.
 
 ### Resolution
 Pending.
@@ -491,11 +501,13 @@ Buttons should have tooltips with short description and assosiated keyboard shor
 2. Hover the buttons: Discard changes, Send as new version, Save as…, Open with app.
 
 ### Expected behavior
-- Every action button shows a tooltip after the pointer rests on it for a delay, 2000 ms by default.
+- Every clickable button shows a tooltip after the pointer rests on it for a delay, 2000 ms by default, the tool panel's pages included.
+- Buttons that show a tooltip at once today get the delay too.
+- The purpose is to make each action and its shortcut discoverable.
 - The delay is a setting on the Appearance page, and 0 turns these tooltips off.
 - The tooltips are there to show a new user what a button does and its shortcut: the tooltip says what happens on a click, and shows the shortcut if it has one.
-- Every action button can be given a keyboard shortcut.
-- Other tooltips stay as they are, and the tab tooltips keep their 700 ms.
+- Every clickable button can be given a keyboard shortcut.
+- Other tooltips (not on buttons) stay as they are, and the tab tooltips keep their 700 ms.
 
 ### Analysis
 - The file view's text buttons (`button` in `FileView::render`, `crates/ml_file_views/src/view.rs`) have no tooltip; only the right panel's icon buttons have one.
@@ -508,7 +520,7 @@ Buttons should have tooltips with short description and assosiated keyboard shor
 - A shortcut for every button means an action with a name and a description for each, an `EditableBinding` like the other shortcuts (M9 step 5), so it shows on the Shortcuts page.
 
 ### Open questions
-- Which buttons count as action buttons: every button that does something on a click (the composer's, the file view's, the tool panel's, the chat header's, dialogs' buttons), or a list?
+None.
 
 ### Resolution
 Pending.
