@@ -252,34 +252,60 @@ fn gaps_mark_days_not_loaded() {
     let posts = [
         post("a", SEP_1 + 9 * DAY, "u", Marks::default()),
         post("b", SEP_1 + 20 * DAY, "u", Marks::default()),
+        post("c", SEP_1 + 25 * DAY, "u", Marks::default()),
     ];
     let clock = clock("UTC");
     let created = SEP_1 - 3 * DAY;
-    let model = CalendarModel::build(&Source {
-        posts: &posts,
-        sense: None,
-        clock: &clock,
-        last_viewed_at: None,
-        // Older history up to the first message, and a gap between the two.
-        gaps: &[
-            (created, SEP_1 + 9 * DAY),
-            (SEP_1 + 12 * DAY, SEP_1 + 20 * DAY),
-        ],
-        created_at: Some(created),
-        today: date(2026, 9, 30),
-        show: &Show::All,
-    });
+    let build = |gaps: &[(i64, i64)]| {
+        CalendarModel::build(&Source {
+            posts: &posts,
+            sense: None,
+            clock: &clock,
+            last_viewed_at: None,
+            gaps,
+            created_at: Some(created),
+            today: date(2026, 9, 30),
+            show: &Show::All,
+        })
+    };
+    // Older history up to the first message, a gap between two, and the newest not loaded.
+    let model = build(&[
+        (created, SEP_1 + 9 * DAY),
+        (SEP_1 + 12 * DAY, SEP_1 + 20 * DAY),
+        (SEP_1 + 25 * DAY, SEP_1 + 29 * DAY),
+    ]);
     // The Calendar starts at the channel's creation.
     assert_eq!(model.start, date(2026, 8, 29));
     assert_eq!(model.gap(date(2026, 8, 29)), Some(Gap::Full));
     assert_eq!(model.gap(date(2026, 9, 5)), Some(Gap::Full));
-    // The first message's day: partly loaded.
-    assert_eq!(model.gap(date(2026, 9, 10)), Some(Gap::Part));
+    // The first message's day: its end is loaded, not its start (ReportedIssues.md CAL-001).
+    assert_eq!(
+        model.gap(date(2026, 9, 10)),
+        Some(Gap::Part(Missing::Start))
+    );
     assert_eq!(model.gap(date(2026, 9, 11)), None);
     assert_eq!(model.gap(date(2026, 9, 15)), Some(Gap::Full));
-    assert_eq!(model.gap(date(2026, 9, 21)), Some(Gap::Part));
+    assert_eq!(
+        model.gap(date(2026, 9, 21)),
+        Some(Gap::Part(Missing::Start))
+    );
     assert_eq!(model.gap(date(2026, 9, 22)), None);
+    // The last loaded message's day: its end isn't loaded.
+    assert_eq!(model.gap(date(2026, 9, 26)), Some(Gap::Part(Missing::End)));
+    assert_eq!(model.gap(date(2026, 9, 30)), Some(Gap::Full));
     assert!(!model.is_active(date(2026, 9, 15)));
+    // Months: none of August's days is loaded; September's last day isn't.
+    let august = Month::of(date(2026, 8, 1));
+    let september = Month::of(date(2026, 9, 1));
+    assert_eq!(model.month_gap(august), Some(Gap::Full));
+    assert_eq!(model.month_gap(september), Some(Gap::Part(Missing::End)));
+    // With the newest messages loaded, September's start isn't.
+    let model = build(&[(created, SEP_1 + 9 * DAY)]);
+    assert_eq!(model.month_gap(september), Some(Gap::Part(Missing::Start)));
+    // With all of it loaded, nothing is marked.
+    let model = build(&[]);
+    assert_eq!(model.month_gap(september), None);
+    assert_eq!(model.gap(date(2026, 9, 10)), None);
 }
 
 /// Four conversations of 10 messages a minute apart, 20 days apart: pump, pizza, pump,

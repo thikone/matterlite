@@ -386,9 +386,15 @@ the chat's range says so ("The chat started on 3 Feb 2022").
 ## 10. History not loaded
 
 - Days inside a gap of the cached history (Sense §3, `Store` gaps with their time spans,
-  Sense §13.2) are **hatched** with "not loaded" across the row; they have no count or heat.
+  Sense §13.2) are **hatched** as MapWrap's gap blocks are: a faint fill, a dashed edge and
+  a line every 4 px; they have no count or heat. So are months none of whose days is loaded
+  (ReportedIssues.md CAL-001).
 - A day only partly covered (a gap starts or ends inside it) shows its known count with
-  "+" ("12+") and a hatched corner.
+  "+" ("12+"); a horizontal line splits it, its heat in one half and the hatching in the
+  other: the top half when its end is loaded (its start isn't), else the bottom half.
+- A month only partly loaded is split the same way by the diagonal from its bottom left
+  corner to its top right one: the top left half is hatched when its last day's end is
+  loaded, else the bottom right half.
 - A click on a gap day shows the chat's "not loaded" row with **Load** (Sense §4.5). No
   counts are estimated.
 - The Calendar starts at the channel's creation date (`create_at`) and ends today. Days

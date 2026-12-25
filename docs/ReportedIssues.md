@@ -105,7 +105,20 @@ Check what happens when not all messages are loaded but calendar shows dates sta
 None.
 
 ### Resolution
-Pending.
+- Built in two steps (user decision): CAL-001a the marks, CAL-001b loading on click.
+- CAL-001a, the marks:
+  - Days and months not loaded are drawn as MapWrap draws its gaps: a faint fill, a dashed edge and a line every 4 px (`Calendar::not_loaded` in `crates/ml_chat/src/calendar_view.rs`), at every level: Week and Month (day cells), Year (the small squares) and All (months).
+  - A partly loaded day says which part isn't loaded (`Gap::Part(Missing)` in `crates/ml_chat/src/calendar.rs`): its end is missing when a gap starts on it, after its last loaded message, and ends on a later day; else its start.
+  - Its cell is split by a horizontal line: the top half hatched for a missing start, the bottom half for a missing end, the heat in the other half (`not_loaded_half`); the count keeps its "+".
+  - A month is not loaded when none of its days is, and partly loaded when some are (`CalendarModel::month_gap`); a partly loaded month has its top left half hatched when its last day's end is loaded, else its bottom right half (`not_loaded_diagonal`).
+  - The scene draws rectangles only, so a month's half is a staircase of 1 px rows, every fourth one darker as MapWrap's lines.
+  - The tooltips say which part isn't loaded: "(earlier ones not loaded)", "(later ones not loaded)", and for a month "Not loaded", "Earlier days not loaded" or "Later days not loaded".
+  - Before, a partly loaded day had a marked corner, a month was marked only when none of its days was loaded, and a Year square not loaded was only a darker square.
+  - `docs/MatterLite-Calendar.md` §10: the marks.
+  - Tests: `gaps_mark_days_not_loaded` extended with the missing halves and months (`crates/ml_chat/src/calendar_tests.rs`); `history_not_loaded_is_drawn_like_mapwrap_gaps`, `a_partly_loaded_day_marks_the_half_not_loaded` and `a_partly_loaded_month_marks_the_half_beyond_its_diagonal` (`crates/ml_chat/src/calendar_view_tests.rs`).
+  - Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+  - Not tested: how it looks in the app, and on the Linux VM.
+- CAL-001b, loading on click: pending.
 
 ### Verification
 Pending.

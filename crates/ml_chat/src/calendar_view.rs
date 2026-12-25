@@ -33,8 +33,8 @@ use warpui::fonts::{FamilyId, Properties, Weight};
 use warpui::text_layout::ClipConfig;
 
 use crate::calendar::{
-    CalendarModel, DateSpan, Gap, Level, Marks, WeekStart, Weekends, is_weekend, month_first,
-    month_last, next_month, week_number, week_start_of,
+    CalendarModel, DateSpan, Gap, Level, Marks, Missing, WeekStart, Weekends, is_weekend,
+    month_first, month_last, next_month, week_number, week_start_of,
 };
 use crate::map_wrap::topic_color;
 use crate::outline::{Month, TopicFocus};
@@ -693,14 +693,68 @@ impl Calendar {
         });
     }
 
-    /// Days not loaded: a faint fill with a dashed edge.
-    fn hatch(&mut self, rect: RectF) {
+    /// History not loaded, as MapWrap draws its gaps: a faint fill, a dashed edge and a line
+    /// every 4 px (ReportedIssues.md CAL-001: it looked like days without messages).
+    fn not_loaded(&mut self, rect: RectF, radius: f32) {
         let muted = self.colors.muted;
         self.layers[CELLS].draws.push(Draw {
             rect,
-            fill: Some(alpha(muted, 0.14)),
-            border: Some((1., alpha(muted, 0.55), true)),
-            radius: 3.,
+            fill: Some(alpha(muted, 0.12)),
+            border: Some((1., alpha(muted, 0.6), true)),
+            radius,
+        });
+        let mut y = rect.min_y() + 3.;
+        while y < rect.max_y() - 2. {
+            let line = RectF::new(
+                vec2f(rect.min_x() + 2., y),
+                vec2f((rect.width() - 4.).max(0.), 1.),
+            );
+            self.rect(CELLS, line, alpha(muted, 0.3), 0.);
+            y += 4.;
+        }
+    }
+
+    /// The half of a partly loaded day that isn't loaded, over its heat: the top one for its
+    /// start, the bottom one for its end.
+    fn not_loaded_half(&mut self, rect: RectF, missing: Missing, radius: f32) {
+        let half = rect.height() / 2.;
+        let top = match missing {
+            Missing::Start => rect.min_y(),
+            Missing::End => rect.min_y() + half,
+        };
+        let part = RectF::new(vec2f(rect.min_x(), top), vec2f(rect.width(), half));
+        let background = self.colors.background;
+        self.rect(CELLS, part, background, radius);
+        self.not_loaded(part, radius);
+    }
+
+    /// The half of a partly loaded month that isn't loaded, over its heat, split by the
+    /// diagonal from the bottom left corner to the top right one: the top left half for its
+    /// start, the bottom right one for its end. The scene draws rectangles only, so the half
+    /// is a staircase of 1 px rows, every fourth one darker as MapWrap's lines.
+    fn not_loaded_diagonal(&mut self, rect: RectF, missing: Missing) {
+        let (muted, background) = (self.colors.muted, self.colors.background);
+        let (w, h) = (rect.width(), rect.height());
+        for row in 0..h.ceil() as usize {
+            let t = (row as f32 + 0.5) / h;
+            let edge = w * (1. - t);
+            let (x, width) = match missing {
+                Missing::Start => (rect.min_x(), edge),
+                Missing::End => (rect.min_x() + edge, w - edge),
+            };
+            if width <= 0. {
+                continue;
+            }
+            let strip = RectF::new(vec2f(x, rect.min_y() + row as f32), vec2f(width, 1.));
+            self.rect(CELLS, strip, background, 0.);
+            let fill = if row % 4 == 3 { 0.3 } else { 0.12 };
+            self.rect(CELLS, strip, alpha(muted, fill), 0.);
+        }
+        self.layers[CELLS].draws.push(Draw {
+            rect,
+            fill: None,
+            border: Some((1., alpha(muted, 0.6), true)),
+            radius: 4.,
         });
     }
 
@@ -874,7 +928,7 @@ impl Calendar {
             self.label(CELLS, vec2f(right - width + 3., y + 1.), width, label);
             right -= width + 3.;
         }
-        let part = model.gap(date) == Some(Gap::Part);
+        let part = matches!(model.gap(date), Some(Gap::Part(_)));
         let count_width = 5.5 * (digits(count) + f32::from(u8::from(part)));
         if count > 0 && right - count_width >= free {
             let text = format!("{count}{}", if part { "+" } else { "" });
@@ -940,11 +994,8 @@ impl Calendar {
             self.rect(CELLS, rect, heat, 4.);
         }
         match model.gap(date) {
-            Some(Gap::Full) if !model.is_active(date) => self.hatch(rect),
-            Some(Gap::Part) => {
-                let corner = RectF::new(vec2f(rect.max_x() - 9., rect.min_y() + 1.), vec2f(8., 8.));
-                self.hatch(corner);
-            }
+            Some(Gap::Full) if !model.is_active(date) => self.not_loaded(rect, 4.),
+            Some(Gap::Part(missing)) => self.not_loaded_half(rect, missing, 4.),
             _ => {}
         }
         if date == self.input.today {
@@ -1361,13 +1412,15 @@ impl Calendar {
                         vec2f(square, square),
                     );
                     if model.contains(date) {
-                        match self.colors.heat(model.heat(date)) {
-                            Some(heat) => self.rect(CELLS, rect, heat, 2.),
-                            None if model.gap(date) == Some(Gap::Full) => {
-                                let muted = self.colors.muted;
-                                self.rect(CELLS, rect, alpha(muted, 0.3), 2.);
+                        match (self.colors.heat(model.heat(date)), model.gap(date)) {
+                            // no messages there, so no heat
+                            (_, Some(Gap::Full)) => self.not_loaded(rect, 2.),
+                            (heat, gap) => {
+                                self.rect(CELLS, rect, heat.unwrap_or(faint), 2.);
+                                if let Some(Gap::Part(missing)) = gap {
+                                    self.not_loaded_half(rect, missing, 2.);
+                                }
                             }
-                            None => self.rect(CELLS, rect, faint, 2.),
                         }
                         let marks = model.marks(date);
                         if [Marks::MENTION, Marks::PINNED, Marks::UNREAD]
@@ -1447,20 +1500,15 @@ impl Calendar {
                 let x = PAD + ALL_LEAD + m as f32 * (cell_w + COLUMN_GAP);
                 let rect = RectF::new(vec2f(x, y), vec2f(cell_w, ALL_ROW));
                 let count = model.month_count(month);
-                if let Some(heat) = self.colors.heat(model.month_heat(month)) {
-                    self.rect(CELLS, rect, heat, 4.);
+                let gap = model.month_gap(month);
+                if gap == Some(Gap::Full) {
+                    self.not_loaded(rect, 4.);
                 } else {
-                    let mut all_gap = true;
-                    let mut date = from;
-                    while date <= to {
-                        if model.gap(date) != Some(Gap::Full) {
-                            all_gap = false;
-                            break;
-                        }
-                        date = date.succ_opt().unwrap_or(to + Days::new(1));
+                    if let Some(heat) = self.colors.heat(model.month_heat(month)) {
+                        self.rect(CELLS, rect, heat, 4.);
                     }
-                    if all_gap {
-                        self.hatch(rect);
+                    if let Some(Gap::Part(missing)) = gap {
+                        self.not_loaded_diagonal(rect, missing);
                     }
                 }
                 // A narrow pane: the month's initial and a smaller count.
@@ -1529,10 +1577,10 @@ impl Calendar {
                 lines.push(format!(
                     "{}{}",
                     plural(count, "message"),
-                    if gap == Some(Gap::Part) {
-                        " (more not loaded)"
-                    } else {
-                        ""
+                    match gap {
+                        Some(Gap::Part(Missing::Start)) => " (earlier ones not loaded)",
+                        Some(Gap::Part(Missing::End)) => " (later ones not loaded)",
+                        _ => "",
                     }
                 ));
                 let marks = model.marks(date).describe();
@@ -1597,6 +1645,14 @@ impl Calendar {
             }
             Target::Month(month) => {
                 let mut lines = vec![month.label(), plural(model.month_count(month), "message")];
+                match model.month_gap(month) {
+                    Some(Gap::Full) => lines.push("Not loaded".to_owned()),
+                    Some(Gap::Part(Missing::Start)) => {
+                        lines.push("Earlier days not loaded".to_owned())
+                    }
+                    Some(Gap::Part(Missing::End)) => lines.push("Later days not loaded".to_owned()),
+                    None => {}
+                }
                 let mut date = month_first(month);
                 let mut matches = 0;
                 while date <= month_last(month) {

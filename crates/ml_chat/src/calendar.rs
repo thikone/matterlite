@@ -336,13 +336,24 @@ pub struct DayInfo {
     pub entries: Vec<(Option<usize>, usize)>,
 }
 
-/// How much of a day lies in history that isn't loaded (§10).
+/// How much of a day or month lies in history that isn't loaded (§10).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Gap {
     /// No messages here: all of it.
     Full,
-    /// A gap starts or ends inside it: "12+".
-    Part,
+    /// A gap starts or ends inside it ("12+"): the part that isn't loaded.
+    Part(Missing),
+}
+
+/// Which part of a partly loaded day or month isn't loaded (ReportedIssues.md CAL-001): its
+/// cell marks that half, the top (top left) one for the start, the bottom (bottom right) one
+/// for the end.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Missing {
+    /// The end is loaded: the history before it isn't.
+    Start,
+    /// The end isn't loaded.
+    End,
 }
 
 /// What the Calendar is built from.
@@ -504,11 +515,46 @@ impl CalendarModel {
         {
             return None;
         }
-        Some(if self.days.get(&date).is_some_and(|day| day.total > 0) {
-            Gap::Part
+        if !self.days.get(&date).is_some_and(|day| day.total > 0) {
+            return Some(Gap::Full);
+        }
+        // a gap starting here, after the day's last loaded message, and ending on a later
+        // day: the day's end isn't loaded
+        let end_missing = self
+            .gaps
+            .iter()
+            .any(|(from, to)| *from == date && *to != date);
+        Some(Gap::Part(if end_missing {
+            Missing::End
         } else {
-            Gap::Full
-        })
+            Missing::Start
+        }))
+    }
+
+    /// How much of a month isn't loaded: all of it when none of its days (in the Calendar) is
+    /// loaded; else the start or the end, by whether its last day's end is loaded.
+    pub fn month_gap(&self, month: Month) -> Option<Gap> {
+        let (from, to) = (
+            month_first(month).max(self.start),
+            month_last(month).min(self.end),
+        );
+        if from > to {
+            return None;
+        }
+        let days = || from.iter_days().take_while(move |date| *date <= to);
+        let gaps: Vec<Option<Gap>> = days().map(|date| self.gap(date)).collect();
+        if gaps.iter().all(Option::is_none) {
+            return None;
+        }
+        if gaps.iter().all(|gap| *gap == Some(Gap::Full)) {
+            return Some(Gap::Full);
+        }
+        let end_loaded = matches!(gaps.last(), Some(None | Some(Gap::Part(Missing::Start))));
+        Some(Gap::Part(if end_loaded {
+            Missing::Start
+        } else {
+            Missing::End
+        }))
     }
 
     pub fn heat(&self, date: NaiveDate) -> u8 {

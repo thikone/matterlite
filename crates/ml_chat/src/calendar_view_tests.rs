@@ -176,3 +176,116 @@ fn the_year_level_keeps_the_year_at_the_top() {
     assert_eq!(year_kept(&year, block - 10.), None);
     assert_eq!(year_kept(&year, block + 40.), Some(2026));
 }
+
+/// A Calendar element whose drawing helpers can be called without a layout.
+fn painter() -> Calendar {
+    let user: mm_model::User = serde_json::from_value(serde_json::json!({
+        "id": "me", "timezone": {"useAutomaticTimezone": "true", "automaticTimezone": "UTC"},
+    }))
+    .unwrap();
+    let today = date(2026, 9, 30);
+    let input = CalendarInput {
+        model: Rc::new(model(date(2026, 1, 1), today)),
+        sense: None,
+        level: Level::All,
+        week_start: WeekStart::Monday,
+        weekends: Weekends::default(),
+        today,
+        clock: Clock {
+            zone: mm_store::Zone::of(&user),
+            military: true,
+        },
+        marking: Rc::new(Marking::default()),
+        menu_open: false,
+    };
+    let colors = CalendarColors {
+        dark: false,
+        text: ColorU::black(),
+        muted: ColorU::new(100, 100, 100, 255),
+        background: ColorU::white(),
+        accent: ColorU::new(0, 0, 255, 255),
+        line: ColorU::black(),
+        hit: ColorU::black(),
+    };
+    let mut calendar = Calendar::new(
+        input,
+        CalendarState::default(),
+        colors,
+        FamilyId(0),
+        13.,
+        |_, _| {},
+    );
+    calendar.layers = (0..LAYERS).map(|_| Layer::default()).collect();
+    calendar
+}
+
+#[test]
+fn history_not_loaded_is_drawn_like_mapwrap_gaps() {
+    // ReportedIssues.md CAL-001: it looked like days without messages
+    let mut calendar = painter();
+    let cell = RectF::new(vec2f(10., 20.), vec2f(40., 40.));
+    calendar.not_loaded(cell, 4.);
+    let draws = &calendar.layers[CELLS].draws;
+    // a dashed edge, then a line every 4 px across it
+    assert_eq!(draws[0].rect, cell);
+    assert!(matches!(draws[0].border, Some((_, _, true))));
+    let lines: Vec<f32> = draws[1..].iter().map(|draw| draw.rect.min_y()).collect();
+    assert_eq!(lines.first(), Some(&23.));
+    assert!(lines.windows(2).all(|pair| pair[1] - pair[0] == 4.));
+    assert!(lines.last().unwrap() < &58.);
+}
+
+#[test]
+fn a_partly_loaded_day_marks_the_half_not_loaded() {
+    // ReportedIssues.md CAL-001: the top half for its start, the bottom one for its end
+    let cell = RectF::new(vec2f(0., 0.), vec2f(40., 40.));
+    for (missing, top) in [(Missing::Start, 0.), (Missing::End, 20.)] {
+        let mut calendar = painter();
+        calendar.not_loaded_half(cell, missing, 4.);
+        let draws = &calendar.layers[CELLS].draws;
+        // the background over the heat, then the mark, both on that half
+        assert_eq!(draws[0].rect, RectF::new(vec2f(0., top), vec2f(40., 20.)));
+        assert_eq!(draws[1].rect, draws[0].rect);
+        assert!(draws.iter().all(|draw| draw.rect.min_y() >= top));
+        assert!(draws.iter().all(|draw| draw.rect.max_y() <= top + 20.));
+    }
+}
+
+#[test]
+fn a_partly_loaded_month_marks_the_half_beyond_its_diagonal() {
+    // ReportedIssues.md CAL-001: split from the bottom left corner to the top right one
+    let cell = RectF::new(vec2f(0., 0.), vec2f(60., 20.));
+    let rows = |missing| {
+        let mut calendar = painter();
+        calendar.not_loaded_diagonal(cell, missing);
+        let draws = calendar.layers[CELLS].draws.clone();
+        // each row: the background, then the mark (the last draw is the cell's dashed edge)
+        assert_eq!(draws.last().unwrap().rect, cell);
+        draws[..draws.len() - 1]
+            .chunks(2)
+            .map(|pair| {
+                (
+                    pair[0].rect.min_y(),
+                    pair[0].rect.min_x(),
+                    pair[0].rect.width(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    // the start: the top left half, wide at the top and narrow at the bottom
+    let start = rows(Missing::Start);
+    assert_eq!(start.len(), 20);
+    assert!(start.iter().all(|&(_, x, _)| x == 0.));
+    assert!(start.windows(2).all(|pair| pair[1].2 < pair[0].2));
+    // the end: the bottom right half, ending at the right edge
+    let end = rows(Missing::End);
+    assert!(
+        end.iter()
+            .all(|&(_, x, width)| (x + width - 60.).abs() < 0.01)
+    );
+    assert!(end.windows(2).all(|pair| pair[1].2 > pair[0].2));
+    // together they fill each row
+    for (a, b) in start.iter().zip(&end) {
+        assert!((a.2 + b.2 - 60.).abs() < 0.01);
+    }
+}
