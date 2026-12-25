@@ -7,13 +7,25 @@
 #   3. Every PROVENANCE.md row points at a path that exists.
 set -euo pipefail
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 cd "$root"
 status=0
 
 fail() {
   echo "error: $*" >&2
   status=1
+}
+
+# The absolute path of an existing file or folder, links resolved. Not `realpath -m`, which
+# macOS doesn't have.
+resolve() {
+  if [[ -d "$1" ]]; then
+    (cd "$1" && pwd -P)
+  elif [[ -e "$1" ]]; then
+    echo "$(cd "$(dirname "$1")" && pwd -P)/$(basename "$1")"
+  else
+    return 1
+  fi
 }
 
 # 1. Reference dependencies.
@@ -23,16 +35,23 @@ while IFS= read -r manifest; do
   fi
   dir="$(dirname "$manifest")"
   while IFS= read -r dep_path; do
-    resolved="$(cd "$dir" && realpath -m "$dep_path")"
+    if ! resolved="$(cd "$dir" && resolve "$dep_path")"; then
+      fail "$manifest: path '$dep_path' does not exist"
+      continue
+    fi
     case "$resolved/" in
       "$root"/*) ;;
       *) fail "$manifest: path dependency '$dep_path' leaves the repository" ;;
     esac
-  done < <(grep -oE 'path *= *"[^"]+"' "$manifest" | sed -E 's/path *= *"([^"]+)"/\1/')
+  done < <(grep -oE '(^|[^A-Za-z0-9_-])path *= *"[^"]+"' "$manifest" | sed -E 's/.*path *= *"([^"]+)"/\1/')
 done < <(git ls-files --cached --others --exclude-standard -- '*Cargo.toml')
 
 # Rows of the PROVENANCE.md table: first column, with backticks stripped.
-mapfile -t rows < <(
+# Not `mapfile`: macOS has bash 3.2.
+rows=()
+while IFS= read -r row; do
+  rows+=("$row")
+done < <(
   grep -E '^\| *`?(crates|assets|script)/' PROVENANCE.md \
     | awk -F'|' '{ gsub(/[ `]/, "", $2); print $2 }'
 )
