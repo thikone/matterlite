@@ -16,7 +16,8 @@
 #    unsigned).
 # 3. Stages the binary, an empty `data` folder (which makes it portable) with a README, the
 #    licences, and the `models` folder (the Sense embedding model and ONNX Runtime, from
-#    script/fetch-models.sh); checks that no user data got into `data`.
+#    script/fetch-models.sh); on macOS also the optional installer (script/macos); checks
+#    that no user data got into `data`.
 # 4. Writes dist/matterlite-<tag>-<platform>.tar.gz (the executable bit survives) and prints
 #    its SHA-256. OUT_DIR overrides dist.
 
@@ -84,6 +85,10 @@ find models -maxdepth 1 -type f ! -name '.*' -exec cp {} "$stage/models/" \;
 if [ "$platform" = macos-arm64 ]; then
     codesign --force --sign - "$stage/models/libonnxruntime.dylib" ||
         fail "ad-hoc signing of ONNX Runtime failed"
+    # The installer checks that it has the binary of its own release.
+    sed "s/@TAG@/$tag/" script/macos/install-macos.sh > "$stage/install-macos.sh"
+    chmod 755 "$stage/install-macos.sh"
+    cp script/macos/uninstall-macos.sh script/macos/icon.png "$stage/"
 fi
 
 # No user data from test runs in the archive.

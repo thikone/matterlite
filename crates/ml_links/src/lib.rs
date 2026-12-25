@@ -288,7 +288,8 @@ fn write_private(file: &Path, text: &str) -> std::io::Result<()> {
 /// Makes the OS open our links with `exe` (this executable): written each time, so a moved
 /// portable folder takes the links over. Windows: `HKCU\Software\Classes\mmauth`. Linux: a
 /// `.desktop` file in `~/.local/share/applications` made the default with `xdg-mime`. macOS
-/// needs an app bundle (the portable build is a bare binary): the link is pasted instead.
+/// takes the links from an app bundle's `Info.plist` (`script/macos/install-macos.sh`), so there is
+/// nothing to write; for the bare binary of the portable build the link is pasted instead.
 pub fn register(exe: &Path) -> Result<(), String> {
     #[cfg(windows)]
     return windows::register(exe);
@@ -296,9 +297,22 @@ pub fn register(exe: &Path) -> Result<(), String> {
     return linux::register(exe);
     #[cfg(not(any(windows, target_os = "linux")))]
     {
-        let _ = exe;
+        if cfg!(target_os = "macos") && in_app_bundle(exe) {
+            return Ok(());
+        }
         Err("Opening mmauth:// links needs an app bundle on this system.".to_owned())
     }
+}
+
+/// Whether `exe` is the program of a macOS app: `<name>.app/Contents/MacOS/<exe>`.
+#[cfg_attr(any(windows, target_os = "linux"), allow(dead_code))]
+fn in_app_bundle(exe: &Path) -> bool {
+    let mut above = exe.ancestors().skip(1);
+    above.next().is_some_and(|dir| dir.ends_with("MacOS"))
+        && above.next().is_some_and(|dir| dir.ends_with("Contents"))
+        && above
+            .next()
+            .is_some_and(|dir| dir.extension().is_some_and(|extension| extension == "app"))
 }
 
 #[cfg(test)]

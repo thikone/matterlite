@@ -32,6 +32,12 @@ use your system's per-user folders instead. The builds aren't signed: Windows Sm
 asks once ("More info" › "Run anyway"), and on macOS remove the quarantine flag with
 `xattr -d com.apple.quarantine matterlite`.
 
+On macOS, `./install-macos.sh` in the unpacked folder optionally makes a `MatterLite.app` in
+`/Applications` (or `--dir <folder>`), with a Dock icon and SSO logins that come back from the
+browser by themselves. The installed app uses your per-user folders, not `data`; accounts and
+settings from `data` aren't copied. Run the installer of a newer archive to update, and
+`./uninstall-macos.sh` to remove the app.
+
 To look at a copy of someone's `data` folder without touching its server, start it with
 `MATTERLITE_OFFLINE=1`: MatterLite opens the cached account (also when its saved login
 belongs to another computer), shows the chats and analyses them, and sends nothing; anything

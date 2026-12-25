@@ -1863,7 +1863,7 @@ Mirror the Warp fork's portable scheme (`script/windows/build-portable.ps1`,
 |---|---|---|
 | Windows x64 | `matterlite-<tag>-windows-x64.zip` | `matterlite.exe`, needed DLLs (if any), `data/` marker, `LICENSE*` |
 | Linux x64 | `matterlite-<tag>-linux-x64.tar.gz` | binary, `data/`, `install.sh` (desktop entry + icon under `$HOME`, checks runtime libs and prints the apt line), `LICENSE*` |
-| macOS arm64 | `matterlite-<tag>-macos-arm64.tar.gz` | ad-hoc signed binary with embedded `Info.plist`, `data/`, `LICENSE*` |
+| macOS arm64 | `matterlite-<tag>-macos-arm64.tar.gz` | ad-hoc signed binary, `data/`, `install-macos.sh` (makes `MatterLite.app`, with the `Info.plist`, icon and models) and `uninstall-macos.sh`, `LICENSE*` |
 
 **Done in M3** (`script/build-portable.ps1` for Windows, `script/build-portable.sh` for
 Linux and macOS; `.github/workflows/build.yml` runs them on every push to `main` and, for a
@@ -1873,8 +1873,9 @@ pre-release when the tag has a suffix): profile `rlto` (thin LTO, stripped), ver
 binary, the PE subsystem and the embedded assets, the staged `data/` audited, licences
 (`LICENSE`, `LICENSE-MIT`, `LICENSE-APACHE`), `README.md` and `PROVENANCE.md` included; macOS
 binaries signed ad hoc. The Windows executable's icon (MatterLite's mark, drawn in code) and
-version resource came in M9 (`crates/matterlite/build.rs`). Not yet: the Linux `install.sh`,
-the macOS `Info.plist`, icon artwork.
+version resource came in M9 (`crates/matterlite/build.rs`). After M9: the macOS installer
+(`script/macos`; its `icon.png` is the mark from `tray/mark.rs` at 824 px on a 1024 px canvas,
+to be rendered again when the mark changes). Not yet: the Linux `install.sh`, icon artwork.
 
 - Shipping the `data/` folder makes the archive portable by default; deleting it switches to
   per-user dirs.

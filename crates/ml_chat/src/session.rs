@@ -464,7 +464,7 @@ fn llm_setup(
 
 /// The embedding model's folder (`script/fetch-models`): `MATTERLITE_MODELS`, else `models`
 /// next to the executable (the portable archive), else in a folder above it (a build in
-/// `target/`, from the repository's `models`). None when it has no model.
+/// `target/`, from the repository's `models`; a macOS app's `Contents/models`). None when it has no model.
 fn models_dir() -> Option<PathBuf> {
     let has_model = |dir: &Path| dir.join(mm_sense::embedding::MODEL_FILE).is_file();
     if let Some(dir) = std::env::var_os("MATTERLITE_MODELS").map(PathBuf::from) {

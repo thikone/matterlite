@@ -118,6 +118,18 @@ fn a_link_isnt_given_to_whoever_took_the_port() {
     );
 }
 
+#[test]
+fn an_app_bundles_program_is_told_from_a_bare_one() {
+    let bundled = |path: &str| in_app_bundle(Path::new(path));
+    assert!(bundled(
+        "/Applications/MatterLite.app/Contents/MacOS/matterlite"
+    ));
+    assert!(!bundled("/Users/a/matterlite-v0.1.0/matterlite"));
+    assert!(!bundled("/Users/a/MatterLite.app/matterlite"));
+    assert!(!bundled("/Users/a/Contents/MacOS/matterlite"));
+    assert!(!bundled("matterlite"));
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn the_desktop_entry_quotes_the_path() {
