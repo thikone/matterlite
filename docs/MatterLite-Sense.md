@@ -378,9 +378,15 @@ at the segment's first message with the permalink flash.
 - **In the timeline**: the hole row becomes a hatched, dashed box: "Older history not loaded
   (the chat started February 2022)" (from the channel's `create_at`), "Messages not loaded
   between March 2024 and June 2024", or "Newer messages not loaded", with a **Load** button.
-  A click on the gap in MapWrap scrolls the timeline to this row and flashes it.
-- **Load**: older history is fetched with `before=<oldest id>` pages, newer with
-  `after=`, a gap between ranges from its newer side; all as P0-interactive requests
+  A click on the older gap in MapWrap scrolls the timeline to this row; a click on a gap
+  between ranges shows the last loaded message before it at the top, like a segment's strip
+  showing the segment's start (ReportedIssues.md MAP-001).
+- **Load**: a hole row within a few rows of the screen loads on the side of the message the
+  list keeps in place (the first on screen): with a message above it on screen, the posts
+  after that side's newest (`after=`, a page plus enough to fill the screen); otherwise a
+  page before the oldest below it (`before=`); newer posts with `after=` the newest. Each
+  page moves the row away from the screen, so the chat stays still until the user scrolls
+  to a hole again (ReportedIssues.md MAP-001). All are P0-interactive requests
   (MatterLite.md §8.5). The block shrinks away as the ranges join.
 - **Analysis** covers the loaded messages only. New history triggers a full recompute
   (§11.2); the map's lanes and colours stay by cluster matching (§11.4).

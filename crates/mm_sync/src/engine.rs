@@ -48,6 +48,8 @@ const RESUME_WAIT: Duration = Duration::from_secs(10);
 const UNCONFIRMED_BEFORE_CHECK: u32 = 3;
 /// Members listed in the Channel tab (the first page of `GET /users?in_channel`).
 const MEMBERS_PAGE: u32 = 200;
+/// The most posts the server sends in one page (`per_page`).
+const MAX_PER_PAGE: u32 = 200;
 /// A failing job is tried this often before it's dropped.
 const JOB_ATTEMPTS: u32 = 3;
 /// `Event::Sync` at most this often (and when the sync goes idle).
@@ -1447,6 +1449,25 @@ impl Engine {
             }
             Command::LoadOlder(channel) => self.load_older(channel),
             Command::LoadNewer(channel) => self.load_newer(channel),
+            Command::LoadBefore { channel, post } => self.enqueue(
+                Priority::Interactive,
+                Job::Older {
+                    channel,
+                    anchor: post,
+                },
+            ),
+            Command::LoadAfter {
+                channel,
+                post,
+                count,
+            } => self.enqueue(
+                Priority::Interactive,
+                Job::Newer {
+                    channel,
+                    anchor: post,
+                    count: count.clamp(1, MAX_PER_PAGE),
+                },
+            ),
             Command::OpenThread(root) => self.enqueue(Priority::Interactive, Job::Thread(root)),
             Command::MarkThreadRead(root) => {
                 if let Some((me, team, root)) = self.thread_team(&root) {
@@ -4070,7 +4091,14 @@ impl Engine {
             .filter(|timeline| !timeline.has_recent())
             .and_then(|timeline| timeline.ranges().last().map(|range| range.newest.clone()));
         if let Some((_, anchor)) = anchor {
-            self.enqueue(Priority::Interactive, Job::Newer { channel, anchor });
+            self.enqueue(
+                Priority::Interactive,
+                Job::Newer {
+                    channel,
+                    anchor,
+                    count: crate::bootstrap::PAGE,
+                },
+            );
         }
     }
 

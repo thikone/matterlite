@@ -288,6 +288,11 @@ impl ChannelView {
     /// (dragging the band, scrubbing). The rows move there if they hold another part of the
     /// chat.
     fn scroll_to_time(&mut self, at: i64, ctx: &mut ViewContext<Self>) {
+        self.scroll_to_time_at(at, 0., ctx);
+    }
+
+    /// [`Self::scroll_to_time`], with the post `offset` below the top.
+    fn scroll_to_time_at(&mut self, at: i64, offset: f32, ctx: &mut ViewContext<Self>) {
         let Some(post) = self.post_at(at, ctx) else {
             return;
         };
@@ -303,7 +308,7 @@ impl ChannelView {
         let Some(chat) = self.key.clone().and_then(|key| self.chats.get_mut(&key)) else {
             return;
         };
-        chat.list.scroll_to(RowKey::Post(post.clone()), 0.);
+        chat.list.scroll_to(RowKey::Post(post.clone()), offset);
         chat.jump_to_new = false;
         self.shown = Some(post);
         self.shown_wait = super::SHOWN_WAIT;
@@ -340,7 +345,10 @@ impl ChannelView {
     }
 
     /// A gap's "not loaded" row in view (§4.5): the rows move to the part of the chat next
-    /// to it, and the list to the row.
+    /// to it, and the list to the row. A gap between loaded stretches shows the last post
+    /// before it at the top instead, beneath the buttons there: the hole below it then loads
+    /// the posts after it, which fill the screen and move the hole away, like a segment's
+    /// strip showing the segment's start (ReportedIssues.md MAP-001).
     fn show_gap(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
         let Some(chat) = self.chat() else { return };
         let Some(map) = &chat.map else { return };
@@ -349,6 +357,11 @@ impl ChannelView {
         };
         if gap.kind == GapKind::Newer || gap.rank >= map.model.len() {
             self.jump_to_bottom(ctx);
+            return;
+        }
+        if gap.kind == GapKind::Between && gap.rank > 0 {
+            let at = map.model.times[gap.rank - 1];
+            self.scroll_to_time_at(at, super::TOP_JUMP_OFFSET, ctx);
             return;
         }
         let at = map.model.times[gap.rank];

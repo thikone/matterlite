@@ -257,6 +257,18 @@ pub enum Command {
     /// Loads the page after the newest loaded post, when the loaded stretch doesn't reach the
     /// newest post (after opening at the first unread post).
     LoadNewer(ChannelId),
+    /// Loads the page before a loaded post: a "not loaded" row above it, reached from below.
+    LoadBefore {
+        channel: ChannelId,
+        post: PostId,
+    },
+    /// Loads `count` posts (at most the server's 200) after a loaded post: a "not loaded" row
+    /// below it, reached from above (ReportedIssues.md MAP-001).
+    LoadAfter {
+        channel: ChannelId,
+        post: PostId,
+        count: u32,
+    },
     /// Loads a whole thread.
     OpenThread(PostId),
     /// Marks a followed thread read now (CRT), as the webapp does while it is on screen.

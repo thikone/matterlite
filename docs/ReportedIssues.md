@@ -360,7 +360,7 @@ Pending.
 ## MAP-001: Loading from MapWrap leaves history between not loaded
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 Click in the top of not fully loaded chat loads oldest messages and keeps messages in between not loaded. Clicking on that not loaded area on MapWrap loads all messages in self-propelling manner like it used to do when I scrolled up to "not loaded" marker in chat.
@@ -400,7 +400,25 @@ Click in the top of not fully loaded chat loads oldest messages and keeps messag
 None.
 
 ### Resolution
-Pending.
+- Cause, confirmed in the code: the hole between the older stretch and the newest one always loaded older posts before the newest stretch, below the hole; reached from above (after a MapWrap click, or scrolling down), the list kept a message above the hole in place, so each page went in under the hole, which stayed in view and asked for the next.
+- A hole now loads on the side of the message the list keeps in place, the first message on screen (`load_if_near_an_end` and `HoleLoads` in `crates/ml_chat/src/channel_view.rs`):
+  - with a message above the hole on screen: the posts after the newest one above it, a page (60) plus as many as the rows on screen (`Command::LoadAfter`, `after=`);
+  - otherwise: a page before the oldest one below it (`Command::LoadBefore`, `before=`);
+  - at the bottom the list keeps the bottom in place, so it loads before the posts below;
+  - each page moves the hole away from the screen, so the chat stays still until the user scrolls to a hole again.
+- The posts on both sides of a hole come from the channel's timeline, not the rows, which may start mid-stretch or combine posts (`hole_bounds`, `RowData::Hole.above` and `below`).
+- Holes between older stretches now load the same way when scrolled to; their Load button stays (user decision).
+- A MapWrap click on a gap between loaded stretches shows the last loaded message before it at the top, beneath the buttons there; its hole then loads the posts after it (`show_gap` and `scroll_to_time_at` in `crates/ml_chat/src/channel_map.rs`).
+- The gap before the oldest loaded message still shows its row, which loads backwards from the oldest loaded message (user decision).
+- The engine: `Command::LoadBefore` and `Command::LoadAfter` (`crates/mm_sync/src/lib.rs`, `engine.rs`); `Job::Newer` takes a page size (`scheduler.rs`), at most the server's 200.
+- The store already joins an `after=` page to the stretch it touches.
+- Not confirmed: what loaded the oldest messages on the click near the top of MapWrap (step 2).
+- `docs/MatterLite-Sense.md` §4.5: the click and the loading.
+- Tests (`crates/ml_chat/src/channel_map_tests.rs`):
+  - `a_hole_loads_on_the_side_of_the_message_kept_in_place`;
+  - `a_hole_knows_the_loaded_posts_on_both_sides`.
+- Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+- Not tested: live in a long chat with gaps, and on the Linux VM.
 
 ### Verification
 Pending.

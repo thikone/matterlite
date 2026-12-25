@@ -62,6 +62,8 @@ pub(crate) enum Job {
     Newer {
         channel: ChannelId,
         anchor: PostId,
+        /// Posts asked for (`per_page`).
+        count: u32,
     },
     /// A post and the pages before and after it.
     Around {
@@ -420,10 +422,14 @@ pub(crate) async fn run(context: Context, job: Job) -> Result<Outcome, ApiError>
         Job::Backfill { channel, anchor } => {
             before(client, &context, channel, anchor, BACKFILL_PAGE).await?
         }
-        Job::Newer { channel, anchor } => {
+        Job::Newer {
+            channel,
+            anchor,
+            count,
+        } => {
             let query = PostsQuery {
                 after: Some(anchor.clone()),
-                per_page: Some(PAGE),
+                per_page: Some(count),
                 ..context.posts()
             };
             Outcome::Page {

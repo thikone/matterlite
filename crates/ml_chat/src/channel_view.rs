@@ -91,6 +91,9 @@ const GUTTER: f32 = AVATAR + 12.;
 const SIDE_PADDING: f32 = 20.;
 /// Rows from either end of the loaded posts at which the next page is asked for.
 const LOAD_MARGIN: usize = 4;
+/// The posts a hole reached from above loads, besides those to fill the screen (the engine's
+/// page, `mm_sync`'s `PAGE`).
+const LOAD_AFTER_PAGE: u32 = 60;
 /// A long chat's rows hold part of it (`timeline::WINDOW_POSTS` when it opens): within this
 /// many rows of either end of them, this many more posts come from the cache.
 const EXTEND_MARGIN: usize = 40;
@@ -307,6 +310,44 @@ struct TopJumps {
     segment: Option<(String, PostId)>,
 }
 
+/// The loads the holes near the screen ask for, the first of each.
+#[derive(Debug, Default, PartialEq)]
+struct HoleLoads {
+    /// The posts before this one (a hole above the first message on screen).
+    before: Option<PostId>,
+    /// The posts after this one (a hole below the first message on screen).
+    after: Option<PostId>,
+    /// The posts after the newest loaded one.
+    newer: bool,
+}
+
+impl HoleLoads {
+    /// A hole near the screen; `anchored_above` when the message the list keeps in place is
+    /// above it.
+    fn add(
+        &mut self,
+        kind: HoleKind,
+        anchored_above: bool,
+        above: &Option<PostId>,
+        below: &Option<PostId>,
+    ) {
+        // kind: every hole the timeline shows; Replies holes load with their thread
+        match kind {
+            HoleKind::Newer => self.newer = true,
+            HoleKind::Replies => {}
+            HoleKind::Older | HoleKind::Gap => match (anchored_above, above, below) {
+                (true, Some(post), _) => {
+                    self.after.get_or_insert_with(|| post.clone());
+                }
+                (false, _, Some(post)) => {
+                    self.before.get_or_insert_with(|| post.clone());
+                }
+                _ => {}
+            },
+        }
+    }
+}
+
 /// A row ready to draw.
 enum RowData {
     Start {
@@ -323,11 +364,20 @@ enum RowData {
     Hole {
         kind: HoleKind,
         label: String,
-        /// The post right below it.
+        /// The newest loaded post above it and the oldest below it (in the channel's
+        /// timeline), the posts a page is loaded after or before.
+        above: Option<PostId>,
         below: Option<PostId>,
     },
     ReplyCount(usize),
     Divider(Box<topics::DividerData>),
+}
+
+impl RowData {
+    /// A row the list keeps in place when rows come in ([`timeline::RowKey::holds_place`]).
+    fn holds_place(&self) -> bool {
+        matches!(self, Self::Post(_) | Self::Activity { .. })
+    }
 }
 
 struct PostData {
@@ -1585,7 +1635,12 @@ impl ChannelView {
         }
     }
 
-    /// Asks for the next page when a loadable hole is within a few rows of the screen.
+    /// Asks for the next page when a loadable hole is within a few rows of the screen. The
+    /// list keeps the first message on screen in place ([`RowKey::holds_place`]), so a hole
+    /// between loaded posts loads on that message's side: after the posts above it when one
+    /// of them is on screen, else before the posts below it. Each page then moves the hole
+    /// away from the screen; a page on the other side would leave it in view to ask for the
+    /// next, to the end of the history (ReportedIssues.md MAP-001).
     fn load_if_near_an_end(&mut self, ctx: &mut ViewContext<Self>) {
         let Some(ChatKey::Channel(channel)) = self.key.clone() else {
             return;
@@ -1599,18 +1654,45 @@ impl ChannelView {
         }
         let first = chat.viewport.first.saturating_sub(LOAD_MARGIN);
         let last = (chat.viewport.last + LOAD_MARGIN).min(rows.len() - 1);
-        let near = |kind: HoleKind| {
-            rows[first..=last]
-                .iter()
-                .any(|row| matches!(row, RowData::Hole { kind: hole, .. } if *hole == kind))
-        };
+        let shown = chat.viewport.first;
+        let mut load = HoleLoads::default();
+        for index in first..=last {
+            let RowData::Hole {
+                kind, above, below, ..
+            } = &rows[index]
+            else {
+                continue;
+            };
+            // at the bottom the list keeps the bottom in place, below any hole
+            let anchored_above = !chat.viewport.at_bottom
+                && rows[shown.min(index)..index]
+                    .iter()
+                    .any(RowData::holds_place);
+            load.add(*kind, anchored_above, above, below);
+        }
         let due = |since: Option<Instant>| since.is_none_or(|at| at.elapsed() > LOAD_RETRY);
         let session = Session::as_ref(ctx);
-        if near(HoleKind::Older) && due(chat.loading_older) {
+        if let Some(post) = load.before
+            && due(chat.loading_older)
+        {
             chat.loading_older = Some(Instant::now());
-            session.send(Command::LoadOlder(channel.clone()));
+            session.send(Command::LoadBefore {
+                channel: channel.clone(),
+                post,
+            });
         }
-        if near(HoleKind::Newer) && due(chat.loading_newer) {
+        if let Some(post) = load.after
+            && due(chat.loading_newer)
+        {
+            chat.loading_newer = Some(Instant::now());
+            // a page, and the rows on screen once more, so the posts fill the screen
+            let shown_rows = chat.viewport.last.saturating_sub(chat.viewport.first) + 1;
+            session.send(Command::LoadAfter {
+                channel: channel.clone(),
+                post,
+                count: LOAD_AFTER_PAGE + shown_rows as u32,
+            });
+        } else if load.newer && due(chat.loading_newer) {
             chat.loading_newer = Some(Instant::now());
             session.send(Command::LoadNewer(channel));
         }
@@ -2501,6 +2583,42 @@ impl BuiltRows {
 }
 
 /// Each row's data for drawing, from the store (the work of a refresh).
+/// The newest loaded post above the hole row at `index` and the oldest below it, from the
+/// channel's timeline: the rows may start or end inside a stretch, or combine posts into an
+/// activity row.
+fn hole_bounds(
+    store: &Store,
+    channel: Option<&ChannelId>,
+    rows: &[Row],
+    index: usize,
+) -> (Option<PostId>, Option<PostId>) {
+    let key = |row: &Row| match row {
+        Row::Post { post, .. } => Some((post.create_at, post.id.clone())),
+        Row::Activity {
+            first, create_at, ..
+        } => Some((*create_at, first.clone())),
+        _ => None,
+    };
+    let Some(timeline) = channel.and_then(|channel| store.timelines.get(channel)) else {
+        return (None, None);
+    };
+    match rows[index + 1..].iter().find_map(key) {
+        Some(next) => {
+            let above = timeline.keys_before(&next).next().cloned();
+            let below = match &above {
+                Some(above) => timeline.keys_after(above).next().cloned(),
+                None => timeline
+                    .keys_after(&(i64::MIN, PostId::default()))
+                    .next()
+                    .cloned(),
+            };
+            (above.map(|key| key.1), below.map(|key| key.1))
+        }
+        // the hole at the end: newer posts not loaded
+        None => (timeline.newest().map(|key| key.1.clone()), None),
+    }
+}
+
 pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> BuiltRows {
     let channel = &params.channel;
     let in_thread = params.in_thread;
@@ -2555,10 +2673,7 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                 };
                 let before = rows[..index].iter().rev().find_map(time);
                 let after = rows[index + 1..].iter().find_map(time);
-                let below = rows[index + 1..].iter().find_map(|row| match row {
-                    Row::Post { post, .. } => Some(post.id.clone()),
-                    _ => None,
-                });
+                let (above, below) = hole_bounds(store, channel.as_ref(), rows, index);
                 let created = channel
                     .as_ref()
                     .and_then(|channel| store.channels.get(channel))
@@ -2568,6 +2683,7 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                 RowData::Hole {
                     kind: *kind,
                     label,
+                    above,
                     below,
                 }
             }
@@ -2926,7 +3042,9 @@ fn render_row_content(
             style.chat.new_message_separator,
             style,
         ),
-        RowData::Hole { kind, label, below } => {
+        RowData::Hole {
+            kind, label, below, ..
+        } => {
             let action = match kind {
                 HoleKind::Older | HoleKind::Newer => Some(ChannelAction::Load(*kind)),
                 HoleKind::Gap => below.clone().map(ChannelAction::LoadGap),
