@@ -329,21 +329,6 @@ impl ChannelView {
             .map(|key| key.1.clone())
     }
 
-    /// The "not loaded" row of the gap holding `day` (a hatched day of the History
-    /// Calendar).
-    pub(crate) fn show_gap_on(&mut self, day: chrono::NaiveDate, ctx: &mut ViewContext<Self>) {
-        let Some(chat) = self.chat() else { return };
-        let Some(map) = &chat.map else { return };
-        let zone = map.model.zone.unwrap_or(mm_store::Zone::Local);
-        let index = map.model.gaps.iter().position(|gap| {
-            gap.from.is_none_or(|from| zone.date(from) <= day)
-                && gap.to.is_none_or(|to| day <= zone.date(to))
-        });
-        if let Some(index) = index {
-            self.show_gap(index, ctx);
-        }
-    }
-
     /// A gap's "not loaded" row in view (§4.5): the rows move to the part of the chat next
     /// to it, and the list to the row. A gap between loaded stretches shows the last post
     /// before it at the top instead, beneath the buttons there: the hole below it then loads

@@ -88,12 +88,12 @@ const MONTHS: [&str; 12] = [
 /// What the Calendar asks of the History pane.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CalendarAction {
-    /// A click on an active day (or a month at All: its first active day).
+    /// A click on a day with messages or not loaded (all of it or part of it).
     OpenDay(NaiveDate),
+    /// A click on a month at All.
+    OpenMonth(Month),
     /// A click on a segment's line or bar.
     OpenSegment { segment: usize, day: NaiveDate },
-    /// A click on a day that isn't loaded.
-    OpenGap(NaiveDate),
     /// A drag or Shift+click across days.
     Range(NaiveDate, NaiveDate),
     /// Ctrl+Wheel: a level out or in, keeping `anchor` (a date at that height in the view).
@@ -1571,7 +1571,7 @@ impl Calendar {
                 let gap = model.gap(date);
                 if gap == Some(Gap::Full) && count == 0 {
                     lines.push("Not loaded".to_owned());
-                    lines.push("Click: show where it is in the chat".to_owned());
+                    lines.push("Click: load this day".to_owned());
                     return lines;
                 }
                 lines.push(format!(
@@ -1646,7 +1646,10 @@ impl Calendar {
             Target::Month(month) => {
                 let mut lines = vec![month.label(), plural(model.month_count(month), "message")];
                 match model.month_gap(month) {
-                    Some(Gap::Full) => lines.push("Not loaded".to_owned()),
+                    Some(Gap::Full) => {
+                        lines.push("Not loaded".to_owned());
+                        lines.push("Click: load this month".to_owned());
+                    }
                     Some(Gap::Part(Missing::Start)) => {
                         lines.push("Earlier days not loaded".to_owned())
                     }
@@ -2039,21 +2042,16 @@ impl Element for Calendar {
                         let day = under.filter(|&d| model.within(segment, d)).unwrap_or(day);
                         Some(CalendarAction::OpenSegment { segment, day })
                     }
-                    Target::Day(day) if model.is_active(day) => Some(CalendarAction::OpenDay(day)),
-                    Target::Day(day) if model.gap(day).is_some() => {
-                        Some(CalendarAction::OpenGap(day))
+                    Target::Day(day) if model.is_active(day) || model.gap(day).is_some() => {
+                        Some(CalendarAction::OpenDay(day))
                     }
-                    Target::Month(month) => match model.first_day_of(month) {
-                        Some(day) => Some(CalendarAction::OpenDay(day)),
-                        None => {
-                            let first = month_first(month).max(model.start);
-                            model
-                                .gap(first)
-                                .is_some()
-                                .then_some(CalendarAction::OpenGap(first))
-                        }
-                    },
-                    Target::Day(_) => None,
+                    Target::Month(month)
+                        if model.first_day_of(month).is_some()
+                            || model.month_gap(month).is_some() =>
+                    {
+                        Some(CalendarAction::OpenMonth(month))
+                    }
+                    Target::Day(_) | Target::Month(_) => None,
                 };
                 if let Some(action) = action {
                     (self.on_action)(action, ctx);

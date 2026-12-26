@@ -247,3 +247,32 @@ fn a_span_shows_part_of_the_timeline_and_the_line_stays_put() {
         ["date 2026-01-10", "a"]
     );
 }
+
+#[test]
+fn a_day_starts_at_its_midnight_in_the_zone() {
+    // ReportedIssues.md CAL-001: a Calendar day loads from its start
+    let zone = |name: &str| Zone::Named(name.parse().unwrap());
+    let day = |y, m, d| NaiveDate::from_ymd_opt(y, m, d).unwrap();
+    let utc = |text: &str| {
+        DateTime::parse_from_rfc3339(text)
+            .unwrap()
+            .timestamp_millis()
+    };
+    assert_eq!(
+        zone("UTC").day_start_ms(day(2026, 1, 10)),
+        utc("2026-01-10T00:00:00Z")
+    );
+    assert_eq!(
+        zone("Europe/Berlin").day_start_ms(day(2026, 7, 1)),
+        utc("2026-06-30T22:00:00Z")
+    );
+    // Brazil's clocks skipped from midnight to 01:00 on 4 November 2018
+    assert_eq!(
+        zone("America/Sao_Paulo").day_start_ms(day(2018, 11, 4)),
+        utc("2018-11-04T03:00:00Z")
+    );
+    assert_eq!(
+        zone("UTC").date(zone("UTC").day_start_ms(day(2026, 1, 10))),
+        day(2026, 1, 10)
+    );
+}

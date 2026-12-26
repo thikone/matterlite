@@ -58,6 +58,8 @@ pub(crate) enum Job {
     Older {
         channel: ChannelId,
         anchor: PostId,
+        /// Posts asked for (`per_page`).
+        count: u32,
     },
     Newer {
         channel: ChannelId,
@@ -400,7 +402,11 @@ pub(crate) async fn run(context: Context, job: Job) -> Result<Outcome, ApiError>
                 request: PageRequest::Newest,
             }
         }
-        Job::Older { channel, anchor } => before(client, &context, channel, anchor, PAGE).await?,
+        Job::Older {
+            channel,
+            anchor,
+            count,
+        } => before(client, &context, channel, anchor, count).await?,
         Job::Around { channel, post } => {
             let target = client.get_post(&post).await?;
             let page = |before: bool| PostsQuery {

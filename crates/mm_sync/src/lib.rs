@@ -22,6 +22,7 @@ mod limiter;
 mod scheduler;
 mod sense;
 mod sense_llm;
+mod span;
 pub mod sso;
 mod texts;
 
@@ -257,6 +258,14 @@ pub enum Command {
     /// Loads the page after the newest loaded post, when the loaded stretch doesn't reach the
     /// newest post (after opening at the first unread post).
     LoadNewer(ChannelId),
+    /// Loads a chat's history between two times in ms, `from` up to `to` (a day or month of
+    /// the History Calendar, ReportedIssues.md CAL-001): pages from the loaded stretch nearest
+    /// it, towards it, until none of it is left not loaded. A new one replaces the chat's last.
+    LoadSpan {
+        channel: ChannelId,
+        from: i64,
+        to: i64,
+    },
     /// Loads the page before a loaded post: a "not loaded" row above it, reached from below.
     LoadBefore {
         channel: ChannelId,

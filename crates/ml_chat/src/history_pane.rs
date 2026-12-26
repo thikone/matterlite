@@ -134,8 +134,6 @@ pub type SearchMatches = (ChannelId, Rc<Vec<(i64, PostId)>>);
 pub enum HistoryEvent {
     ShowPost(PostId),
     Filter(Option<ChatFilter>),
-    /// A Calendar day that isn't loaded: the chat's "not loaded" row for it.
-    ShowGap(NaiveDate),
     /// The message matches of the chat's search (time and post, in order), for MapWrap's
     /// search strip.
     Matches(Option<SearchMatches>),
@@ -1097,22 +1095,67 @@ impl HistoryPane {
         ctx.notify();
     }
 
-    /// Opens the selected day (Enter, a click): its first message, or the chat's "not
-    /// loaded" row.
+    /// Opens the selected day (Enter, a click): shows its first message in the chat, and
+    /// loads it where it isn't loaded, all of it or part of it (ReportedIssues.md CAL-001).
     fn open_day(&mut self, day: NaiveDate, ctx: &mut ViewContext<Self>) {
         let Some(model) = self.calendar.clone() else {
             return;
         };
         self.selected_day = Some(day);
         self.selected_segment = None;
-        if let Some(post) = model.first_post(day).cloned() {
-            self.show_from_calendar(post, ctx);
-        } else if model.gap(day).is_some() {
-            ctx.emit(HistoryEvent::ShowGap(day));
-            ctx.notify();
-        } else {
-            ctx.notify();
+        if model.gap(day).is_some() {
+            self.load_days(day, day, ctx);
         }
+        match model.first_post(day).cloned() {
+            Some(post) => self.show_from_calendar(post, ctx),
+            None => ctx.notify(),
+        }
+    }
+
+    /// Opens a month (a click at All): shows its first day's first message in the chat, and
+    /// loads its days not loaded (ReportedIssues.md CAL-001).
+    fn open_month(&mut self, month: Month, ctx: &mut ViewContext<Self>) {
+        let Some(model) = self.calendar.clone() else {
+            return;
+        };
+        if model.month_gap(month).is_some() {
+            let from = calendar::month_first(month).max(model.start);
+            let to = calendar::month_last(month).min(model.end);
+            self.load_days(from, to, ctx);
+        }
+        match model.first_day_of(month) {
+            Some(day) => {
+                self.selected_day = Some(day);
+                self.selected_segment = None;
+                if let Some(post) = model.first_post(day).cloned() {
+                    self.show_from_calendar(post, ctx);
+                }
+            }
+            None => self.selected_day = Some(calendar::month_first(month).max(model.start)),
+        }
+        ctx.notify();
+    }
+
+    /// Loads the chat's days `from` to `to`: the engine pages from the nearest loaded history
+    /// towards them, and the Calendar shows their messages as they come.
+    fn load_days(&self, from: NaiveDate, to: NaiveDate, ctx: &ViewContext<Self>) {
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        let session = Session::as_ref(ctx);
+        let Some(zone) = session
+            .store()
+            .and_then(|store| store.read().ok())
+            .map(|store| Clock::of(&store).zone)
+        else {
+            return;
+        };
+        let end = to.succ_opt().unwrap_or(to);
+        session.send(Command::LoadSpan {
+            channel,
+            from: zone.day_start_ms(from),
+            to: zone.day_start_ms(end),
+        });
     }
 
     /// Moves the Calendar's selection to `day` (within the chat) and keeps it in view.
@@ -3311,6 +3354,7 @@ impl TypedActionView for HistoryPane {
                 match action {
                     CalendarAction::Rest { .. } => {}
                     CalendarAction::OpenDay(day) => self.open_day(*day, ctx),
+                    CalendarAction::OpenMonth(month) => self.open_month(*month, ctx),
                     CalendarAction::OpenSegment { segment, day } => {
                         let Some(post) = self
                             .sense
@@ -3323,11 +3367,6 @@ impl TypedActionView for HistoryPane {
                         self.selected_day = Some(*day);
                         self.selected_segment = Some(*segment);
                         self.show_from_calendar(post, ctx);
-                    }
-                    CalendarAction::OpenGap(day) => {
-                        self.selected_day = Some(*day);
-                        ctx.emit(HistoryEvent::ShowGap(*day));
-                        ctx.notify();
                     }
                     CalendarAction::Range(from, to) => {
                         let mut history = self.chat_history(&channel, ctx);

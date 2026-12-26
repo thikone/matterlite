@@ -148,6 +148,8 @@ struct Engine {
     limiter: Limiter,
     queue: Queue,
     running: usize,
+    /// The spans of history being loaded, by chat (`Command::LoadSpan`).
+    spans: HashMap<ChannelId, crate::span::SpanLoad>,
     jobs_done: usize,
     job_attempts: HashMap<String, u32>,
     sync_paused: bool,
@@ -248,6 +250,7 @@ pub(crate) async fn run(
         limiter,
         queue: Queue::default(),
         running: 0,
+        spans: HashMap::new(),
         jobs_done: 0,
         job_attempts: HashMap::new(),
         sync_paused: false,
@@ -1449,11 +1452,16 @@ impl Engine {
             }
             Command::LoadOlder(channel) => self.load_older(channel),
             Command::LoadNewer(channel) => self.load_newer(channel),
+            Command::LoadSpan { channel, from, to } => {
+                self.spans.remove(&channel);
+                self.continue_span(channel, from, to, None);
+            }
             Command::LoadBefore { channel, post } => self.enqueue(
                 Priority::Interactive,
                 Job::Older {
                     channel,
                     anchor: post,
+                    count: crate::bootstrap::PAGE,
                 },
             ),
             Command::LoadAfter {
@@ -4077,7 +4085,42 @@ impl Engine {
             .get(&channel)
             .and_then(|timeline| timeline.oldest_of_recent().cloned());
         if let Some((_, anchor)) = anchor {
-            self.enqueue(Priority::Interactive, Job::Older { channel, anchor });
+            self.enqueue(
+                Priority::Interactive,
+                Job::Older {
+                    channel,
+                    anchor,
+                    count: crate::bootstrap::PAGE,
+                },
+            );
+        }
+    }
+
+    /// Asks for the next page towards a span of history being loaded; done once none of it is
+    /// left not loaded, or when the page would be the last one again (it brought nothing).
+    fn continue_span(&mut self, channel: ChannelId, from: i64, to: i64, last: Option<Job>) {
+        let next = self
+            .store
+            .read()
+            .expect("store lock")
+            .timelines
+            .get(&channel)
+            .and_then(|timeline| crate::span::span_job(&channel, timeline, from, to));
+        match next {
+            Some(job) if Some(&job) != last.as_ref() => {
+                self.spans.insert(
+                    channel,
+                    crate::span::SpanLoad {
+                        from,
+                        to,
+                        job: job.clone(),
+                    },
+                );
+                self.enqueue(Priority::Interactive, job);
+            }
+            _ => {
+                self.spans.remove(&channel);
+            }
         }
     }
 
@@ -4322,6 +4365,11 @@ impl Engine {
                     .add_posts(&channel, &list, request);
                 self.emit_changes(deltas).await;
                 self.fetch_missing_authors(&list, priority);
+                // the walk towards a span goes on after its own page only
+                if let Some(span) = self.spans.get(&channel).filter(|span| span.job == *job) {
+                    let (from, to, last) = (span.from, span.to, span.job.clone());
+                    self.continue_span(channel.clone(), from, to, Some(last));
+                }
                 if since_incomplete {
                     self.enqueue(Priority::Recent, Job::Newest(channel.clone()));
                 }

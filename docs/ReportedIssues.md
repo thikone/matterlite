@@ -66,7 +66,7 @@ Pending.
 ## CAL-001: Calendar days not loaded look like days without messages
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 Check what happens when not all messages are loaded but calendar shows dates starting with chat creation time - show them or not show, load on click for that date or load all up to it.
@@ -118,7 +118,21 @@ None.
   - Tests: `gaps_mark_days_not_loaded` extended with the missing halves and months (`crates/ml_chat/src/calendar_tests.rs`); `history_not_loaded_is_drawn_like_mapwrap_gaps`, `a_partly_loaded_day_marks_the_half_not_loaded` and `a_partly_loaded_month_marks_the_half_beyond_its_diagonal` (`crates/ml_chat/src/calendar_view_tests.rs`).
   - Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
   - Not tested: how it looks in the app, and on the Linux VM.
-- CAL-001b, loading on click: pending.
+- CAL-001b, loading on click:
+  - A click on a day or month not loaded, all of it or part of it, loads it, a month all its days (no cap; user decision): `Command::LoadSpan` with the span in ms (`HistoryPane::load_days` in `crates/ml_chat/src/history_pane.rs`, the day starts from `Zone::day_start_ms` in `crates/mm_store/src/items.rs`).
+  - The server can't be asked for a date's posts, so the engine pages from the loaded history (user decision, over a server search for a message of the day): from the loaded stretch nearest the span by time, towards it, 200 posts a page, until no gap of the timeline is left in it (`span_job` in `crates/mm_sync/src/span.rs`, new; `Engine::continue_span` in `engine.rs`).
+    - The posts between the stretch and the span are loaded too.
+    - The walk goes on after its own page only, and ends when the next page would be the same as the last (nothing came).
+    - A new click replaces the chat's walk.
+    - `Job::Older` takes a page size, as `Job::Newer` does.
+  - A partly loaded day or month still shows its first message in the chat, and loads the rest (user decision; `open_day`, `open_month`).
+  - The Calendar shows the messages as they come, so its topics and heat become the real ones.
+  - Tooltips: "Click: load this day", "Click: load this month".
+  - Removed: the Calendar's `OpenGap`, the History pane's `ShowGap` and `ChannelView::show_gap_on`, which showed the gap's row in the chat; nothing else used them.
+  - `docs/MatterLite-Calendar.md` §8 (the click) and §10.
+  - Tests: `a_span_not_loaded_pages_from_the_nearer_stretch` and `the_newest_posts_not_loaded_page_after_the_newest_loaded` (`crates/mm_sync/src/span_tests.rs`); `a_day_starts_at_its_midnight_in_the_zone` (`crates/mm_store/src/items_tests.rs`).
+  - Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+  - Not tested: live against a server, and on the Linux VM.
 
 ### Verification
 Pending.

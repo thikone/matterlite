@@ -7,7 +7,7 @@
 
 use std::sync::Arc;
 
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use chrono_tz::Tz;
 use mm_model::{ChannelId, Post, PostId, User};
 
@@ -264,6 +264,26 @@ impl Zone {
     pub fn offset_seconds(self, at_ms: i64) -> i32 {
         let utc = DateTime::<Utc>::from_timestamp_millis(at_ms).unwrap_or_default();
         (self.local(at_ms) - utc.naive_utc()).num_seconds() as i32
+    }
+
+    /// When `date` starts in this zone, in ms; at a midnight a clock change skips, the first
+    /// moment after it.
+    pub fn day_start_ms(self, date: NaiveDate) -> i64 {
+        let midnight = date.and_time(NaiveTime::MIN);
+        let first = |local: NaiveDateTime| match self {
+            Self::Named(tz) => tz
+                .from_local_datetime(&local)
+                .earliest()
+                .map(|at| at.timestamp_millis()),
+            Self::Local => Local
+                .from_local_datetime(&local)
+                .earliest()
+                .map(|at| at.timestamp_millis()),
+        };
+        // clock changes move by an hour or less
+        first(midnight)
+            .or_else(|| first(midnight + chrono::Duration::hours(1)))
+            .unwrap_or_else(|| midnight.and_utc().timestamp_millis())
     }
 
     pub fn local(self, at_ms: i64) -> NaiveDateTime {

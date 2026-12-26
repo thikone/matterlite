@@ -289,7 +289,7 @@ Week shows the icons, Month at most two (by the order above), Year a single dot.
 | Click an active day (or month at All) | Select the day and its first entry (segment or day, §4.2), or with a filter the first entry with a filtered message; show the day's first (filtered) message in the chat (`ChannelView::show_post`, with `Command::LoadAround` when not loaded) with the permalink flash. The Calendar stays; MapWrap follows the chat |
 | Click a segment line or bar | Select that segment and show its first message |
 | Click an empty day, a week number, a month header | Nothing |
-| Click a gap day | Show the gap's "not loaded" row in the chat with its **Load** button (Sense §4.5) |
+| Click a day or month not loaded, all of it or part of it | Load it: the engine pages from the nearest loaded history towards it (`Command::LoadSpan`) until none of it is left not loaded, and the Calendar shows its messages as they come; a partly loaded one also shows its first message in the chat (ReportedIssues.md CAL-001) |
 | Hover a cell | Tooltip (§7.1) |
 | Right-click a segment line | Sense's segment menu: Focus this topic, Focus this label/broad topic |
 
@@ -395,8 +395,11 @@ the chat's range says so ("The chat started on 3 Feb 2022").
 - A month only partly loaded is split the same way by the diagonal from its bottom left
   corner to its top right one: the top left half is hatched when its last day's end is
   loaded, else the bottom right half.
-- A click on a gap day shows the chat's "not loaded" row with **Load** (Sense §4.5). No
-  counts are estimated.
+- A click on a day or month not loaded (all of it or part of it) loads it, a month all its
+  days: the server can't be asked for a date's posts, so the engine pages (200 posts a
+  page) from the loaded stretch nearest it by time, towards it, until no gap is left in it;
+  the posts between are loaded too (`mm_sync` `span`, ReportedIssues.md CAL-001). No counts
+  are estimated.
 - The Calendar starts at the channel's creation date (`create_at`) and ends today. Days
   older than the oldest loaded post are one gap up to the creation date.
 
