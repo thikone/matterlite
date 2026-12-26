@@ -285,3 +285,45 @@ fn the_files_and_search_pages_have_shortcuts_regex_and_case_with_keys() {
         });
     });
 }
+
+#[test]
+fn the_history_page_has_shortcuts_regex_and_case_with_keys() {
+    // ReportedIssues.md UI-002 step 4c
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            let find = |name: &str| {
+                list.iter()
+                    .find(|shortcut| shortcut.name == name)
+                    .unwrap_or_else(|| panic!("{name}"))
+                    .clone()
+            };
+            let regex = if cfg!(target_os = "macos") {
+                "cmd-alt-r"
+            } else {
+                "alt-r"
+            };
+            assert_eq!(find("history_page:regex").default_keys, Some(keys(regex)));
+            for name in [
+                "history_page:match_messages",
+                "history_page:filter_chat",
+                "history_page:outline",
+                "history_page:calendar",
+                "history_page:show_menu",
+                "history_page:clear_dates",
+                "history_page:focus_menu",
+                "history_page:next_in_focus",
+                "history_page:load_older",
+                "history_page:search_server",
+                "history_page:reanalyse",
+                "history_page:allow_model",
+                "history_page:set_up_model",
+            ] {
+                let shortcut = find(name);
+                assert_eq!(shortcut.group, group::TOOL_PANEL, "{name}");
+                assert_eq!(shortcut.default_keys, None, "{name}");
+            }
+        });
+    });
+}

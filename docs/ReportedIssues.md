@@ -785,6 +785,18 @@ Step 4b, the search bar's toggles and the Files and Search pages:
 - Tests: `a_toggle_shortcut_acts_as_a_click_on_the_toggle` and `a_page_gets_regex_and_case_keys_and_its_toggles_without` (`crates/ml_workspace/src/search_bar_tests.rs`), `the_files_and_search_pages_have_shortcuts_regex_and_case_with_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
 - Not tested: live in the app, and on the Linux VM.
 
+Step 4c, the History page (`crates/ml_chat/src/history_pane.rs`):
+- Its buttons are one list, `HistoryPane::shown_buttons` (`HistoryButton`), which decides when their shortcuts act (`history_page:*`, without keys); each has a tooltip saying what a click does, with its keys:
+  - Outline and Calendar, Show ▾, the date range chip (clears it);
+  - with an analysis: Focus ▾, ◀ and ▶ (the previous and next segment in the focus);
+  - in the Outline: Download & search remaining, Load older messages, Search older on server;
+  - in the footer: Re-analyse, Labels…, and the language model's line (Turn on, Use it, Allow, Set up… or Language model…, Not here), built once by `model_line` for drawing and for the shortcuts.
+- Its search bar's toggles: `history_page:regex` and `history_page:case_sensitive` on Alt+R and Alt+C, `history_page:match_messages`, `match_topics`, `match_attachments` and `filter_chat` without keys.
+- The Calendar's level buttons (Week, Month, Year, All) come with the Calendar, step 8.
+- The Outline's months and lines aren't buttons and are unchanged.
+- Tests: `the_history_page_has_shortcuts_regex_and_case_with_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
+- Not tested: live in the app (the shortcuts' guards included), and on the Linux VM.
+
 ### Verification
 Pending.
 

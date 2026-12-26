@@ -41,6 +41,8 @@ use std::sync::Arc;
 use chrono::{Datelike as _, Days, Months, NaiveDate};
 use diesel::sqlite::SqliteConnection;
 use ml_editor::NavigationKey;
+use ml_workspace::search_bar::{BarToggle, QueryShortcuts, shortcut_bindings};
+use ml_workspace::tooltips::{shortcut_tooltip, tooltip_button};
 use ml_workspace::{
     Matcher, SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec,
 };
@@ -62,6 +64,7 @@ use warpui::elements::{
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::{
     AppContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView, View,
     ViewContext, ViewHandle,
@@ -158,8 +161,195 @@ struct ChatHistory {
     range: Option<(NaiveDate, NaiveDate)>,
 }
 
+/// The History page's search bar: messages, topics and attachments, and the chat filter,
+/// with shortcuts (ReportedIssues.md UI-002).
+fn search_options() -> SearchBarOptions {
+    let toggle = |id, icon, tooltip, on, shortcut| ToggleSpec {
+        id,
+        icon,
+        tooltip,
+        on,
+        shortcut: Some(shortcut),
+    };
+    SearchBarOptions {
+        placeholder: "Search messages, topics and dates".into(),
+        query_options: true,
+        query_shortcuts: Some(QueryShortcuts {
+            regex: "history_page:regex",
+            case_sensitive: "history_page:case_sensitive",
+        }),
+        toggle_groups: vec![
+            ToggleGroup {
+                toggles: vec![
+                    toggle(
+                        MESSAGES_TOGGLE,
+                        Icon::MessageChatSquare,
+                        "Match message text, authors and file names",
+                        true,
+                        "history_page:match_messages",
+                    ),
+                    toggle(
+                        TOPICS_TOGGLE,
+                        Icon::Hash,
+                        "Match topic titles, topic names and dates",
+                        true,
+                        "history_page:match_topics",
+                    ),
+                    toggle(
+                        FILES_TOGGLE,
+                        Icon::Paperclip,
+                        "Match the content of downloaded attachments",
+                        false,
+                        "history_page:match_attachments",
+                    ),
+                ],
+                keep_one_on: true,
+            },
+            ToggleGroup {
+                toggles: vec![toggle(
+                    FILTER_TOGGLE,
+                    Icon::FilterFunnel,
+                    "Show only matching messages in the chat",
+                    false,
+                    "history_page:filter_chat",
+                )],
+                keep_one_on: false,
+            },
+        ],
+    }
+}
+
+/// A button of the History page with a shortcut (ReportedIssues.md UI-002); the shortcut does
+/// what a click does while the button is shown. The Calendar's level buttons are the
+/// Calendar's (UI-002 step 8).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryButton {
+    Outline,
+    Calendar,
+    ShowMenu,
+    ClearRange,
+    FocusMenu,
+    PreviousFocus,
+    NextFocus,
+    DownloadRemaining,
+    LoadOlder,
+    SearchServer,
+    Reanalyse,
+    Labels,
+    /// The language model's line: Sense on in this chat, the model used or not, allowed,
+    /// set up.
+    TurnOnSense,
+    UseModel,
+    AllowModel,
+    SetUpModel,
+    NoModelHere,
+}
+
+impl HistoryButton {
+    const ALL: [HistoryButton; 17] = [
+        HistoryButton::Outline,
+        HistoryButton::Calendar,
+        HistoryButton::ShowMenu,
+        HistoryButton::ClearRange,
+        HistoryButton::FocusMenu,
+        HistoryButton::PreviousFocus,
+        HistoryButton::NextFocus,
+        HistoryButton::DownloadRemaining,
+        HistoryButton::LoadOlder,
+        HistoryButton::SearchServer,
+        HistoryButton::Reanalyse,
+        HistoryButton::Labels,
+        HistoryButton::TurnOnSense,
+        HistoryButton::UseModel,
+        HistoryButton::AllowModel,
+        HistoryButton::SetUpModel,
+        HistoryButton::NoModelHere,
+    ];
+
+    fn shortcut(self) -> &'static str {
+        match self {
+            HistoryButton::Outline => "history_page:outline",
+            HistoryButton::Calendar => "history_page:calendar",
+            HistoryButton::ShowMenu => "history_page:show_menu",
+            HistoryButton::ClearRange => "history_page:clear_dates",
+            HistoryButton::FocusMenu => "history_page:focus_menu",
+            HistoryButton::PreviousFocus => "history_page:previous_in_focus",
+            HistoryButton::NextFocus => "history_page:next_in_focus",
+            HistoryButton::DownloadRemaining => "history_page:download_remaining",
+            HistoryButton::LoadOlder => "history_page:load_older",
+            HistoryButton::SearchServer => "history_page:search_server",
+            HistoryButton::Reanalyse => "history_page:reanalyse",
+            HistoryButton::Labels => "history_page:labels",
+            HistoryButton::TurnOnSense => "history_page:turn_on_sense",
+            HistoryButton::UseModel => "history_page:use_model",
+            HistoryButton::AllowModel => "history_page:allow_model",
+            HistoryButton::SetUpModel => "history_page:set_up_model",
+            HistoryButton::NoModelHere => "history_page:no_model_here",
+        }
+    }
+
+    /// What a click does, for its tooltip and the Shortcuts page.
+    fn description(self) -> &'static str {
+        match self {
+            HistoryButton::Outline => "Show the chat's topics as an outline",
+            HistoryButton::Calendar => "Show the chat's days in a calendar",
+            HistoryButton::ShowMenu => "Choose which messages to show",
+            HistoryButton::ClearRange => "Show every date again",
+            HistoryButton::FocusMenu => "Choose the topics to focus on",
+            HistoryButton::PreviousFocus => "Go to the previous segment in the focus",
+            HistoryButton::NextFocus => "Go to the next segment in the focus",
+            HistoryButton::DownloadRemaining => {
+                "Download the attachments not on this computer yet and search their content"
+            }
+            HistoryButton::LoadOlder => "Load the chat's older messages",
+            HistoryButton::SearchServer => "Search the chat's older messages on the server",
+            HistoryButton::Reanalyse => "Analyse the chat's topics again",
+            HistoryButton::Labels => "Change the topics' labels",
+            HistoryButton::TurnOnSense => "Turn on Sense in this chat",
+            HistoryButton::UseModel => "Use the language model in this chat, for topic titles",
+            HistoryButton::AllowModel => {
+                "Allow sending the chat's text to the language model, for topic titles"
+            }
+            HistoryButton::SetUpModel => "Set up the language model",
+            HistoryButton::NoModelHere => "Stop using the language model in this chat",
+        }
+    }
+
+    fn action(self) -> HistoryAction {
+        match self {
+            HistoryButton::Outline => HistoryAction::SetMode(Mode::Outline),
+            HistoryButton::Calendar => HistoryAction::SetMode(Mode::Calendar),
+            HistoryButton::ShowMenu => HistoryAction::ToggleShowMenu,
+            HistoryButton::ClearRange => HistoryAction::ClearRange,
+            HistoryButton::FocusMenu => HistoryAction::ToggleFocusMenu,
+            HistoryButton::PreviousFocus => HistoryAction::Step { forward: false },
+            HistoryButton::NextFocus => HistoryAction::Step { forward: true },
+            HistoryButton::DownloadRemaining => HistoryAction::DownloadRemaining,
+            HistoryButton::LoadOlder => HistoryAction::LoadOlder,
+            HistoryButton::SearchServer => HistoryAction::SearchServer,
+            HistoryButton::Reanalyse => HistoryAction::Reanalyse,
+            HistoryButton::Labels => HistoryAction::Labels,
+            HistoryButton::TurnOnSense | HistoryButton::NoModelHere => {
+                HistoryAction::SenseMode(ChatMode::Embedding)
+            }
+            HistoryButton::UseModel => HistoryAction::SenseMode(ChatMode::Llm),
+            HistoryButton::AllowModel => HistoryAction::LlmAllow(true),
+            HistoryButton::SetUpModel => HistoryAction::LlmSetup,
+        }
+    }
+
+    /// The button's tooltip, with its keys.
+    fn tooltip(self, app: &AppContext) -> Box<dyn Element> {
+        shortcut_tooltip(app, self.description(), self.shortcut())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum HistoryAction {
+    /// A button with a shortcut, clicked or by its keys: what it does, while it is shown.
+    Press(HistoryButton),
+    /// A search bar toggle's shortcut, passed on to the bar.
+    SearchToggle(BarToggle),
     ToggleMonth(Month),
     /// A click on line `line`: shows its post in the chat, and the line is the current one.
     Show {
@@ -398,54 +588,7 @@ pub struct HistoryPane {
 
 impl HistoryPane {
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
-        let search = ctx.add_typed_action_view(|ctx| {
-            SearchBarView::new(
-                SearchBarOptions {
-                    placeholder: "Search messages, topics and dates".into(),
-                    query_options: true,
-                    query_shortcuts: None,
-                    toggle_groups: vec![
-                        ToggleGroup {
-                            toggles: vec![
-                                ToggleSpec {
-                                    id: MESSAGES_TOGGLE,
-                                    icon: Icon::MessageChatSquare,
-                                    tooltip: "Match message text, authors and file names",
-                                    on: true,
-                                    shortcut: None,
-                                },
-                                ToggleSpec {
-                                    id: TOPICS_TOGGLE,
-                                    icon: Icon::Hash,
-                                    tooltip: "Match topic titles, topic names and dates",
-                                    on: true,
-                                    shortcut: None,
-                                },
-                                ToggleSpec {
-                                    id: FILES_TOGGLE,
-                                    icon: Icon::Paperclip,
-                                    tooltip: "Match the content of downloaded attachments",
-                                    on: false,
-                                    shortcut: None,
-                                },
-                            ],
-                            keep_one_on: true,
-                        },
-                        ToggleGroup {
-                            toggles: vec![ToggleSpec {
-                                id: FILTER_TOGGLE,
-                                icon: Icon::FilterFunnel,
-                                tooltip: "Show only matching messages in the chat",
-                                on: false,
-                                shortcut: None,
-                            }],
-                            keep_one_on: false,
-                        },
-                    ],
-                },
-                ctx,
-            )
-        });
+        let search = ctx.add_typed_action_view(|ctx| SearchBarView::new(search_options(), ctx));
         ctx.subscribe_to_view(&search, |me, _, event, ctx| match event {
             SearchBarEvent::QueryChanged | SearchBarEvent::Cleared => {
                 me.selected = None;
@@ -947,87 +1090,85 @@ impl HistoryPane {
         ctx.notify();
     }
 
-    /// The language model's line in the footer: asking to allow it, its state in this
-    /// chat, or (without one) a link to set one up.
-    fn render_llm_line(&self, palette: &Palette, app: &AppContext) -> Option<Box<dyn Element>> {
+    /// The page's buttons with shortcuts shown now (ReportedIssues.md UI-002).
+    pub fn shown_buttons(&self, app: &AppContext) -> Vec<HistoryButton> {
+        let Some(channel) = &self.channel else {
+            return Vec::new();
+        };
+        // an editor stands in for the page
+        if self.label_editor.is_some() || self.llm_editor.is_some() {
+            return Vec::new();
+        }
+        let history = self.histories.get(channel).cloned().unwrap_or_default();
+        let mut shown = vec![
+            HistoryButton::Outline,
+            HistoryButton::Calendar,
+            HistoryButton::ShowMenu,
+        ];
+        if history.range.is_some() {
+            shown.push(HistoryButton::ClearRange);
+        }
+        if self
+            .sense
+            .as_deref()
+            .is_some_and(|sense| !sense.segments.is_empty())
+        {
+            shown.extend([
+                HistoryButton::FocusMenu,
+                HistoryButton::PreviousFocus,
+                HistoryButton::NextFocus,
+            ]);
+        }
+        // the Outline's lines
+        if history.mode == Mode::Outline {
+            for line in self.lines.iter() {
+                match line {
+                    Line::DownloadRemaining(false) => shown.push(HistoryButton::DownloadRemaining),
+                    Line::LoadOlder => shown.push(HistoryButton::LoadOlder),
+                    Line::Server(Server::Offer) => shown.push(HistoryButton::SearchServer),
+                    _ => {}
+                }
+            }
+        }
+        if !self.footer.is_empty() {
+            if self.total > 0 {
+                shown.extend([HistoryButton::Reanalyse, HistoryButton::Labels]);
+            }
+            if let Some((_, buttons)) = self.model_line(app) {
+                shown.extend(buttons);
+            }
+        }
+        shown
+    }
+
+    /// The language model's line in the footer: what it says and its buttons. It asks to allow
+    /// the model, says its state in this chat, or (without one) offers to set one up.
+    fn model_line(&self, app: &AppContext) -> Option<(String, Vec<HistoryButton>)> {
         let channel = self.channel.as_ref()?;
         let session = Session::as_ref(app);
-        let (font, size, link, muted) =
-            (palette.font, palette.size - 3., palette.link, palette.muted);
-        let action_link = |state: &MouseStateHandle, label: &'static str, action: HistoryAction| {
-            Hoverable::new(state.clone(), move |_| {
-                Container::new(
-                    Text::new_inline(label, font, size)
-                        .with_color(link)
-                        .finish(),
-                )
-                .with_margin_left(8.)
-                .finish()
-            })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
-            .finish()
-        };
-        let mut row = Flex::row()
-            .with_main_axis_size(MainAxisSize::Max)
-            .with_cross_axis_alignment(CrossAxisAlignment::Center);
-        let text = |text: String| {
-            Expanded::new(
-                1.,
-                Text::new_inline(text, font, size)
-                    .with_color(muted)
-                    .with_clip(ClipConfig::ellipsis())
-                    .finish(),
-            )
-            .finish()
-        };
-        let mode = session.sense_mode(channel, app);
-        // The line above says Sense is off.
+        // the line above says Sense is off
         if !Session::sense_enabled(app) {
             return None;
         }
-        if mode == ChatMode::Off {
-            row.add_child(text(String::new()));
-            row.add_child(action_link(
-                &self.bar_states[7],
-                "Turn on",
-                HistoryAction::SenseMode(ChatMode::Embedding),
-            ));
-            return Some(row.finish());
+        if session.sense_mode(channel, app) == ChatMode::Off {
+            return Some((String::new(), vec![HistoryButton::TurnOnSense]));
         }
-        match session.llm() {
-            None => {
-                row.add_child(text(String::new()));
-                row.add_child(action_link(
-                    &self.bar_states[5],
-                    "Language model…",
-                    HistoryAction::LlmSetup,
-                ));
-            }
-            Some(_) if mode != ChatMode::Llm => {
-                row.add_child(text("Language model: not used in this chat".to_owned()));
-                row.add_child(action_link(
-                    &self.bar_states[7],
-                    "Use it",
-                    HistoryAction::SenseMode(ChatMode::Llm),
-                ));
-            }
+        let mode = session.sense_mode(channel, app);
+        Some(match session.llm() {
+            None => (String::new(), vec![HistoryButton::SetUpModel]),
+            Some(_) if mode != ChatMode::Llm => (
+                "Language model: not used in this chat".to_owned(),
+                vec![HistoryButton::UseModel],
+            ),
             Some(setup) if !setup.consented => {
                 let host = setup.endpoint.base();
                 let host = host
                     .trim_start_matches("https://")
                     .trim_start_matches("http://");
-                row.add_child(text(format!("Send chat text to {host} for topic titles?")));
-                row.add_child(action_link(
-                    &self.bar_states[6],
-                    "Allow",
-                    HistoryAction::LlmAllow(true),
-                ));
-                row.add_child(action_link(
-                    &self.bar_states[5],
-                    "Set up…",
-                    HistoryAction::LlmSetup,
-                ));
+                (
+                    format!("Send chat text to {host} for topic titles?"),
+                    vec![HistoryButton::AllowModel, HistoryButton::SetUpModel],
+                )
             }
             Some(setup) => {
                 let (open, error) = session.llm_status(channel);
@@ -1037,18 +1178,61 @@ impl HistoryPane {
                 } else if open > 0 {
                     state.push_str(&format!(" · {open} to ask"));
                 }
-                row.add_child(text(state));
-                row.add_child(action_link(
-                    &self.bar_states[7],
-                    "Not here",
-                    HistoryAction::SenseMode(ChatMode::Embedding),
-                ));
-                row.add_child(action_link(
-                    &self.bar_states[5],
-                    "Set up…",
-                    HistoryAction::LlmSetup,
-                ));
+                (
+                    state,
+                    vec![HistoryButton::NoModelHere, HistoryButton::SetUpModel],
+                )
             }
+        })
+    }
+
+    /// The language model's line in the footer, from [`Self::model_line`].
+    fn render_llm_line(&self, palette: &Palette, app: &AppContext) -> Option<Box<dyn Element>> {
+        let (text, buttons) = self.model_line(app)?;
+        let (font, size, link, muted) =
+            (palette.font, palette.size - 3., palette.link, palette.muted);
+        let mut row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(
+                Expanded::new(
+                    1.,
+                    Text::new_inline(text, font, size)
+                        .with_color(muted)
+                        .with_clip(ClipConfig::ellipsis())
+                        .finish(),
+                )
+                .finish(),
+            );
+        let no_model = Session::as_ref(app).llm().is_none();
+        for item in buttons {
+            let (state, label) = match item {
+                HistoryButton::TurnOnSense => (&self.bar_states[7], "Turn on"),
+                HistoryButton::UseModel => (&self.bar_states[7], "Use it"),
+                HistoryButton::NoModelHere => (&self.bar_states[7], "Not here"),
+                HistoryButton::AllowModel => (&self.bar_states[6], "Allow"),
+                _ if no_model => (&self.bar_states[5], "Language model…"),
+                _ => (&self.bar_states[5], "Set up…"),
+            };
+            row.add_child(
+                tooltip_button(
+                    state.clone(),
+                    item.tooltip(app),
+                    ButtonTooltipPosition::AboveRight,
+                    move |_| {
+                        Container::new(
+                            Text::new_inline(label, font, size)
+                                .with_color(link)
+                                .finish(),
+                        )
+                        .with_margin_left(8.)
+                        .finish()
+                    },
+                )
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Press(item)))
+                .finish(),
+            );
         }
         Some(row.finish())
     }
@@ -1800,27 +1984,27 @@ impl HistoryPane {
         let palette = Palette::of(appearance);
         let accent = appearance.theme().accent().into_solid();
         let dark = is_dark(appearance);
-        let list = UniformList::new(self.list_state.clone(), lines.len(), move |range, _| {
-            let lines = lines.clone();
-            let dim = dim.clone();
-            let mouse_states = mouse_states.clone();
-            let selected = selected.clone();
-            let palette = palette.clone();
-            range.map(move |index| {
-                render_line(
-                    &lines[index],
-                    mouse_states[index].clone(),
-                    LineState {
-                        index,
-                        selected: selected.as_ref(),
-                        current: current == Some(index),
-                        dim: dim.get(index).copied().unwrap_or(false),
-                        dark,
-                    },
-                    &palette,
-                    accent,
-                )
-            })
+        let list = UniformList::new(self.list_state.clone(), lines.len(), move |range, app| {
+            // collected: the lines' tooltips need the app, which the list's iterator can't keep
+            range
+                .map(|index| {
+                    render_line(
+                        &lines[index],
+                        mouse_states[index].clone(),
+                        LineState {
+                            index,
+                            selected: selected.as_ref(),
+                            current: current == Some(index),
+                            dim: dim.get(index).copied().unwrap_or(false),
+                            dark,
+                        },
+                        &palette,
+                        accent,
+                        app,
+                    )
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
         });
         let text = appearance
             .theme()
@@ -1842,17 +2026,22 @@ impl HistoryPane {
         &self,
         history: &ChatHistory,
         palette: &Palette,
-        appearance: &Appearance,
+        app: &AppContext,
     ) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
         let accent = appearance.theme().accent().into_solid();
         let font = palette.font;
         let size = palette.size - 2.;
         let (text, muted) = (palette.text, palette.muted);
+        // `item`: the button's shortcut and tooltip, if it has them (not the Calendar's levels yet)
         let button = |state: &MouseStateHandle, label: String, on: bool, action: HistoryAction| {
-            Hoverable::new(state.clone(), move |mouse| {
+            let item = HistoryButton::ALL
+                .into_iter()
+                .find(|item| item.action() == action);
+            let draw = move |over: bool| {
                 let color = if on {
                     ColorU::white()
-                } else if mouse.is_hovered() {
+                } else if over {
                     text
                 } else {
                     muted
@@ -1869,14 +2058,32 @@ impl HistoryPane {
                 ));
                 if on {
                     container = container.with_background_color(accent);
-                } else if mouse.is_hovered() {
+                } else if over {
                     container = container.with_background_color(fade(text, 0.08));
                 }
                 container.finish()
-            })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
-            .finish()
+            };
+            let (hoverable, action) = match item {
+                Some(item) => (
+                    tooltip_button(
+                        state.clone(),
+                        item.tooltip(app),
+                        ButtonTooltipPosition::Below,
+                        draw,
+                    ),
+                    HistoryAction::Press(item),
+                ),
+                None => (
+                    Hoverable::new(state.clone(), move |mouse| {
+                        draw(mouse.is_mouse_over_element())
+                    }),
+                    action,
+                ),
+            };
+            hoverable
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                .finish()
         };
         let calendar = history.mode == Mode::Calendar;
         let mut modes = Flex::row()
@@ -2116,7 +2323,7 @@ impl HistoryPane {
     }
 
     /// "Focus: All topics ▾   ◀ ▶   12 segments, 340 messages", for an analysed chat.
-    fn render_focus_bar(&self, palette: &Palette) -> Option<Box<dyn Element>> {
+    fn render_focus_bar(&self, palette: &Palette, app: &AppContext) -> Option<Box<dyn Element>> {
         let sense = self.sense.as_deref()?;
         if sense.segments.is_empty() {
             return None;
@@ -2126,27 +2333,35 @@ impl HistoryPane {
         let name = self
             .focus
             .map_or_else(|| "All topics".to_owned(), |focus| focus.name(sense));
-        let button = |state: &MouseStateHandle, text: String, action: HistoryAction| {
+        let button = |state: &MouseStateHandle, text: String, item: HistoryButton| {
             let palette = palette.clone();
-            Hoverable::new(state.clone(), move |mouse| {
-                let mut container = Container::new(
-                    Text::new_inline(text.clone(), font, size)
-                        .with_color(palette.text)
-                        .with_clip(ClipConfig::ellipsis())
-                        .finish(),
-                )
-                .with_horizontal_padding(6.)
-                .with_vertical_padding(2.)
-                .with_corner_radius(warpui::elements::CornerRadius::with_all(
-                    warpui::elements::Radius::Pixels(4.),
-                ));
-                if mouse.is_hovered() {
-                    container = container.with_background_color(fade(palette.text, 0.08));
-                }
-                container.finish()
-            })
+            let tip = item.tooltip(app);
+            tooltip_button(
+                state.clone(),
+                tip,
+                ButtonTooltipPosition::Below,
+                move |over| {
+                    let mut container = Container::new(
+                        Text::new_inline(text.clone(), font, size)
+                            .with_color(palette.text)
+                            .with_clip(ClipConfig::ellipsis())
+                            .finish(),
+                    )
+                    .with_horizontal_padding(6.)
+                    .with_vertical_padding(2.)
+                    .with_corner_radius(
+                        warpui::elements::CornerRadius::with_all(warpui::elements::Radius::Pixels(
+                            4.,
+                        )),
+                    );
+                    if over {
+                        container = container.with_background_color(fade(palette.text, 0.08));
+                    }
+                    container.finish()
+                },
+            )
             .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Press(item)))
             .finish()
         };
         let row = Flex::row()
@@ -2164,7 +2379,7 @@ impl HistoryPane {
                         button(
                             &self.bar_states[0],
                             format!("{} ▾", shorten(&name, 36)),
-                            HistoryAction::ToggleFocusMenu,
+                            HistoryButton::FocusMenu,
                         ),
                         FOCUS_POSITION,
                     )
@@ -2175,12 +2390,12 @@ impl HistoryPane {
             .with_child(button(
                 &self.bar_states[1],
                 "◀".to_owned(),
-                HistoryAction::Step { forward: false },
+                HistoryButton::PreviousFocus,
             ))
             .with_child(button(
                 &self.bar_states[2],
                 "▶".to_owned(),
-                HistoryAction::Step { forward: true },
+                HistoryButton::NextFocus,
             ))
             .with_child(
                 Expanded::new(
@@ -2381,6 +2596,24 @@ pub(crate) fn init(app: &mut AppContext) {
     use ml_workspace::keybindings::{self, group};
     use warpui::keymap::macros::*;
     use warpui::keymap::{EditableBinding, FixedBinding};
+    // the page's buttons and search bar toggles (ReportedIssues.md UI-002), without keys but
+    // Regex and Case sensitive (Alt+R, Alt+C)
+    let mut buttons = shortcut_bindings(
+        &search_options(),
+        "HistoryPane",
+        group::TOOL_PANEL,
+        HistoryAction::SearchToggle,
+    );
+    buttons.extend(HistoryButton::ALL.map(|item| {
+        EditableBinding::new(
+            item.shortcut(),
+            keybindings::described(item.description()),
+            HistoryAction::Press(item),
+        )
+        .with_context_predicate(id!("HistoryPane"))
+        .with_group(group::TOOL_PANEL)
+    }));
+    app.register_editable_bindings(buttons);
     let calendar = || id!("HistoryPane") & id!(CALENDAR_SHOWN);
     let binding = |name: &'static str, description: &str, action: HistoryAction, keys: &str| {
         EditableBinding::new(name, keybindings::described(description), action)
@@ -2514,6 +2747,7 @@ fn render_line(
     state: LineState,
     palette: &Palette,
     accent: warpui::color::ColorU,
+    app: &AppContext,
 ) -> Box<dyn Element> {
     let font = palette.font;
     let size = palette.size - 2.;
@@ -2865,53 +3099,74 @@ fn render_line(
         .with_horizontal_padding(12.)
         .with_vertical_padding(4.)
         .finish(),
-        Line::DownloadRemaining(false) => Hoverable::new(mouse_state, {
-            let palette = palette.clone();
-            move |_| {
-                Container::new(
-                    Text::new_inline("Download & search remaining", font, size - 1.)
-                        .with_color(palette.link)
-                        .finish(),
-                )
-                .with_horizontal_padding(12.)
-                .with_vertical_padding(4.)
-                .finish()
-            }
-        })
+        Line::DownloadRemaining(false) => tooltip_button(
+            mouse_state,
+            HistoryButton::DownloadRemaining.tooltip(app),
+            ButtonTooltipPosition::Above,
+            {
+                let palette = palette.clone();
+                move |_| {
+                    Container::new(
+                        Text::new_inline("Download & search remaining", font, size - 1.)
+                            .with_color(palette.link)
+                            .finish(),
+                    )
+                    .with_horizontal_padding(12.)
+                    .with_vertical_padding(4.)
+                    .finish()
+                }
+            },
+        )
         .with_cursor(Cursor::PointingHand)
-        .on_click(|ctx, _, _| ctx.dispatch_typed_action(HistoryAction::DownloadRemaining))
+        .on_click(|ctx, _, _| {
+            ctx.dispatch_typed_action(HistoryAction::Press(HistoryButton::DownloadRemaining))
+        })
         .finish(),
-        Line::LoadOlder => Hoverable::new(mouse_state, {
-            let palette = palette.clone();
-            move |_| {
-                Container::new(
-                    Text::new_inline("Load older messages", font, size)
-                        .with_color(palette.link)
-                        .finish(),
-                )
-                .with_horizontal_padding(12.)
-                .with_vertical_padding(4.)
-                .finish()
-            }
-        })
+        Line::LoadOlder => tooltip_button(
+            mouse_state,
+            HistoryButton::LoadOlder.tooltip(app),
+            ButtonTooltipPosition::Above,
+            {
+                let palette = palette.clone();
+                move |_| {
+                    Container::new(
+                        Text::new_inline("Load older messages", font, size)
+                            .with_color(palette.link)
+                            .finish(),
+                    )
+                    .with_horizontal_padding(12.)
+                    .with_vertical_padding(4.)
+                    .finish()
+                }
+            },
+        )
         .with_cursor(Cursor::PointingHand)
-        .on_click(|ctx, _, _| ctx.dispatch_typed_action(HistoryAction::LoadOlder))
+        .on_click(|ctx, _, _| {
+            ctx.dispatch_typed_action(HistoryAction::Press(HistoryButton::LoadOlder))
+        })
         .finish(),
-        Line::Server(Server::Offer) => Hoverable::new(mouse_state, {
-            let palette = palette.clone();
-            move |_| {
-                Container::new(
-                    Text::new_inline("Search older on server", font, size)
-                        .with_color(palette.link)
-                        .finish(),
-                )
-                .with_horizontal_padding(12.)
-                .with_vertical_padding(4.)
-                .finish()
-            }
-        })
+        Line::Server(Server::Offer) => tooltip_button(
+            mouse_state,
+            HistoryButton::SearchServer.tooltip(app),
+            ButtonTooltipPosition::Above,
+            {
+                let palette = palette.clone();
+                move |_| {
+                    Container::new(
+                        Text::new_inline("Search older on server", font, size)
+                            .with_color(palette.link)
+                            .finish(),
+                    )
+                    .with_horizontal_padding(12.)
+                    .with_vertical_padding(4.)
+                    .finish()
+                }
+            },
+        )
         .with_cursor(Cursor::PointingHand)
-        .on_click(|ctx, _, _| ctx.dispatch_typed_action(HistoryAction::SearchServer))
+        .on_click(|ctx, _, _| {
+            ctx.dispatch_typed_action(HistoryAction::Press(HistoryButton::SearchServer))
+        })
         .finish(),
         Line::Server(server) => {
             let note = match server {
@@ -3028,34 +3283,32 @@ impl View for HistoryPane {
             if self.total > 0 {
                 let link = palette.link;
                 let (font, size) = (palette.font, palette.size - 3.);
-                row.add_child(
-                    Hoverable::new(self.bar_states[3].clone(), move |_| {
-                        Container::new(
-                            Text::new_inline("Re-analyse", font, size)
-                                .with_color(link)
-                                .finish(),
+                for (state, label, item) in [
+                    (&self.bar_states[3], "Re-analyse", HistoryButton::Reanalyse),
+                    (&self.bar_states[4], "Labels…", HistoryButton::Labels),
+                ] {
+                    row.add_child(
+                        tooltip_button(
+                            state.clone(),
+                            item.tooltip(app),
+                            ButtonTooltipPosition::AboveRight,
+                            move |_| {
+                                Container::new(
+                                    Text::new_inline(label, font, size)
+                                        .with_color(link)
+                                        .finish(),
+                                )
+                                .with_margin_left(8.)
+                                .finish()
+                            },
                         )
-                        .with_margin_left(8.)
-                        .finish()
-                    })
-                    .with_cursor(Cursor::PointingHand)
-                    .on_click(|ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Reanalyse))
-                    .finish(),
-                );
-                row.add_child(
-                    Hoverable::new(self.bar_states[4].clone(), move |_| {
-                        Container::new(
-                            Text::new_inline("Labels…", font, size)
-                                .with_color(link)
-                                .finish(),
-                        )
-                        .with_margin_left(8.)
-                        .finish()
-                    })
-                    .with_cursor(Cursor::PointingHand)
-                    .on_click(|ctx, _, _| ctx.dispatch_typed_action(HistoryAction::Labels))
-                    .finish(),
-                );
+                        .with_cursor(Cursor::PointingHand)
+                        .on_click(move |ctx, _, _| {
+                            ctx.dispatch_typed_action(HistoryAction::Press(item))
+                        })
+                        .finish(),
+                    );
+                }
             }
             let mut lines = Flex::column()
                 .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -3084,10 +3337,10 @@ impl View for HistoryPane {
             return column.finish();
         }
         if self.channel.is_some() {
-            column.add_child(self.render_mode_bar(&history, &palette, appearance));
+            column.add_child(self.render_mode_bar(&history, &palette, app));
         }
         if self.channel.is_some()
-            && let Some(bar) = self.render_focus_bar(&palette)
+            && let Some(bar) = self.render_focus_bar(&palette, app)
         {
             column.add_child(bar);
         }
@@ -3145,6 +3398,15 @@ impl TypedActionView for HistoryPane {
             return;
         };
         match action {
+            HistoryAction::Press(item) => {
+                if self.shown_buttons(ctx).contains(item) {
+                    self.handle_action(&item.action(), ctx);
+                }
+            }
+            HistoryAction::SearchToggle(toggle) => {
+                let toggle = *toggle;
+                self.search.update(ctx, |bar, ctx| bar.press(toggle, ctx));
+            }
             HistoryAction::ToggleMonth(month) => {
                 if self.search.as_ref(ctx).matcher(ctx).is_some() {
                     // While searching, months open by their matches.
