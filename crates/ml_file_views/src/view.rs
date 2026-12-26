@@ -23,6 +23,7 @@ use ml_editor::{
     EditorView as TextField, Event as TextFieldEvent, SingleLineEditorOptions, TextOptions,
 };
 use ml_workspace::keybindings::{self, group};
+use ml_workspace::tooltips::shortcut_tooltip;
 use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView, icon_button_with_color};
 use rangemap::RangeSet;
 use string_offset::{ByteOffset, CharOffset};
@@ -52,6 +53,7 @@ use warpui::geometry::vector::Vector2F;
 use warpui::keymap::{EditableBinding, FixedBinding, Keystroke};
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::units::Pixels;
 use warpui::{
@@ -165,13 +167,43 @@ pub fn init(app: &mut AppContext) {
             "escape",
         )
         .with_context_predicate(id!("FileView") & !id!(VIM)),
-        binding(
-            "file_viewer:save_as",
-            "Save a copy (while editing)",
-            FileViewAction::SaveAs,
-            "cmdorctrl-s",
+    ]);
+    // the header's buttons (ReportedIssues.md UI-002): keys only where one is known
+    let press = |item: HeaderButton, description: &str| {
+        EditableBinding::new(
+            item.shortcut(),
+            keybindings::described(description),
+            FileViewAction::Press(item),
         )
-        .with_context_predicate(id!("FileView") & id!(EDITING)),
+        .with_context_predicate(id!("FileView"))
+        .with_group(group::FILE_VIEWER)
+    };
+    app.register_editable_bindings([
+        press(HeaderButton::SaveAs, "Save a copy of the file").with_key_binding("cmdorctrl-s"),
+        press(
+            HeaderButton::Rename,
+            "Rename a new text file (while editing)",
+        )
+        .with_key_binding("f2"),
+        press(
+            HeaderButton::ToggleRaw,
+            "Show the rendered Markdown or its source",
+        ),
+        press(HeaderButton::Edit, "Edit the file"),
+        press(
+            HeaderButton::Send,
+            "Send the edited file (as a new version, to the message or the attachment)",
+        ),
+        press(HeaderButton::Discard, "Discard the changes"),
+        press(HeaderButton::OpenExternally, "Open the file with its app"),
+        press(
+            HeaderButton::OpenInTab,
+            "Open the file in a tab (in the right panel)",
+        ),
+        press(
+            HeaderButton::ClosePanel,
+            "Close the right panel's file (an edited file moves to a tab)",
+        ),
     ]);
     let editing = |keys: &str, key: EditKey| {
         FixedBinding::new(
@@ -244,6 +276,64 @@ pub fn init(app: &mut AppContext) {
     ]);
 }
 
+/// What the host's send button says, and its tooltip: what a click does.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SendButton {
+    pub label: String,
+    pub tooltip: String,
+}
+
+/// A button of the file view's header (ReportedIssues.md UI-002). Each has a tooltip with what
+/// a click does and a shortcut, which does the same while the button is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeaderButton {
+    /// Markdown: the rendered document or its source.
+    ToggleRaw,
+    Edit,
+    /// A new text file's name, while editing.
+    Rename,
+    /// The host's "Send as new version" (or "Attach to message", "Replace attachment").
+    Send,
+    Discard,
+    OpenExternally,
+    SaveAs,
+    /// In the right panel.
+    OpenInTab,
+    /// In the right panel.
+    ClosePanel,
+}
+
+impl HeaderButton {
+    /// The name of the button's shortcut.
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            HeaderButton::ToggleRaw => "file_viewer:toggle_raw",
+            HeaderButton::Edit => "file_viewer:edit",
+            HeaderButton::Rename => "file_viewer:rename",
+            HeaderButton::Send => "file_viewer:send",
+            HeaderButton::Discard => "file_viewer:discard",
+            HeaderButton::OpenExternally => "file_viewer:open_with_app",
+            HeaderButton::SaveAs => "file_viewer:save_as",
+            HeaderButton::OpenInTab => "file_viewer:open_in_tab",
+            HeaderButton::ClosePanel => "file_viewer:close_panel",
+        }
+    }
+
+    fn action(self) -> FileViewAction {
+        match self {
+            HeaderButton::ToggleRaw => FileViewAction::ToggleRaw,
+            HeaderButton::Edit => FileViewAction::Edit,
+            HeaderButton::Rename => FileViewAction::StartRename,
+            HeaderButton::Send => FileViewAction::SendNewVersion,
+            HeaderButton::Discard => FileViewAction::Discard,
+            HeaderButton::OpenExternally => FileViewAction::OpenExternally,
+            HeaderButton::SaveAs => FileViewAction::SaveAs,
+            HeaderButton::OpenInTab => FileViewAction::OpenInTab,
+            HeaderButton::ClosePanel => FileViewAction::ClosePanel,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum FileViewAction {
     Scroll(Pixels),
@@ -301,6 +391,8 @@ pub enum FileViewAction {
     ClosePanel,
     /// Esc (ReportedIssues.md FILE-001): the host closes the file where it is shown.
     Close,
+    /// A header button, clicked or by its shortcut: what it does, while it is shown.
+    Press(HeaderButton),
     /// A right-click at `at` (window coordinates), over the text at `offset` if any: opens the
     /// text menu (ReportedIssues.md COMP-001).
     OpenMenu {
@@ -383,8 +475,8 @@ pub struct FileView {
     in_panel: bool,
     tab_mouse_state: MouseStateHandle,
     close_mouse_state: MouseStateHandle,
-    /// What "Send as new version" says, when the host takes the edited text (none: hidden).
-    send_label: Option<String>,
+    /// The "Send as new version" button, when the host takes the edited text (none: hidden).
+    send: Option<SendButton>,
     /// The last edited state reported.
     edited: bool,
     /// Whether the name can be changed in the header while editing (a new text file).
@@ -457,7 +549,7 @@ impl FileView {
             in_panel: false,
             tab_mouse_state: Default::default(),
             close_mouse_state: Default::default(),
-            send_label: None,
+            send: None,
             edited: false,
             renamable: false,
             rename: None,
@@ -511,7 +603,7 @@ impl FileView {
             in_panel: false,
             tab_mouse_state: Default::default(),
             close_mouse_state: Default::default(),
-            send_label: None,
+            send: None,
             edited: false,
             renamable: false,
             rename: None,
@@ -835,9 +927,98 @@ impl FileView {
 
     /// Lets the host take the edited text ([`FileViewEvent::SendNewVersion`]) under this
     /// label ("Send as new version", "Attach to message", …).
-    pub fn set_send_label(&mut self, label: Option<String>, ctx: &mut ViewContext<Self>) {
-        self.send_label = label;
+    pub fn set_send_button(&mut self, send: Option<SendButton>, ctx: &mut ViewContext<Self>) {
+        self.send = send;
         ctx.notify();
+    }
+
+    /// The header's buttons shown now, in order: the file's, then the right panel's.
+    pub fn header_buttons(&self, app: &AppContext) -> Vec<HeaderButton> {
+        let mut shown = Vec::new();
+        if self.kind == FileViewKind::Markdown && matches!(self.content, Content::Document { .. }) {
+            shown.push(HeaderButton::ToggleRaw);
+        }
+        let editing = self.is_editing(app);
+        let edited = self.is_edited(app);
+        if self.can_edit() && !editing {
+            shown.push(HeaderButton::Edit);
+        }
+        if self.renamable && editing && self.rename.is_none() {
+            shown.push(HeaderButton::Rename);
+        }
+        if edited {
+            if self.send.is_some() {
+                shown.push(HeaderButton::Send);
+            }
+            shown.push(HeaderButton::Discard);
+        }
+        let is_file = self.path.is_file();
+        if is_file && !edited {
+            shown.push(HeaderButton::OpenExternally);
+        }
+        if is_file {
+            shown.push(HeaderButton::SaveAs);
+        }
+        if self.in_panel {
+            shown.extend([HeaderButton::OpenInTab, HeaderButton::ClosePanel]);
+        }
+        shown
+    }
+
+    fn button_state(&self, item: HeaderButton) -> Option<&MouseStateHandle> {
+        Some(match item {
+            HeaderButton::ToggleRaw => &self.raw_toggle_mouse_state,
+            HeaderButton::Edit => &self.edit_mouse_state,
+            HeaderButton::Rename => &self.rename_mouse_state,
+            HeaderButton::Send => &self.send_mouse_state,
+            HeaderButton::Discard => &self.discard_mouse_state,
+            HeaderButton::OpenExternally => &self.open_mouse_state,
+            HeaderButton::SaveAs => &self.save_mouse_state,
+            // the panel's icons, drawn on their own
+            HeaderButton::OpenInTab | HeaderButton::ClosePanel => return None,
+        })
+    }
+
+    fn button_label(&self, item: HeaderButton, app: &AppContext) -> String {
+        match item {
+            HeaderButton::ToggleRaw if self.showing_raw => "Show Rendered".to_owned(),
+            HeaderButton::ToggleRaw => "Show Raw".to_owned(),
+            HeaderButton::Edit => "Edit".to_owned(),
+            HeaderButton::Rename => "Rename".to_owned(),
+            HeaderButton::Send => self
+                .send
+                .as_ref()
+                .map(|send| send.label.clone())
+                .unwrap_or_default(),
+            HeaderButton::Discard => "Discard changes".to_owned(),
+            HeaderButton::OpenExternally => "Open with app".to_owned(),
+            HeaderButton::SaveAs => save_label(app),
+            HeaderButton::OpenInTab => "Open in tab".to_owned(),
+            HeaderButton::ClosePanel => "Close".to_owned(),
+        }
+    }
+
+    /// What a click on the button does, for its tooltip.
+    fn button_tooltip(&self, item: HeaderButton, app: &AppContext) -> String {
+        match item {
+            HeaderButton::ToggleRaw if self.showing_raw => "Show the rendered document".to_owned(),
+            HeaderButton::ToggleRaw => "Show the Markdown source".to_owned(),
+            HeaderButton::Edit => "Edit the text here".to_owned(),
+            HeaderButton::Rename => "Change the file's name".to_owned(),
+            HeaderButton::Send => self
+                .send
+                .as_ref()
+                .map(|send| send.tooltip.clone())
+                .unwrap_or_default(),
+            HeaderButton::Discard => "Drop the changes and show the file as it was".to_owned(),
+            HeaderButton::OpenExternally => "Open the file in its app on this computer".to_owned(),
+            HeaderButton::SaveAs if save_label(app).ends_with('…') => {
+                "Save a copy of the file where you choose".to_owned()
+            }
+            HeaderButton::SaveAs => "Save a copy of the file in the download folder".to_owned(),
+            HeaderButton::OpenInTab => "Open the file in a tab of its own".to_owned(),
+            HeaderButton::ClosePanel => "Close the panel; an edited file moves to a tab".to_owned(),
+        }
     }
 
     /// Opens the text menu at `at` (window coordinates) for a right-click over the text at
@@ -1310,7 +1491,10 @@ impl FileView {
                 )
                 .finish(),
             );
-        let button = |state: &MouseStateHandle, label: String, action: FileViewAction| {
+        let button = |state: &MouseStateHandle,
+                      label: String,
+                      tooltip: Box<dyn Element>,
+                      item: HeaderButton| {
             appearance
                 .ui_builder()
                 .button(
@@ -1322,8 +1506,9 @@ impl FileView {
                     font_size: Some(size - 1.),
                     ..Default::default()
                 })
+                .with_tooltip(move || tooltip)
                 .build()
-                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(FileViewAction::Press(item)))
                 .with_cursor(Cursor::PointingHand)
                 .finish()
         };
@@ -1344,65 +1529,19 @@ impl FileView {
                 .finish(),
             );
         }
-        if self.kind == FileViewKind::Markdown && matches!(self.content, Content::Document { .. }) {
-            let label = if self.showing_raw { "Rendered" } else { "Raw" };
-            buttons.add_child(button(
-                &self.raw_toggle_mouse_state,
-                format!("Show {label}"),
-                FileViewAction::ToggleRaw,
-            ));
-        }
-        if self.can_edit() && !self.is_editing(app) {
-            buttons.add_child(button(
-                &self.edit_mouse_state,
-                "Edit".to_owned(),
-                FileViewAction::Edit,
-            ));
-        }
-        if renamable && self.rename.is_none() {
-            buttons.add_child(button(
-                &self.rename_mouse_state,
-                "Rename".to_owned(),
-                FileViewAction::StartRename,
-            ));
-        }
-        if self.is_edited(app) {
-            if let Some(label) = &self.send_label {
-                buttons.add_child(button(
-                    &self.send_mouse_state,
-                    label.clone(),
-                    FileViewAction::SendNewVersion,
-                ));
-            }
-            buttons.add_child(button(
-                &self.discard_mouse_state,
-                "Discard changes".to_owned(),
-                FileViewAction::Discard,
-            ));
-        }
-        if self.path.is_file() && !self.is_edited(app) {
-            buttons.add_child(button(
-                &self.open_mouse_state,
-                "Open with app".to_owned(),
-                FileViewAction::OpenExternally,
-            ));
-        }
-        if self.path.is_file() {
-            buttons.add_child(button(
-                &self.save_mouse_state,
-                save_label(app),
-                FileViewAction::SaveAs,
-            ));
+        for item in self.header_buttons(app) {
+            let Some(state) = self.button_state(item) else {
+                continue;
+            };
+            let tooltip = shortcut_tooltip(app, &self.button_tooltip(item, app), item.shortcut());
+            buttons.add_child(button(state, self.button_label(item, app), tooltip, item));
         }
         let mut second_row = None;
         if self.in_panel {
             // The panel is narrow: its own buttons at the right, the file's on a row below.
-            let icon = |state: &MouseStateHandle, icon: Icon, tip: &str, action: FileViewAction| {
-                let tooltip = appearance
-                    .ui_builder()
-                    .tool_tip(tip.to_owned())
-                    .build()
-                    .finish();
+            let icon = |state: &MouseStateHandle, icon: Icon, item: HeaderButton| {
+                let tooltip =
+                    shortcut_tooltip(app, &self.button_tooltip(item, app), item.shortcut());
                 icon_button_with_color(
                     appearance,
                     icon,
@@ -1411,8 +1550,9 @@ impl FileView {
                     theme.sub_text_color(theme.background()),
                 )
                 .with_tooltip(move || tooltip)
+                .with_tooltip_position(ButtonTooltipPosition::BelowRight)
                 .build()
-                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(FileViewAction::Press(item)))
                 .with_cursor(Cursor::PointingHand)
                 .finish()
             };
@@ -1422,14 +1562,12 @@ impl FileView {
                     .with_child(icon(
                         &self.tab_mouse_state,
                         Icon::LinkExternal,
-                        "Open in tab",
-                        FileViewAction::OpenInTab,
+                        HeaderButton::OpenInTab,
                     ))
                     .with_child(icon(
                         &self.close_mouse_state,
                         Icon::X,
-                        "Close",
-                        FileViewAction::ClosePanel,
+                        HeaderButton::ClosePanel,
                     ))
                     .finish(),
             );
@@ -1836,6 +1974,11 @@ impl TypedActionView for FileView {
             FileViewAction::ClosePanel => ctx.emit(FileViewEvent::ClosePanel),
             FileViewAction::Close => ctx.emit(FileViewEvent::Close),
             FileViewAction::OpenMenu { at, offset } => self.open_text_menu(*at, *offset, ctx),
+            FileViewAction::Press(item) => {
+                if self.header_buttons(ctx).contains(item) {
+                    self.handle_action(&item.action(), ctx);
+                }
+            }
             FileViewAction::Menu(item) => {
                 self.close_text_menu(ctx);
                 let action = match item {

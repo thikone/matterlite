@@ -1170,6 +1170,7 @@ the file viewer's editing keys are fixed.
 | `Alt+↑/↓`, `Alt+Shift+↑/↓` | Previous/next chat in the list, previous/next unread |
 | `Ctrl/Cmd+F` | Focus the History search bar for the active chat |
 | `Ctrl/Cmd+Shift+F` | Server-wide Search tab |
+| `Ctrl/Cmd+S`, `F2` | In the file viewer: save a copy of the file (viewing or editing); rename a new text file while editing. Its other header buttons (Edit, Discard changes, Send as new version, Open with app, Show Raw, Open in tab, Close) have shortcuts without keys (ReportedIssues.md UI-002) |
 | `Ctrl/Cmd+U` | Attach files to the message in the chat's composer, as in the webapp; "New text file" has a shortcut without keys (ReportedIssues.md COMP-004) |
 | `Esc` | Mark the active chat read / close the right panel / close the file shown, asking first about changes (outside Vim) |
 | `↑` in empty composer | Edit last own message |
@@ -1192,7 +1193,7 @@ A button shows what a click does and its shortcut once the pointer has rested on
 The button's hover look shows at once; other tooltips, such as the tabs' after 700 ms, keep their own timing.
 WarpUI's `Button` waits for the delay itself, and `ml_workspace::tooltips::tooltip_button` does the same for a button its view draws.
 Each button's action is a shortcut on Settings › Keyboard shortcuts, without keys unless one is known (Ctrl/Cmd+U for Attach files).
-The buttons get them area by area (ReportedIssues.md, Plan); done so far: the composer.
+The buttons get them area by area (ReportedIssues.md, Plan); done so far: the composer and the file viewer.
 
 ### 10.6 Tool panel: mapping the webapp's panes
 
@@ -1748,6 +1749,7 @@ Warp's own viewers and editors instead of handing everything to external apps. P
    - In the panel the viewer's header has "Open in tab" and close buttons. A file with
      unsent edits isn't lost when the panel shows something else: it moves to a pinned tab.
    - A right-click in the viewer opens the text menu (§10.5): Copy and Select all while viewing, Cut and Paste too while editing.
+   - The header's buttons show what they do and their shortcut (§10.5, Button tooltips); a shortcut acts only while its button is shown (`FileView::header_buttons`).
    - The same page sets soft wrap, line numbers and the text size of rendered documents.
      Code uses the monospace font (Appearance), and Vim mode (Text editing) applies to the
      viewer's editing too.

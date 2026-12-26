@@ -1784,14 +1784,27 @@ impl RootView {
             let tab = me.current_file_tab(&opened);
             me.on_file_view_event(&tab, event, ctx);
         });
-        let label = match &file.role {
-            FileRole::Posted => "Send as new version",
-            FileRole::Snippet(_) => "Attach to message",
-            FileRole::Attachment => "Replace attachment",
+        let (label, tooltip) = match &file.role {
+            FileRole::Posted => (
+                "Send as new version",
+                "Upload the edited file and post it in reply to its message",
+            ),
+            FileRole::Snippet(_) => (
+                "Attach to message",
+                "Attach the file to the message you're writing",
+            ),
+            FileRole::Attachment => (
+                "Replace attachment",
+                "Put the edited file in place of the attachment",
+            ),
+        };
+        let send = ml_file_views::view::SendButton {
+            label: label.to_owned(),
+            tooltip: tooltip.to_owned(),
         };
         let snippet = matches!(file.role, FileRole::Snippet(_));
         view.update(ctx, |view, ctx| {
-            view.set_send_label(Some(label.to_owned()), ctx);
+            view.set_send_button(Some(send), ctx);
             if snippet {
                 view.set_renamable(true, ctx);
                 view.edit_now(ctx);

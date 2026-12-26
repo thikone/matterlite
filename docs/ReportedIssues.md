@@ -735,6 +735,14 @@ Step 1, the base and the composer:
 - Tests: `a_tooltip_delay_of_0_turns_button_tooltips_off` (`crates/ml_themes/src/display.rs`) and `the_button_tooltip_delay_is_on_the_appearance_page` (`crates/ml_chat/src/settings_pages_tests.rs`).
 - Not tested: live in the app, and on the Linux VM.
 
+Step 2, the file view (`crates/ml_file_views/src/view.rs`):
+- Its header's buttons are one list, `FileView::header_buttons` (`HeaderButton`), which draws them and decides their shortcuts: a shortcut does what a click does, and nothing while its button isn't shown.
+- Each button has a tooltip saying what a click does, with its keys: Show Raw or Rendered, Edit, Rename, the host's send button (Send as new version, Attach to message, Replace attachment: the host gives its tooltip, `SendButton` in `root_view.rs`), Discard changes, Open with app, Save as… or Save to the download folder, and in the right panel Open in tab and Close.
+- Shortcuts in the File viewer group: Save as on Ctrl/Cmd+S, now while viewing too (user decision); Rename on F2 (user decision); the others without keys.
+- `docs/MatterLite.md` §10.5 (a row) and §14.2.
+- Tests: `a_header_button_and_its_shortcut_act_only_while_the_button_is_shown` (`crates/ml_file_views/src/view_tests.rs`); the default shortcuts still have no conflicts.
+- Not tested: live in the app, and on the Linux VM.
+
 ### Verification
 Pending.
 

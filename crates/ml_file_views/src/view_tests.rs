@@ -612,3 +612,59 @@ fn a_right_click_offers_copy_while_viewing_and_more_while_editing() {
         app.update(|ctx| assert_eq!(ctx.clipboard().read().plain_text, "hellox world\n"));
     });
 }
+
+#[test]
+fn a_header_button_and_its_shortcut_act_only_while_the_button_is_shown() {
+    // ReportedIssues.md UI-002
+    use HeaderButton::*;
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.md");
+        fs::write(&path, "# Notes\n").unwrap();
+        let view = open(&mut app, &path);
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        let seen = events.clone();
+        app.update(|ctx| {
+            ctx.subscribe_to_view(&view, move |_, event, _| {
+                seen.borrow_mut().push(event.clone());
+            });
+        });
+        let buttons = |app: &App| view.read(app, |view, ctx| view.header_buttons(ctx));
+        let press = |app: &mut App, item: HeaderButton| {
+            view.update(app, |view, ctx| {
+                view.handle_action(&FileViewAction::Press(item), ctx)
+            })
+        };
+        assert_eq!(buttons(&app), [ToggleRaw, Edit, OpenExternally, SaveAs]);
+        // not shown: nothing happens
+        press(&mut app, OpenInTab);
+        press(&mut app, Send);
+        assert!(events.borrow().is_empty());
+        press(&mut app, Edit);
+        assert!(view.read(&app, |view, ctx| view.is_editing(ctx)));
+        assert!(!buttons(&app).contains(&Edit));
+        // edited, with the host's send button: Send and Discard, no Open with app
+        view.update(&mut app, |view, ctx| {
+            view.set_send_button(
+                Some(SendButton {
+                    label: "Send as new version".to_owned(),
+                    tooltip: "Upload it".to_owned(),
+                }),
+                ctx,
+            );
+            view.handle_action(&FileViewAction::Type("x".to_owned()), ctx);
+        });
+        let shown = buttons(&app);
+        assert!(shown.contains(&Send) && shown.contains(&Discard));
+        assert!(!shown.contains(&OpenExternally));
+        press(&mut app, Discard);
+        assert!(!buttons(&app).contains(&Discard));
+        assert_eq!(text(&app, &view), "# Notes\n");
+        // the panel's own buttons
+        view.update(&mut app, |view, ctx| view.set_in_panel(true, ctx));
+        press(&mut app, OpenInTab);
+        assert_eq!(events.borrow().last(), Some(&FileViewEvent::OpenInTab));
+        assert!(!events.borrow().contains(&FileViewEvent::ClosePanel));
+    });
+}
