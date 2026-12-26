@@ -125,7 +125,9 @@ pub fn with_text_menu<A: Action + Clone>(
             group
                 .iter()
                 .map(|&item| {
-                    MenuItem::new(item.label(), choose(item)).with_shortcut(shortcut(item))
+                    MenuItem::new(item.label(), choose(item))
+                        .with_shortcut(shortcut(item))
+                        .into()
                 })
                 .collect()
         })

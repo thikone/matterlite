@@ -20,6 +20,7 @@ use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::menu::{MenuItem, render_menu};
 use warpui::ClipBounds;
 use warpui::color::ColorU;
 use warpui::elements::{
@@ -184,66 +185,20 @@ impl TopicMenu {
         use warpui::elements::{
             ChildAnchor, OffsetPositioning, PositionedElementAnchor, PositionedElementOffsetBounds,
         };
-        let theme = appearance.theme();
-        let background = theme.surface_1();
-        let text = theme.main_text_color(background).into_solid();
-        let hover = theme.surface_2();
-        let line = theme.surface_3();
-        let font = appearance.ui_font_family();
-        let size = appearance.ui_font_size();
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let mut states = self.states.iter();
-        for (index, group) in self.items.iter().enumerate() {
-            if index > 0 {
-                column.add_child(
-                    Container::new(
-                        ConstrainedBox::new(warpui::elements::Empty::new().finish())
-                            .with_height(1.)
-                            .finish(),
-                    )
-                    .with_background(line)
-                    .with_vertical_margin(4.)
-                    .finish(),
-                );
-            }
-            for (item, label) in group {
-                let Some(state) = states.next() else { break };
-                let (item, label) = (item.clone(), label.clone());
-                column.add_child(
-                    Hoverable::new(state.clone(), move |state| {
-                        let mut container = Container::new(
-                            Text::new_inline(label.clone(), font, size)
-                                .with_color(text)
-                                .with_clip(ClipConfig::ellipsis())
-                                .finish(),
-                        )
-                        .with_horizontal_padding(12.)
-                        .with_vertical_padding(6.);
-                        if state.is_hovered() {
-                            container = container.with_background(hover);
-                        }
-                        container.finish()
+        let groups = self
+            .items
+            .iter()
+            .map(|group| {
+                group
+                    .iter()
+                    .map(|(item, label)| {
+                        let action = ChannelAction::Topic(TopicAction::Choose(item.clone()));
+                        MenuItem::new(label.clone(), action).into()
                     })
-                    .with_cursor(Cursor::PointingHand)
-                    .on_click(move |ctx, _, _| {
-                        ctx.dispatch_typed_action(ChannelAction::Topic(TopicAction::Choose(
-                            item.clone(),
-                        )))
-                    })
-                    .finish(),
-                );
-            }
-        }
-        let menu = Container::new(
-            ConstrainedBox::new(column.finish())
-                .with_width(MENU_WIDTH)
-                .finish(),
-        )
-        .with_vertical_padding(4.)
-        .with_background(background)
-        .with_border(Border::all(1.).with_border_fill(line))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-        .finish();
+                    .collect()
+            })
+            .collect();
+        let menu = render_menu(groups, &self.states, MENU_WIDTH, appearance);
         let menu = Dismiss::new(menu)
             .on_dismiss(|ctx, _| {
                 ctx.dispatch_typed_action(ChannelAction::Topic(TopicAction::CloseMenu))

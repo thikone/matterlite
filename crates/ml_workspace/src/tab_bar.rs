@@ -10,6 +10,7 @@
 use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::menu::{MenuItem, MenuRow, render_menu};
 use warp_core::ui::theme::Fill as ThemeFill;
 use warp_core::ui::theme::color::internal_colors;
 use warpui::color::ColorU;
@@ -1011,12 +1012,6 @@ fn render_tab_menu(
     options: TabMenuOptions,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
-    let theme = appearance.theme();
-    let background = theme.surface_1();
-    let text = theme.main_text_color(background).into_solid();
-    let hover = theme.surface_2();
-    let font = appearance.ui_font_family();
-    let size = appearance.ui_font_size();
     let index = menu.index;
     // Warp's tab menu, without what doesn't apply to the tab.
     let items = [
@@ -1077,40 +1072,9 @@ fn render_tab_menu(
     ]
     .into_iter()
     .filter(|(_, _, offered)| *offered)
-    .map(|(item, label, _)| (item, label));
-    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    for ((item, label), mouse_state) in items.zip(&menu.mouse_states) {
-        column.add_child(
-            Hoverable::new(mouse_state.clone(), move |state| {
-                let mut container = Container::new(
-                    Text::new_inline(label.to_owned(), font, size)
-                        .with_color(text)
-                        .finish(),
-                )
-                .with_horizontal_padding(12.)
-                .with_vertical_padding(6.);
-                if state.is_hovered() {
-                    container = container.with_background(hover);
-                }
-                container.finish()
-            })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(WorkspaceAction::TabMenu { index, item })
-            })
-            .finish(),
-        );
-    }
-    let menu = Container::new(
-        ConstrainedBox::new(column.finish())
-            .with_width(180.)
-            .finish(),
-    )
-    .with_vertical_padding(4.)
-    .with_background(background)
-    .with_border(Border::all(1.).with_border_fill(theme.surface_3()))
-    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-    .finish();
+    .map(|(item, label, _)| MenuItem::new(label, WorkspaceAction::TabMenu { index, item }).into())
+    .collect();
+    let menu = render_menu(vec![items], &menu.mouse_states, 180., appearance);
     warpui::elements::Dismiss::new(menu)
         .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseTabMenu))
         .finish()
@@ -1125,91 +1089,18 @@ fn render_settings_menu(
     button: &MouseStateHandle,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
-    let theme = appearance.theme();
-    let background = theme.surface_1();
-    let main = theme.main_text_color(background).into_solid();
-    let sub = theme.sub_text_color(background).into_solid();
-    let hover = theme.surface_2();
-    let font = appearance.ui_font_family();
-    let size = appearance.ui_font_size();
-    let items = [
-        (
-            SettingsMenuItem::Settings,
-            "Settings",
-            keys.settings.clone().unwrap_or_default(),
-        ),
-        (
-            SettingsMenuItem::Themes,
-            "Themes",
-            keys.themes.clone().unwrap_or_default(),
-        ),
-        (
-            SettingsMenuItem::Shortcuts,
-            "Keyboard shortcuts",
-            String::new(),
-        ),
+    let item = |item, label: &'static str, shortcut: &Option<String>| {
+        MenuItem::new(label, WorkspaceAction::SettingsMenu(item))
+            .with_shortcut(shortcut.clone())
+            .into()
+    };
+    let items = vec![
+        item(SettingsMenuItem::Settings, "Settings", &keys.settings),
+        item(SettingsMenuItem::Themes, "Themes", &keys.themes),
+        item(SettingsMenuItem::Shortcuts, "Keyboard shortcuts", &None),
     ];
-    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    for ((item, label, shortcut), mouse_state) in items.into_iter().zip(&menu.states) {
-        column.add_child(
-            Hoverable::new(mouse_state.clone(), move |state| {
-                let row = Flex::row()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(16.)
-                    .with_child(
-                        Expanded::new(
-                            1.,
-                            Text::new_inline(label.to_owned(), font, size)
-                                .with_color(main)
-                                .finish(),
-                        )
-                        .finish(),
-                    )
-                    .with_child(
-                        Text::new_inline(shortcut.clone(), font, 11.)
-                            .with_color(sub)
-                            .finish(),
-                    )
-                    .finish();
-                let mut container = Container::new(row)
-                    .with_horizontal_padding(12.)
-                    .with_vertical_padding(6.);
-                if state.is_hovered() {
-                    container = container.with_background(hover);
-                }
-                container.finish()
-            })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(WorkspaceAction::SettingsMenu(item))
-            })
-            .finish(),
-        );
-    }
-    column.add_child(
-        Container::new(
-            ConstrainedBox::new(
-                Container::new(Empty::new().finish())
-                    .with_background(theme.surface_3())
-                    .finish(),
-            )
-            .with_height(1.)
-            .finish(),
-        )
-        .with_vertical_margin(4.)
-        .finish(),
-    );
-    column.add_child(render_zoom_row(menu, zoom, appearance));
-    let menu = Container::new(
-        ConstrainedBox::new(column.finish())
-            .with_width(220.)
-            .finish(),
-    )
-    .with_vertical_padding(4.)
-    .with_background(background)
-    .with_border(Border::all(1.).with_border_fill(theme.surface_3()))
-    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-    .finish();
+    let zoom = vec![MenuRow::Custom(render_zoom_row(menu, zoom, appearance))];
+    let menu = render_menu(vec![items, zoom], &menu.states, 220., appearance);
     warpui::elements::Dismiss::new(menu)
         .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseSettingsMenu))
         .with_anchor(button.clone())
@@ -1250,7 +1141,7 @@ fn render_zoom_row(menu: &SettingsMenu, zoom: u16, appearance: &Appearance) -> B
         .on_click(move |ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::Zoom(change)))
         .finish()
     };
-    let row = Flex::row()
+    Flex::row()
         .with_cross_axis_alignment(CrossAxisAlignment::Center)
         .with_child(
             Expanded::new(
@@ -1274,11 +1165,6 @@ fn render_zoom_row(menu: &SettingsMenu, zoom: u16, appearance: &Appearance) -> B
             &menu.zoom_states[2],
             Some(true),
         ))
-        .finish();
-    Container::new(row)
-        .with_padding_left(12.)
-        .with_padding_right(8.)
-        .with_vertical_padding(3.)
         .finish()
 }
 
@@ -1291,183 +1177,94 @@ fn render_account_menu(
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
-    let background = theme.surface_1();
-    let main = theme.main_text_color(background).into_solid();
-    let sub = theme.sub_text_color(background).into_solid();
-    let hover = theme.surface_2();
+    let main = theme.main_text_color(theme.surface_1()).into_solid();
     let accent = theme.accent();
     let on_accent = theme.main_text_color(accent).into_solid();
     let error = theme.ui_error_color();
     let font = appearance.ui_font_family();
-    let size = appearance.ui_font_size();
-    let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-    for (index, (entry, mouse_state)) in menu.entries.iter().zip(&menu.entry_states).enumerate() {
-        let entry = entry.clone();
-        let shortcut = keys.accounts.get(index).cloned().flatten();
-        column.add_child(
-            Hoverable::new(mouse_state.clone(), move |state| {
-                let circle = ConstrainedBox::new(
-                    Container::new(
-                        Align::new(
-                            Text::new_inline(entry.initials.clone(), font, 10.)
-                                .with_color(on_accent)
-                                .with_style(Properties::default().weight(Weight::Semibold))
-                                .finish(),
-                        )
-                        .finish(),
+    let accounts = menu
+        .entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            let circle = ConstrainedBox::new(
+                Container::new(
+                    Align::new(
+                        Text::new_inline(entry.initials.clone(), font, 10.)
+                            .with_color(on_accent)
+                            .with_style(Properties::default().weight(Weight::Semibold))
+                            .finish(),
                     )
-                    .with_background(accent)
-                    .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
                     .finish(),
                 )
-                .with_width(ACCOUNT_BUTTON_SIZE)
-                .with_height(ACCOUNT_BUTTON_SIZE)
-                .finish();
-                let weight = if entry.current {
-                    Weight::Semibold
-                } else {
-                    Weight::Normal
-                };
-                let text = Flex::column()
-                    .with_child(
-                        Text::new_inline(entry.name.clone(), font, size)
-                            .with_color(main)
-                            .with_style(Properties::default().weight(weight))
-                            .finish(),
-                    )
-                    .with_child(
-                        Text::new_inline(entry.server.clone(), font, 11.)
-                            .with_color(sub)
-                            .finish(),
-                    )
-                    .finish();
-                let mut row = Flex::row()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_spacing(8.)
-                    .with_child(circle)
-                    // The text takes the free width, so the marks and shortcuts line up.
-                    .with_child(Expanded::new(1., text).finish());
-                match entry.mark {
-                    AccountMark::Count(count) => row.add_child(
-                        Container::new(
-                            Text::new_inline(count.to_string(), font, 10.)
-                                .with_color(ColorU::white())
-                                .with_style(Properties::default().weight(Weight::Semibold))
-                                .finish(),
-                        )
-                        .with_horizontal_padding(5.)
-                        .with_vertical_padding(1.)
-                        .with_background_color(error)
-                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
-                        .finish(),
-                    ),
-                    AccountMark::Dot => row.add_child(
-                        ConstrainedBox::new(
-                            Container::new(Empty::new().finish())
-                                .with_background_color(main)
-                                .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
-                                .finish(),
-                        )
-                        .with_width(STATUS_DOT_SIZE)
-                        .with_height(STATUS_DOT_SIZE)
-                        .finish(),
-                    ),
-                    AccountMark::None => {}
-                }
-                if let Some(label) = &shortcut {
-                    row.add_child(
-                        Text::new_inline(label.clone(), font, 11.)
-                            .with_color(sub)
-                            .finish(),
-                    );
-                }
-                let mut container = Container::new(row.finish())
-                    .with_horizontal_padding(10.)
-                    .with_vertical_padding(6.)
-                    .with_border(Border::left(3.).with_border_fill(if entry.current {
-                        accent
-                    } else {
-                        background_fill(state.is_hovered(), hover)
-                    }));
-                if state.is_hovered() {
-                    container = container.with_background(hover);
-                }
-                container.finish()
-            })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(WorkspaceAction::AccountMenu(AccountMenuItem::Account(
-                    index,
-                )))
-            })
-            .finish(),
-        );
-    }
-    column.add_child(
-        Container::new(
-            ConstrainedBox::new(
-                Container::new(Empty::new().finish())
-                    .with_background(theme.surface_3())
-                    .finish(),
+                .with_background(accent)
+                .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+                .finish(),
             )
-            .with_height(1.)
-            .finish(),
+            .with_width(ACCOUNT_BUTTON_SIZE)
+            .with_height(ACCOUNT_BUTTON_SIZE)
+            .finish();
+            let mark = match entry.mark {
+                AccountMark::Count(count) => Some(
+                    Container::new(
+                        Text::new_inline(count.to_string(), font, 10.)
+                            .with_color(ColorU::white())
+                            .with_style(Properties::default().weight(Weight::Semibold))
+                            .finish(),
+                    )
+                    .with_horizontal_padding(5.)
+                    .with_vertical_padding(1.)
+                    .with_background_color(error)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)))
+                    .finish(),
+                ),
+                AccountMark::Dot => Some(
+                    ConstrainedBox::new(
+                        Container::new(Empty::new().finish())
+                            .with_background_color(main)
+                            .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
+                            .finish(),
+                    )
+                    .with_width(STATUS_DOT_SIZE)
+                    .with_height(STATUS_DOT_SIZE)
+                    .finish(),
+                ),
+                AccountMark::None => None,
+            };
+            let action = WorkspaceAction::AccountMenu(AccountMenuItem::Account(index));
+            MenuItem::new(entry.name.clone(), action)
+                .with_sublabel(entry.server.clone())
+                .with_leading(Some(circle))
+                .with_trailing(mark)
+                .with_shortcut(keys.accounts.get(index).cloned().flatten())
+                .current(entry.current)
+                .into()
+        })
+        .collect();
+    let others = vec![
+        MenuItem::new(
+            "Add an account…",
+            WorkspaceAction::AccountMenu(AccountMenuItem::Add),
         )
-        .with_vertical_margin(4.)
-        .finish(),
-    );
-    for (item, label, mouse_state) in [
-        (AccountMenuItem::Add, "Add an account…", &menu.add_state),
-        (
-            AccountMenuItem::Details,
+        .into(),
+        MenuItem::new(
             "Account details…",
-            &menu.details_state,
-        ),
-    ] {
-        column.add_child(
-            Hoverable::new(mouse_state.clone(), move |state| {
-                let mut container = Container::new(
-                    Text::new_inline(label.to_owned(), font, size)
-                        .with_color(main)
-                        .finish(),
-                )
-                .with_horizontal_padding(13.)
-                .with_vertical_padding(6.);
-                if state.is_hovered() {
-                    container = container.with_background(hover);
-                }
-                container.finish()
-            })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(WorkspaceAction::AccountMenu(item))
-            })
-            .finish(),
-        );
-    }
-    let menu = Container::new(
-        ConstrainedBox::new(column.finish())
-            .with_width(ACCOUNT_MENU_WIDTH)
-            .finish(),
-    )
-    .with_vertical_padding(4.)
-    .with_background(background)
-    .with_border(Border::all(1.).with_border_fill(theme.surface_3()))
-    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-    .finish();
+            WorkspaceAction::AccountMenu(AccountMenuItem::Details),
+        )
+        .into(),
+    ];
+    let mut states = menu.entry_states.clone();
+    states.extend([menu.add_state.clone(), menu.details_state.clone()]);
+    let menu = render_menu(
+        vec![accounts, others],
+        &states,
+        ACCOUNT_MENU_WIDTH,
+        appearance,
+    );
     warpui::elements::Dismiss::new(menu)
         .on_dismiss(|ctx, _| ctx.dispatch_typed_action(WorkspaceAction::CloseAccountMenu))
         .with_anchor(button.clone())
         .finish()
-}
-
-/// The left bar of a row that isn't the shown account: the row's own fill.
-fn background_fill(hovered: bool, hover: ThemeFill) -> ThemeFill {
-    if hovered {
-        hover
-    } else {
-        ThemeFill::Solid(ColorU::transparent_black())
-    }
 }
 
 /// A round button with the user's initials and a connection dot; opens the account menu.

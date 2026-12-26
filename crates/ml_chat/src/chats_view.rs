@@ -14,6 +14,7 @@ use mm_sync::Command;
 use pathfinder_geometry::vector::vec2f;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::menu::{MenuItem, render_menu};
 use warp_core::ui::theme::Fill;
 use warpui::color::ColorU;
 use warpui::elements::{
@@ -343,69 +344,32 @@ impl ChatsView {
         let theme = appearance.theme();
         let font = appearance.ui_font_family();
         let chat = theme.chat();
-        let background = theme.surface_1();
-        let text = theme.main_text_color(background).into_solid();
-        let hover = theme.surface_2();
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        for (team, mouse_state) in self.teams.iter().zip(&self.team_mouse_states) {
-            let current = self.team.as_ref() == Some(&team.id);
-            let unread = team.unread;
-            let name = team.name.clone();
-            let id = team.id.clone();
-            let element = Hoverable::new(mouse_state.clone(), move |state| {
-                let weight = if unread.is_unread() {
-                    Weight::Bold
-                } else {
-                    Weight::Normal
-                };
-                let mut row = Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(
-                        Expanded::new(
-                            1.,
-                            Text::new_inline(name, font, appearance.ui_font_size())
-                                .with_color(text)
-                                .with_style(Properties::default().weight(weight))
-                                .finish(),
-                        )
-                        .finish(),
-                    );
-                if unread.total_mentions() > 0 {
-                    row.add_child(badge(unread.total_mentions(), &chat, font));
+        let text = theme.main_text_color(theme.surface_1()).into_solid();
+        let items = self
+            .teams
+            .iter()
+            .map(|team| {
+                let unread = team.unread;
+                let mark = if unread.total_mentions() > 0 {
+                    Some(badge(unread.total_mentions(), &chat, font))
                 } else if unread.is_unread() {
-                    row.add_child(dot(text, 7.));
-                }
-                let mut container = Container::new(row.finish())
-                    .with_horizontal_padding(10.)
-                    .with_vertical_padding(7.);
-                if current {
-                    container = container.with_border(
-                        Border::left(3.).with_border_color(chat.sidebar_active_border),
-                    );
-                }
-                if state.is_hovered() {
-                    container = container.with_background(hover);
-                }
-                container.finish()
+                    Some(dot(text, 7.))
+                } else {
+                    None
+                };
+                MenuItem::new(team.name.clone(), ChatsAction::SelectTeam(team.id.clone()))
+                    .bold(unread.is_unread())
+                    .with_trailing(mark)
+                    .current(self.team.as_ref() == Some(&team.id))
+                    .into()
             })
-            .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| {
-                ctx.dispatch_typed_action(ChatsAction::SelectTeam(id.clone()))
-            })
-            .finish();
-            column.add_child(element);
-        }
-        let menu = Container::new(
-            ConstrainedBox::new(column.finish())
-                .with_width(TEAM_MENU_WIDTH)
-                .finish(),
-        )
-        .with_vertical_padding(4.)
-        .with_background(background)
-        .with_border(Border::all(1.).with_border_fill(theme.surface_3()))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-        .finish();
+            .collect();
+        let menu = render_menu(
+            vec![items],
+            &self.team_mouse_states,
+            TEAM_MENU_WIDTH,
+            appearance,
+        );
         Dismiss::new(menu)
             .on_dismiss(|ctx, _| ctx.dispatch_typed_action(ChatsAction::CloseTeamMenu))
             .with_anchor(self.team_button_mouse_state.clone())

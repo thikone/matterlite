@@ -21,6 +21,9 @@ The issues are fixed one at a time, each in its own commit, the small ones first
 8. COMP-002.
 9. COMP-001.
 10. The other menus move to COMP-001's shared menu look, with no change in what they show (user decision).
+    - Done: the post, files, MapWrap topic, team, tab, ⚙ and account menus and History's menus use `render_menu` (`crates/warp_core/src/ui/menu.rs`); History's focus list keeps its scrolling rows in the shared card (`menu_card`).
+    - One spacing for all of them, and a bar on the left marks the current choice, in place of History's "• " and highlighted row (user decisions).
+    - The team menu's bar takes the theme accent, as the account menu's does.
 11. UI-002 with COMP-004, area by area.
 12. COMP-003.
 13. CHAT-002.

@@ -50,6 +50,7 @@ use mm_store::StoreDelta;
 use mm_sync::{ChatMode, Command};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::menu::{MenuColors, MenuItem, MenuRow, menu_card, render_menu};
 use warpui::color::ColorU;
 use warpui::elements::{
     ChildAnchor, ChildView, ConstrainedBox, Container, CrossAxisAlignment, Dismiss, Empty,
@@ -2012,68 +2013,18 @@ impl HistoryPane {
         SavePosition::new(calendar, CALENDAR_POSITION).finish()
     }
 
-    /// A menu of items `(label, action)`, closed by `close`.
+    /// A menu of `items`, closed by `close`.
     /// `button`: the saved position of the button that opened the menu; a click on it only
     /// closes the menu.
     fn render_menu(
-        items: Vec<(String, HistoryAction, Option<ColorU>)>,
+        items: Vec<MenuItem<HistoryAction>>,
         states: &[MouseStateHandle],
         close: HistoryAction,
         button: Option<&'static str>,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let background = theme.surface_1();
-        let text = theme.main_text_color(background).into_solid();
-        let hover = theme.surface_2();
-        let line = theme.surface_3();
-        let font = appearance.ui_font_family();
-        let size = appearance.ui_font_size();
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        for ((label, action, colour), state) in items.into_iter().zip(states) {
-            column.add_child(
-                Hoverable::new(state.clone(), move |mouse| {
-                    let mut row = Flex::row()
-                        .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                        .with_spacing(6.);
-                    if let Some(colour) = colour {
-                        row.add_child(dot(colour));
-                    }
-                    row.add_child(
-                        Shrinkable::new(
-                            1.,
-                            Text::new_inline(label.clone(), font, size)
-                                .with_color(text)
-                                .with_clip(ClipConfig::ellipsis())
-                                .finish(),
-                        )
-                        .finish(),
-                    );
-                    let mut container = Container::new(row.finish())
-                        .with_horizontal_padding(12.)
-                        .with_vertical_padding(5.);
-                    if mouse.is_hovered() {
-                        container = container.with_background(hover);
-                    }
-                    container.finish()
-                })
-                .with_cursor(Cursor::PointingHand)
-                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
-                .finish(),
-            );
-        }
-        let menu = Container::new(
-            ConstrainedBox::new(column.finish())
-                .with_width(MENU_WIDTH)
-                .finish(),
-        )
-        .with_vertical_padding(4.)
-        .with_background(background)
-        .with_border(warpui::elements::Border::all(1.).with_border_fill(line))
-        .with_corner_radius(warpui::elements::CornerRadius::with_all(
-            warpui::elements::Radius::Pixels(6.),
-        ))
-        .finish();
+        let items = items.into_iter().map(MenuRow::from).collect();
+        let menu = render_menu(vec![items], states, MENU_WIDTH, appearance);
         let menu =
             Dismiss::new(menu).on_dismiss(move |ctx, _| ctx.dispatch_typed_action(close.clone()));
         match button {
@@ -2084,8 +2035,11 @@ impl HistoryPane {
 
     /// "Show:": all messages, mine, mentions, with files, pinned, from an author.
     fn render_show_menu(&self, history: &ChatHistory, appearance: &Appearance) -> Box<dyn Element> {
-        let mark = |show: &Show| if *show == history.show { "• " } else { "" };
-        let mut items: Vec<(String, HistoryAction, Option<ColorU>)> = [
+        let item = |label: String, show: Show| {
+            let current = show == history.show;
+            MenuItem::new(label, HistoryAction::SetShow(show)).current(current)
+        };
+        let mut items: Vec<MenuItem<HistoryAction>> = [
             Show::All,
             Show::Mine,
             Show::Mentions,
@@ -2093,21 +2047,10 @@ impl HistoryPane {
             Show::Pinned,
         ]
         .into_iter()
-        .map(|show| {
-            (
-                format!("{}{}", mark(&show), show.name()),
-                HistoryAction::SetShow(show),
-                None,
-            )
-        })
+        .map(|show| item(show.name().to_owned(), show))
         .collect();
         for (user, name) in self.authors.iter() {
-            let show = Show::From(user.clone());
-            items.push((
-                format!("{}From {name}", mark(&show)),
-                HistoryAction::SetShow(show),
-                None,
-            ));
+            items.push(item(format!("From {name}"), Show::From(user.clone())));
         }
         Self::render_menu(
             items,
@@ -2128,32 +2071,35 @@ impl HistoryPane {
         let sense = self.sense.as_deref()?;
         let s = sense.segments.get(segment)?;
         let dark = is_dark(appearance);
+        let colour = || Some(dot(topic_color(s.broad, dark)));
         let mut items = Vec::new();
         let specific = TopicFocus::Specific(s.specific);
-        items.push((
-            format!("Focus on {}", specific.name(sense)),
-            HistoryAction::SegmentFocus(Some(specific)),
-            Some(topic_color(s.broad, dark)),
-        ));
+        items.push(
+            MenuItem::new(
+                format!("Focus on {}", specific.name(sense)),
+                HistoryAction::SegmentFocus(Some(specific)),
+            )
+            .with_leading(colour()),
+        );
         if sense.has_lanes() {
             let broad = TopicFocus::Broad(s.broad);
-            items.push((
-                format!("Focus on {}", broad.name(sense)),
-                HistoryAction::SegmentFocus(Some(broad)),
-                Some(topic_color(s.broad, dark)),
-            ));
+            items.push(
+                MenuItem::new(
+                    format!("Focus on {}", broad.name(sense)),
+                    HistoryAction::SegmentFocus(Some(broad)),
+                )
+                .with_leading(colour()),
+            );
         }
         if self.focus.is_some() {
-            items.push((
-                "Clear the focus".to_owned(),
+            items.push(MenuItem::new(
+                "Clear the focus",
                 HistoryAction::SegmentFocus(None),
-                None,
             ));
         }
-        items.push((
-            "Show in the chat".to_owned(),
+        items.push(MenuItem::new(
+            "Show in the chat",
             HistoryAction::ShowSegment(segment),
-            None,
         ));
         Some(Self::render_menu(
             items,
@@ -2258,6 +2204,7 @@ impl HistoryPane {
         let current = self.focus;
         let palette = Palette::of(appearance);
         let dark = is_dark(appearance);
+        let colors = MenuColors::of(appearance);
         let count = items.len();
         let list = UniformList::new(self.focus_list_state.clone(), count, move |range, _| {
             let items = items.clone();
@@ -2291,14 +2238,15 @@ impl HistoryPane {
                         )
                         .finish(),
                     );
+                    let hovered = mouse.is_hovered();
+                    let indent = if item.child { 18. } else { 0. };
                     let mut container = Container::new(row.finish())
-                        .with_padding_left(if item.child { 28. } else { 10. })
-                        .with_padding_right(10.)
-                        .with_vertical_padding(4.);
-                    if mouse.is_hovered() {
-                        container = container.with_background_color(fade(palette.text, 0.08));
-                    } else if chosen {
-                        container = container.with_background_color(fade(palette.text, 0.05));
+                        .with_padding_left(MenuColors::left_padding(indent))
+                        .with_padding_right(12.)
+                        .with_vertical_padding(4.)
+                        .with_border(colors.current_bar(chosen, hovered));
+                    if hovered {
+                        container = container.with_background(colors.hover);
                     }
                     ConstrainedBox::new(container.finish())
                         .with_height(LINE_HEIGHT)
@@ -2314,29 +2262,20 @@ impl HistoryPane {
         let theme = appearance.theme();
         let height = (count as f32 * LINE_HEIGHT).min(FOCUS_MENU_HEIGHT);
         let text = theme.main_text_color(theme.surface_1()).into_solid();
-        let menu = Container::new(
-            ConstrainedBox::new(
-                Scrollable::vertical(
-                    self.focus_scroll_state.clone(),
-                    list.finish_scrollable(),
-                    warpui::elements::ScrollbarWidth::Auto,
-                    fade(text, 0.25).into(),
-                    fade(text, 0.45).into(),
-                    warpui::elements::Fill::None,
-                )
-                .finish(),
+        let list = ConstrainedBox::new(
+            Scrollable::vertical(
+                self.focus_scroll_state.clone(),
+                list.finish_scrollable(),
+                warpui::elements::ScrollbarWidth::Auto,
+                fade(text, 0.25).into(),
+                fade(text, 0.45).into(),
+                warpui::elements::Fill::None,
             )
-            .with_width(FOCUS_MENU_WIDTH)
-            .with_height(height)
             .finish(),
         )
-        .with_vertical_padding(4.)
-        .with_background(theme.surface_1())
-        .with_border(warpui::elements::Border::all(1.).with_border_fill(theme.surface_3()))
-        .with_corner_radius(warpui::elements::CornerRadius::with_all(
-            warpui::elements::Radius::Pixels(6.),
-        ))
+        .with_height(height)
         .finish();
+        let menu = menu_card(list, FOCUS_MENU_WIDTH, appearance);
         Dismiss::new(menu)
             .on_dismiss(|ctx, _| ctx.dispatch_typed_action(HistoryAction::CloseFocusMenu))
             .with_anchor_position(FOCUS_POSITION)

@@ -14,9 +14,10 @@ use mm_store::PostActions;
 use pathfinder_geometry::vector::{Vector2F, vec2f};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::menu::{MenuItem, render_menu};
 use warpui::elements::{
-    Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss, Flex, Hoverable,
-    MouseStateHandle, ParentElement, Radius, SavePosition, Text,
+    Border, Container, CornerRadius, CrossAxisAlignment, Dismiss, Flex, Hoverable,
+    MouseStateHandle, ParentElement, Radius, SavePosition,
 };
 use warpui::platform::Cursor;
 use warpui::ui_components::components::UiComponent as _;
@@ -359,69 +360,25 @@ impl PostMenu {
         host: PostMenuHost<A>,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        let theme = appearance.theme();
-        let background = theme.surface_1();
-        let text = theme.main_text_color(background).into_solid();
-        let danger = theme.chat().error_text;
-        let hover = theme.surface_2();
-        let line = theme.surface_3();
-        let font = appearance.ui_font_family();
-        let size = appearance.ui_font_size();
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        let mut states = self.mouse_states.iter();
-        for (index, group) in self.items().into_iter().enumerate() {
-            if index > 0 {
-                column.add_child(
-                    Container::new(
-                        ConstrainedBox::new(warpui::elements::Empty::new().finish())
-                            .with_height(1.)
-                            .finish(),
-                    )
-                    .with_background(line)
-                    .with_vertical_margin(4.)
-                    .finish(),
-                );
-            }
-            for (item, label) in group {
-                let Some(state) = states.next() else { break };
-                let color = if item == PostMenuItem::Delete {
-                    danger
-                } else {
-                    text
-                };
-                let wrap = host.wrap;
-                column.add_child(
-                    Hoverable::new(state.clone(), move |state| {
-                        let mut container = Container::new(
-                            Text::new_inline(label, font, size)
-                                .with_color(color)
-                                .finish(),
-                        )
-                        .with_horizontal_padding(12.)
-                        .with_vertical_padding(6.);
-                        if state.is_hovered() {
-                            container = container.with_background(hover);
+        let wrap = host.wrap;
+        let groups = self
+            .items()
+            .into_iter()
+            .map(|group| {
+                group
+                    .into_iter()
+                    .map(|(item, label)| {
+                        let entry = MenuItem::new(label, wrap(PostAction::Choose(item)));
+                        if item == PostMenuItem::Delete {
+                            entry.danger().into()
+                        } else {
+                            entry.into()
                         }
-                        container.finish()
                     })
-                    .with_cursor(Cursor::PointingHand)
-                    .on_click(move |ctx, _, _| {
-                        ctx.dispatch_typed_action(wrap(PostAction::Choose(item)))
-                    })
-                    .finish(),
-                );
-            }
-        }
-        let menu = Container::new(
-            ConstrainedBox::new(column.finish())
-                .with_width(MENU_WIDTH)
-                .finish(),
-        )
-        .with_vertical_padding(4.)
-        .with_background(background)
-        .with_border(Border::all(1.).with_border_fill(line))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-        .finish();
+                    .collect()
+            })
+            .collect();
+        let menu = render_menu(groups, &self.mouse_states, MENU_WIDTH, appearance);
         let wrap = host.wrap;
         let menu = Dismiss::new(menu)
             .on_dismiss(move |ctx, _| ctx.dispatch_typed_action(wrap(PostAction::CloseMenu)));

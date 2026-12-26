@@ -1180,7 +1180,11 @@ Each item is there only when it can be done: Cut and Copy with text selected (Cu
 The composer's Paste also takes a copied image or files, as `Ctrl/Cmd+V` there attaches them; other fields paste text only.
 A right-click outside the selected text first moves the cursor there, as browsers do, so Paste puts the text at the pointer.
 `Esc` or a click outside closes the menu.
-The menus share one look (`warp_core::ui::menu`); the text menu is `ml_editor::text_menu`.
+The text menu is `ml_editor::text_menu`.
+
+**Menus.** All menus share one look (`warp_core::ui::menu`): the same card, rows and spacing, a mark before an item and a badge and its keys after it.
+A bar on the left marks the current choice: the shown account, the team, History's "Show:" filter and its focus.
+History's focus menu stays a scrolling list of topics, in the same card.
 
 ### 10.6 Tool panel: mapping the webapp's panes
 

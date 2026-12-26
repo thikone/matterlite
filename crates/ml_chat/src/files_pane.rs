@@ -24,6 +24,7 @@ use mm_sync::Command;
 use pathfinder_geometry::vector::Vector2F;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::menu::{MenuItem, render_menu};
 use warpui::color::ColorU;
 use warpui::elements::{
     ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss,
@@ -666,44 +667,11 @@ impl FilesPane {
         if on_disk {
             items.push(("Remove from local cache".into(), FilesAction::Forget(index)));
         }
-        let theme = appearance.theme();
-        let background = theme.surface_1();
-        let text = theme.main_text_color(background).into_solid();
-        let hover = theme.surface_2();
-        let line = theme.surface_3();
-        let font = appearance.ui_font_family();
-        let size = appearance.ui_font_size();
-        let mut column = Flex::column().with_cross_axis_alignment(CrossAxisAlignment::Stretch);
-        for ((label, action), state) in items.into_iter().zip(&self.menu_states) {
-            column.add_child(
-                Hoverable::new(state.clone(), move |mouse| {
-                    let mut container = Container::new(
-                        Text::new_inline(label.clone(), font, size)
-                            .with_color(text)
-                            .finish(),
-                    )
-                    .with_horizontal_padding(12.)
-                    .with_vertical_padding(5.);
-                    if mouse.is_hovered() {
-                        container = container.with_background(hover);
-                    }
-                    container.finish()
-                })
-                .with_cursor(Cursor::PointingHand)
-                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
-                .finish(),
-            );
-        }
-        let menu = Container::new(
-            ConstrainedBox::new(column.finish())
-                .with_width(MENU_WIDTH)
-                .finish(),
-        )
-        .with_vertical_padding(4.)
-        .with_background(background)
-        .with_border(warpui::elements::Border::all(1.).with_border_fill(line))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-        .finish();
+        let items = items
+            .into_iter()
+            .map(|(label, action)| MenuItem::new(label, action).into())
+            .collect();
+        let menu = render_menu(vec![items], &self.menu_states, MENU_WIDTH, appearance);
         Some(
             Dismiss::new(menu)
                 .on_dismiss(|ctx, _| ctx.dispatch_typed_action(FilesAction::CloseMenu))
