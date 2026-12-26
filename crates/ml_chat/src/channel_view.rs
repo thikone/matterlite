@@ -132,6 +132,9 @@ const SCROLLBAR: warpui::elements::ScrollbarWidth = warpui::elements::ScrollbarW
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChannelAction {
     Click(Target),
+    /// The edit's Save and Cancel buttons.
+    SaveEdit,
+    CancelEdit,
     /// A shortcut of a composer button: the chat's composer does what the button does.
     Composer(ComposerAction),
     Load(HoleKind),
@@ -531,6 +534,8 @@ struct Shared {
     posts: PostMenuHost<ChannelAction>,
     /// The topic dividers' drag and button states.
     dividers: Rc<topics::DividerStates>,
+    /// The edit's Cancel and Save buttons.
+    edit_buttons: Rc<[MouseStateHandle; 2]>,
 }
 
 impl Shared {
@@ -648,6 +653,8 @@ pub struct ChannelView {
     picking: Option<(PostId, PickerAnchor, bool)>,
     /// The topic dividers' states, the open divider menu, and the field naming a segment.
     dividers: Rc<topics::DividerStates>,
+    /// The edit's Cancel and Save buttons (ReportedIssues.md COMP-003).
+    edit_buttons: Rc<[MouseStateHandle; 2]>,
     topic_menu: Option<topics::TopicMenu>,
     naming: Option<topics::Naming>,
     name_editor: ViewHandle<EditorView>,
@@ -785,6 +792,7 @@ impl ChannelView {
         });
         let name_editor = topics::name_editor(ctx);
         let dividers = Rc::new(topics::DividerStates::default());
+        let edit_buttons: Rc<[MouseStateHandle; 2]> = Rc::default();
         let chips = Rc::new(RefCell::new(HashMap::new()));
         let cards = Rc::new(RefCell::new(HashMap::new()));
         let embed_states = Rc::new(RefCell::new(HashMap::new()));
@@ -819,6 +827,7 @@ impl ChannelView {
                 embed_states: embed_states.clone(),
                 posts,
                 dividers: dividers.clone(),
+                edit_buttons: edit_buttons.clone(),
             }),
             title: String::new(),
             icon: None,
@@ -859,6 +868,7 @@ impl ChannelView {
             picker,
             picking: None,
             dividers,
+            edit_buttons,
             topic_menu: None,
             naming: None,
             name_editor,
@@ -2043,6 +2053,7 @@ impl ChannelView {
             embed_states: self.embed_states.clone(),
             posts: self.posts,
             dividers: self.dividers.clone(),
+            edit_buttons: self.edit_buttons.clone(),
         });
         self.load_if_near_an_end(ctx);
         if let Some(post) = self.pending_show.clone()
@@ -3438,7 +3449,7 @@ fn render_post(
         content.add_child(header.finish());
     }
     if let Some((editing, editor)) = editing {
-        content.add_child(edit_box(editing, editor, style));
+        content.add_child(edit_box(editing, editor, style, shared, appearance));
     } else {
         let doc = post_doc(shared, post);
         let renderer = MessageRenderer {
@@ -3590,6 +3601,8 @@ fn edit_box(
     editing: &Editing,
     editor: &ViewHandle<EditorView>,
     style: &RowStyle,
+    shared: &Shared,
+    appearance: &Appearance,
 ) -> Box<dyn Element> {
     let border = if editing.error.is_some() {
         style.error
@@ -3609,15 +3622,42 @@ fn edit_box(
         Some(error) => (error.clone(), style.error),
         None => (editing.hint.to_owned(), style.muted),
     };
+    // the webapp's inline edit has Save and Cancel too (ReportedIssues.md COMP-003)
+    let footer = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center)
+        .with_spacing(8.)
+        .with_child(
+            Expanded::new(
+                1.,
+                Text::new(note, style.font, style.size - 2.)
+                    .with_color(color)
+                    .finish(),
+            )
+            .finish(),
+        )
+        .with_child(ml_workspace::settings_page::text_button(
+            appearance,
+            &shared.edit_buttons[0],
+            "Cancel",
+            "Stop editing; the message stays as it was",
+            true,
+            ChannelAction::CancelEdit,
+        ))
+        .with_child(ml_workspace::settings_page::text_button(
+            appearance,
+            &shared.edit_buttons[1],
+            "Save",
+            "Save the edited message",
+            true,
+            ChannelAction::SaveEdit,
+        ))
+        .finish();
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(4.)
         .with_child(field.finish())
-        .with_child(
-            Text::new(note, style.font, style.size - 2.)
-                .with_color(color)
-                .finish(),
-        )
+        .with_child(footer)
         .finish()
 }
 
@@ -4217,6 +4257,8 @@ impl TypedActionView for ChannelView {
             ChannelAction::Topic(action) => self.on_topic_action(action, ctx),
             ChannelAction::JumpToDay => self.jump_to_day(ctx),
             ChannelAction::JumpToSegment => self.jump_to_segment(ctx),
+            ChannelAction::SaveEdit => self.save_edit_now(ctx),
+            ChannelAction::CancelEdit => self.stop_edit(ctx),
             ChannelAction::Composer(action) => {
                 let action = action.clone();
                 self.composer
@@ -4676,9 +4718,9 @@ impl ChannelView {
     /// or save. Empty text asks to delete the post instead; unchanged text only closes the
     /// editor (as the webapp's `EditPost`).
     fn save_edit(&mut self, key: EnterKey, ctx: &mut ViewContext<Self>) {
-        let Some(editing) = self.editing.clone() else {
+        if self.editing.is_none() {
             return;
-        };
+        }
         let editor = self.edit_editor.as_ref(ctx);
         let text = editor.buffer_text(ctx);
         let caret = editor.start_byte_index_of_first_selection(ctx).as_usize();
@@ -4687,11 +4729,6 @@ impl ChannelView {
         };
         let Ok(store) = store.read() else { return };
         let prefs = EnterPrefs::of(&store);
-        let max = composer::max_post_size(&store);
-        let replies = store
-            .posts
-            .get(&editing.post)
-            .map_or(0, |post| thread_replies(&store, post));
         drop(store);
         let message = match composer::on_enter(&text, caret, key, prefs) {
             OnEnter::NewLine => {
@@ -4699,8 +4736,34 @@ impl ChannelView {
                     .update(ctx, |editor, ctx| editor.user_insert("\n", ctx));
                 return;
             }
-            OnEnter::Send(message) => message.trim_end().to_owned(),
+            OnEnter::Send(message) => message,
         };
+        self.save_edited(message, ctx);
+    }
+
+    /// The Save button: the text as it is, whatever Enter would do with it.
+    fn save_edit_now(&mut self, ctx: &mut ViewContext<Self>) {
+        let text = self.edit_editor.as_ref(ctx).buffer_text(ctx);
+        self.save_edited(text, ctx);
+    }
+
+    /// Saves the edit's `message`: an empty one asks to delete the post, an unchanged one only
+    /// closes the editor, a too long one says so.
+    fn save_edited(&mut self, message: String, ctx: &mut ViewContext<Self>) {
+        let Some(editing) = self.editing.clone() else {
+            return;
+        };
+        let Some(store) = Session::as_ref(ctx).store().cloned() else {
+            return;
+        };
+        let Ok(store) = store.read() else { return };
+        let max = composer::max_post_size(&store);
+        let replies = store
+            .posts
+            .get(&editing.post)
+            .map_or(0, |post| thread_replies(&store, post));
+        drop(store);
+        let message = message.trim_end().to_owned();
         if message.trim().is_empty() {
             ctx.emit(ChannelEvent::ConfirmDelete {
                 post: editing.post,

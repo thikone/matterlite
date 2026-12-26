@@ -33,7 +33,11 @@ The issues are fixed one at a time, each in its own commit, the small ones first
     6. Settings and themes.
     7. Dialogs and sign-in.
     8. Calendar, MapWrap and the image viewer.
-12. COMP-003.
+12. COMP-003, in four steps (user decision):
+    1. The webapp's layout, the send button, and the in-place edit's Save and Cancel.
+    2. The formatting keys, the Show/Hide formatting toggle and bar, saved in the webapp's preference.
+    3. The emoji button and Ctrl/Cmd+Alt+E.
+    4. The send button's schedule menu and its custom time dialog (user decision: scheduling from the composer, as the webapp's split send button).
 13. CHAT-002.
 14. CHAT-004, which reuses CHAT-002's copy and save formats; with it, the shortcuts of a message's own buttons (UI-002 step 3).
 
@@ -387,7 +391,7 @@ Pending.
 ## COMP-003: The composer has no send button
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: In progress
 
 ### Description
 Add send button.
@@ -422,7 +426,18 @@ Add send button.
 None.
 
 ### Resolution
-Pending.
+Built in the four steps of the plan.
+
+Step 1, the layout and the send button:
+- The composer has the webapp's layout (user decision): the text on top, the buttons in a row under it, at its right: new text file, attach files and send (`ComposerView::render` in `crates/ml_chat/src/composer_view.rs`).
+- The send button (`render_send_button`, `ComposerAction::Send`) sends the text as it is, as Enter does, through the same path (`send_message`): a command runs, a message goes with the ready attachments, a too long one says so.
+  - It is faded and does nothing while there is nothing to send: no text and no attachment, or uploads still running (`can_send`); the composer redraws when its text turns blank or not.
+  - Its tooltip "Send now" shows Enter, or Ctrl/Cmd+Enter with the "Send messages on Ctrl+Enter" preference.
+  - A paper plane icon of MatterLite's own (`assets/matterlite/svg/send.svg`, `Icon::Send`).
+- The in-place edit (`edit_box` in `crates/ml_chat/src/channel_view.rs`) has Cancel and Save buttons beside its keys' hint, as the webapp's inline edit (user decision); Save saves the text as it is (`save_edit_now`, `save_edited`), Cancel stops editing.
+- `docs/MatterLite.md` §10.4 (editing a post) and §13.
+- Tests: none new; the composer view needs a signed-in session, which the tests don't build.
+- Not tested: live in the app, and on the Linux VM.
 
 ### Verification
 Pending.

@@ -50,6 +50,8 @@ pub enum Icon {
     DotsHorizontal,
     LinkExternal,
     FaceSmile,
+    // MatterLite: the composer's send button (ReportedIssues.md COMP-003).
+    Send,
     // MatterLite: the tab bar's settings button (M9).
     Settings,
     // MatterLite: the theme tools (M9 step 6).
@@ -103,6 +105,7 @@ impl From<Icon> for &'static str {
             Icon::Lock => "matterlite/svg/lock.svg",
             Icon::Archive => "matterlite/svg/archive.svg",
             Icon::FaceSmile => "matterlite/svg/face-smile.svg",
+            Icon::Send => "matterlite/svg/send.svg",
         }
     }
 }

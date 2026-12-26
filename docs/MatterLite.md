@@ -1143,7 +1143,8 @@ plus the chat palette `ChatColors` that comes with the active theme.
 - Editing a post: an `ml_editor::EditorView` (the composer's options) takes the message's
   place in its row, drawn as a `ChildView` inside the timeline's row (the visible rows are
   laid out every frame, so it grows freely); Enter keys as in the composer, Esc cancels,
-  empty text asks to delete, unchanged text just closes. The patch response updates the store
+  empty text asks to delete, unchanged text just closes. Cancel and Save buttons sit beside the
+  keys' hint, as in the webapp (ReportedIssues.md COMP-003). The patch response updates the store
   (`Store::put_edited_post`, ignored when the server's `post_edited` already brought a newer
   version).
 
@@ -1658,6 +1659,9 @@ everywhere).
   public API and size are in [`EditorView.md`](EditorView.md). Create it with
   `EditorView::new` (multi-line, `autogrow`, `soft_wrap`, UI font). The thread composer in
   the right panel uses the same setup.
+- Its layout is the webapp's (ReportedIssues.md COMP-003): the text on top and a row of buttons under it, at the right: new text file, attach files and the send button.
+  The send button sends what is typed as Enter would, a command included, and is faded while there is nothing to send (no text and no attachment, or uploads still running); its tooltip shows Enter, or Ctrl/Cmd+Enter with that preference.
+  Formatting, the emoji picker and scheduling join the row in the next steps of COMP-003.
 - `warp_editor` (Warp's `crates/editor`) is a different editor: the one behind Warp's code
   and notebook editors. It stays in the workspace for the file viewers (§14) and is not used
   by the composer.

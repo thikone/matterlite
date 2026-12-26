@@ -21,15 +21,15 @@ use ml_editor::{
     EditOrigin, EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent,
     InteractionState, NavigationKey, PropagateAndNoOpNavigationKeys, TextOptions,
 };
-use ml_workspace::tooltips::{shortcut_tooltip, tooltip_button};
+use ml_workspace::tooltips::{button_tooltip, shortcut_tooltip, tooltip_button};
 use mm_model::{ChannelId, ChannelType, PostId};
 use mm_sync::Command;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warpui::r#async::Timer;
 use warpui::elements::{
-    Border, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Expanded, Flex,
-    Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text, Wrap,
+    Border, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Empty,
+    Expanded, Flex, Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text, Wrap,
 };
 use warpui::platform::Cursor;
 use warpui::ui_components::button::ButtonTooltipPosition;
@@ -110,6 +110,10 @@ pub struct ComposerView {
     /// The field's placeholder, which names it for screen readers too (M9 step 10c).
     label: String,
     snippet_state: MouseStateHandle,
+    /// The send button (ReportedIssues.md COMP-003).
+    send_state: MouseStateHandle,
+    /// The text isn't blank, as last drawn: the send button redraws when it changes.
+    has_text: bool,
     send_as_file_state: MouseStateHandle,
     /// The remove buttons of the chips, by client id.
     chip_states: HashMap<String, MouseStateHandle>,
@@ -143,6 +147,8 @@ pub enum ComposerAction {
     OpenChip(String),
     /// A line of the command list was clicked.
     TakeCommand(usize),
+    /// The send button (ReportedIssues.md COMP-003): the message as it is, as Enter sends it.
+    Send,
 }
 
 impl ComposerView {
@@ -198,6 +204,8 @@ impl ComposerView {
             attach_state: MouseStateHandle::default(),
             label: String::new(),
             snippet_state: MouseStateHandle::default(),
+            send_state: MouseStateHandle::default(),
+            has_text: false,
             send_as_file_state: MouseStateHandle::default(),
             chip_states: HashMap::new(),
             running: None,
@@ -704,6 +712,12 @@ impl ComposerView {
 
     fn on_edited(&mut self, origin: EditOrigin, ctx: &mut ViewContext<Self>) {
         self.sync_up_key(ctx);
+        // the send button turns on and off with the text, whoever edited it
+        let has_text = !self.editor.as_ref(ctx).buffer_text(ctx).trim().is_empty();
+        if has_text != self.has_text {
+            self.has_text = has_text;
+            ctx.notify();
+        }
         if !origin.is_user() {
             return;
         }
@@ -808,6 +822,105 @@ impl ComposerView {
             }
             OnEnter::Send(message) => message,
         };
+        self.send_message(channel, message, max, ctx);
+    }
+
+    /// The send button: the message as typed, a command too, whatever Enter would do with it
+    /// (a new line in a code block, the command list's line).
+    fn send_now(&mut self, ctx: &mut ViewContext<Self>) {
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        if self.blocked.is_some() {
+            return;
+        }
+        if !self.commands.is_empty() {
+            self.close_commands();
+            self.sync_up_key(ctx);
+        }
+        let text = self.editor.as_ref(ctx).buffer_text(ctx);
+        let Some(max) = Session::as_ref(ctx)
+            .store()
+            .and_then(|store| store.read().ok().map(|store| max_post_size(&store)))
+        else {
+            return;
+        };
+        self.send_message(channel, text, max, ctx);
+    }
+
+    /// The send button: the accent's fill while there is something to send, faded otherwise, and
+    /// a tooltip with the keys that send (Enter, or Ctrl/Cmd+Enter with that preference).
+    fn render_send_button(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let enabled = self.can_send(app);
+        let send_on_ctrl = Session::as_ref(app)
+            .store()
+            .and_then(|store| store.read().ok().map(|store| EnterPrefs::of(&store)))
+            .is_some_and(|prefs| prefs.send_on_ctrl_enter);
+        let keys = if send_on_ctrl {
+            "cmdorctrl-enter"
+        } else {
+            "enter"
+        };
+        let keys = warpui::keymap::Keystroke::parse(keys).ok().map(|keys| {
+            ml_workspace::keybindings::keystroke_label(&keys, cfg!(target_os = "macos"))
+        });
+        let tip = button_tooltip(appearance, "Send now", keys);
+        let accent = theme.accent().into_solid();
+        let on_accent = theme.main_text_color(theme.accent()).into_solid();
+        let button = tooltip_button(
+            self.send_state.clone(),
+            tip,
+            ButtonTooltipPosition::AboveRight,
+            move |over| {
+                let fill = match (enabled, over) {
+                    (true, true) => fade(accent, 0.85),
+                    (true, false) => accent,
+                    (false, _) => fade(accent, 0.3),
+                };
+                Container::new(icon(Icon::Send, on_accent, 16.))
+                    .with_horizontal_padding(8.)
+                    .with_vertical_padding(5.)
+                    .with_background_color(fill)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                    .finish()
+            },
+        );
+        if !enabled {
+            return button.finish();
+        }
+        button
+            .with_cursor(Cursor::PointingHand)
+            .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::Send))
+            .finish()
+    }
+
+    /// Whether the send button can send: a message or attachments, all uploaded, in a chat that
+    /// takes messages.
+    fn can_send(&self, app: &AppContext) -> bool {
+        let Some(channel) = &self.channel else {
+            return false;
+        };
+        if self.blocked.is_some() {
+            return false;
+        }
+        let typed = !self.editor.as_ref(app).buffer_text(app).trim().is_empty();
+        match self.attachments.ready(channel, &self.root) {
+            Ok(files) => typed || !files.is_empty(),
+            Err(_) => false,
+        }
+    }
+
+    /// Sends `message` (a command, or a post with the ready attachments), up to `max`
+    /// characters.
+    fn send_message(
+        &mut self,
+        channel: ChannelId,
+        message: String,
+        max: usize,
+        ctx: &mut ViewContext<Self>,
+    ) {
         let message = message.trim_end().to_owned();
         if self.run_command(&channel, &message, ctx) {
             return;
@@ -1215,19 +1328,16 @@ impl View for ComposerView {
             .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
             .finish(),
             _ => {
+                // the webapp's layout (ReportedIssues.md COMP-003): the text on top, the
+                // buttons in a row under it, at its right
+                let text_box = ConstrainedBox::new(ChildView::new(&self.editor).finish())
+                    .with_max_height(MAX_EDITOR_HEIGHT)
+                    .finish();
                 let mut row = Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
                     .with_spacing(8.)
-                    .with_cross_axis_alignment(CrossAxisAlignment::End)
-                    .with_child(
-                        Expanded::new(
-                            1.,
-                            ConstrainedBox::new(ChildView::new(&self.editor).finish())
-                                .with_max_height(MAX_EDITOR_HEIGHT)
-                                .finish(),
-                        )
-                        .finish(),
-                    );
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                    .with_child(Expanded::new(1., Empty::new().finish()).finish());
                 if let Some(label) = self.vim_badge(app) {
                     row.add_child(
                         Text::new_inline(label, appearance.monospace_font_family(), size - 2.)
@@ -1268,9 +1378,17 @@ impl View for ComposerView {
                         .finish(),
                     );
                 }
-                Container::new(row.finish())
+                row.add_child(self.render_send_button(app));
+                let field = Flex::column()
+                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+                    .with_spacing(6.)
+                    .with_child(text_box)
+                    .with_child(row.finish())
+                    .finish();
+                Container::new(field)
                     .with_horizontal_padding(12.)
-                    .with_vertical_padding(10.)
+                    .with_padding_top(10.)
+                    .with_padding_bottom(6.)
                     .with_border(Border::all(1.).with_border_color(border))
                     .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
                     .finish()
@@ -1425,6 +1543,7 @@ impl warpui::TypedActionView for ComposerView {
                 ctx.focus(&self.editor);
             }
             ComposerAction::NewSnippet => ctx.emit(ComposerEvent::NewSnippet),
+            ComposerAction::Send => self.send_now(ctx),
             ComposerAction::OpenChip(client_id) => {
                 let info = self.channel.as_ref().and_then(|channel| {
                     self.attachments
