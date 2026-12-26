@@ -57,6 +57,10 @@ pub(crate) struct ShortcutLabels {
     pub themes: Option<String>,
     /// Showing the account at each position in the account menu.
     pub accounts: [Option<String>; 9],
+    /// The active tab's close button, the ⚙ and account buttons (ReportedIssues.md UI-002).
+    pub close_tab: Option<String>,
+    pub settings_menu: Option<String>,
+    pub account_menu: Option<String>,
 }
 
 impl ShortcutLabels {
@@ -67,6 +71,9 @@ impl ShortcutLabels {
             settings: keybindings::label(app, keybindings::SETTINGS),
             themes: keybindings::label(app, keybindings::THEMES),
             accounts: keybindings::SHOW_ACCOUNT.map(|name| keybindings::label(app, name)),
+            close_tab: keybindings::label(app, keybindings::CLOSE_TAB),
+            settings_menu: keybindings::label(app, keybindings::SETTINGS_MENU),
+            account_menu: keybindings::label(app, keybindings::ACCOUNT_MENU),
         }
     }
 }
@@ -328,7 +335,9 @@ pub(crate) struct TabBar<'a> {
     pub zoom: u16,
     /// The shortcuts the tooltips and menus show.
     pub keys: &'a ShortcutLabels,
-    pub account: Option<(&'a AccountBadge, &'a MouseStateHandle)>,
+    /// The account button: its badge, its mouse state, and the state that waits for the
+    /// buttons' tooltip delay.
+    pub account: Option<(&'a AccountBadge, &'a MouseStateHandle, &'a MouseStateHandle)>,
     /// The account menu, open under the account button.
     pub account_menu: Option<&'a AccountMenu>,
     /// The window's buttons, drawn at the right end (Windows, Linux).
@@ -345,11 +354,13 @@ pub(crate) struct TabBar<'a> {
 
 /// How the tabs look, from the tab settings.
 #[derive(Clone, Copy)]
-struct TabLook {
+struct TabLook<'a> {
     close_left: bool,
     indicators: bool,
     /// No tooltips while a tab's menu is open: they would cover it.
     tooltips: bool,
+    /// Ctrl/Cmd+W as shown, on the active tab's close button.
+    close_keys: Option<&'a str>,
 }
 
 /// A tab bar icon button as Warp draws one: sub-text colour, main-text colour and a fill while
@@ -417,6 +428,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         close_left,
         indicators,
         tooltips: menu.is_none(),
+        close_keys: keys.close_tab.as_deref(),
     };
     let mut row = Flex::row()
         .with_main_axis_size(MainAxisSize::Max)
@@ -525,7 +537,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         Icon::Menu,
         tool_panel_mouse_state,
         tool_panel_open,
-        Some("Tools panel"),
+        Some("Show or hide the tool panel"),
         keys.tool_panel.as_deref(),
         WorkspaceAction::ToggleToolPanel,
     );
@@ -554,8 +566,14 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
                 .with_margin_left(TAB_BAR_ICON_PADDING)
                 .finish(),
         );
-    if let Some((badge, mouse_state)) = account {
-        let mut button = render_account_button(badge, mouse_state, appearance);
+    if let Some((badge, mouse_state, delayed)) = account {
+        let mut button = render_account_button(
+            badge,
+            (mouse_state, delayed),
+            account_menu.is_some(),
+            keys.account_menu.as_deref(),
+            appearance,
+        );
         if let Some(menu) = account_menu {
             let mut stack = Stack::new().with_child(button);
             stack.add_positioned_overlay_child(
@@ -576,8 +594,10 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
         Icon::Settings,
         settings_mouse_state,
         settings_menu.is_some(),
-        settings_menu.is_none().then_some("Settings and themes"),
-        None,
+        settings_menu
+            .is_none()
+            .then_some("Settings, themes and zoom"),
+        keys.settings_menu.as_deref(),
         WorkspaceAction::OpenSettingsMenu,
     );
     if let Some(menu) = settings_menu {
@@ -646,6 +666,7 @@ pub(crate) fn render_tab_bar(bar: TabBar, appearance: &Appearance) -> Box<dyn El
 fn render_close_button(
     tab: &ChatTab,
     target: &TabTarget,
+    tooltip: Option<Box<dyn Element>>,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
@@ -658,7 +679,7 @@ fn render_close_button(
             .set_background(Fill::Solid(color))
             .set_border_radius(CornerRadius::with_all(Radius::Pixels(2.)))
     };
-    icon_button_with_color(
+    let mut button = icon_button_with_color(
         appearance,
         Icon::X,
         false,
@@ -667,35 +688,39 @@ fn render_close_button(
     )
     .with_style(styles(translucent))
     .with_hovered_styles(styles(surface))
-    .with_active_styles(styles(surface))
-    .build()
-    .on_hover({
-        let position_id = target.position_id.clone();
-        move |hovered, ctx, _, _| {
-            if hovered {
-                if let Some(rect) = ctx.element_position_by_id(&position_id) {
-                    ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthStart {
-                        width: rect.width(),
-                        pinned,
-                    });
+    .with_active_styles(styles(surface));
+    if let Some(tooltip) = tooltip {
+        button = button.with_tooltip(move || tooltip);
+    }
+    button
+        .build()
+        .on_hover({
+            let position_id = target.position_id.clone();
+            move |hovered, ctx, _, _| {
+                if hovered {
+                    if let Some(rect) = ctx.element_position_by_id(&position_id) {
+                        ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthStart {
+                            width: rect.width(),
+                            pinned,
+                        });
+                    }
+                } else {
+                    ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthEnd);
                 }
-            } else {
-                ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthEnd);
             }
-        }
-    })
-    .on_click({
-        let (is_last, close) = (target.is_last, target.close);
-        move |ctx, _, _| {
-            // No tab slides into the last tab's place, so the others may grow at once.
-            if is_last {
-                ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthEnd);
+        })
+        .on_click({
+            let (is_last, close) = (target.is_last, target.close);
+            move |ctx, _, _| {
+                // No tab slides into the last tab's place, so the others may grow at once.
+                if is_last {
+                    ctx.dispatch_typed_action(WorkspaceAction::TabHoverWidthEnd);
+                }
+                ctx.dispatch_typed_action(close)
             }
-            ctx.dispatch_typed_action(close)
-        }
-    })
-    .with_cursor(Cursor::PointingHand)
-    .finish()
+        })
+        .with_cursor(Cursor::PointingHand)
+        .finish()
 }
 
 fn render_tab(
@@ -718,7 +743,12 @@ fn render_tab(
         spec.unread = false;
         spec.typing = false;
     }
-    let close_button = render_close_button(tab, target, appearance);
+    // what Ctrl/Cmd+W closes: the active tab (ReportedIssues.md UI-002)
+    let close_tooltip = look.tooltips.then(|| {
+        let keys = look.close_keys.filter(|_| is_active).map(str::to_owned);
+        crate::tooltips::button_tooltip(appearance, "Close the tab", keys)
+    });
+    let close_button = render_close_button(tab, target, close_tooltip, appearance);
 
     let hoverable = Hoverable::new(tab.mouse_state.clone(), move |mouse_state| {
         let is_hovered = mouse_state.is_hovered();
@@ -1259,11 +1289,18 @@ fn render_account_menu(
 }
 
 /// A round button with the user's initials and a connection dot; opens the account menu.
+/// The account button. Its status shows at once on hover; after the buttons' tooltip delay
+/// the tooltip also says what a click does, with its keys (ReportedIssues.md UI-002). `states`:
+/// the button's mouse state and the one that waits for the delay; no tooltip while its menu is
+/// open.
 fn render_account_button(
     badge: &AccountBadge,
-    mouse_state: &MouseStateHandle,
+    states: (&MouseStateHandle, &MouseStateHandle),
+    menu_open: bool,
+    keys: Option<&str>,
     appearance: &Appearance,
 ) -> Box<dyn Element> {
+    let (mouse_state, delayed) = states;
     let theme = appearance.theme().clone();
     let font = appearance.ui_font_family();
     let initials = badge.initials.clone();
@@ -1277,12 +1314,26 @@ fn render_account_button(
         ConnectionStatus::Connecting => theme.terminal_colors().normal.yellow,
         ConnectionStatus::Offline => theme.terminal_colors().normal.red,
     };
-    let tooltip = appearance
-        .ui_builder()
-        .tool_tip(badge.tooltip.clone())
-        .build()
-        .finish();
-    Hoverable::new(mouse_state.clone(), move |state| {
+    let delay = warpui::ui_components::button::tooltip_delay();
+    let waited = delay.is_some() && delayed.lock().is_ok_and(|state| state.is_hovered());
+    let tooltip = if waited {
+        let click = match keys {
+            Some(keys) => format!("Open the account menu ({keys})"),
+            None => "Open the account menu".to_owned(),
+        };
+        appearance
+            .ui_builder()
+            .tool_tip_with_sublabel(badge.tooltip.clone(), click)
+            .build()
+            .finish()
+    } else {
+        appearance
+            .ui_builder()
+            .tool_tip(badge.tooltip.clone())
+            .build()
+            .finish()
+    };
+    let button = Hoverable::new(mouse_state.clone(), move |state| {
         let accent = theme.accent();
         let circle = Container::new(
             Align::new(
@@ -1340,7 +1391,7 @@ fn render_account_button(
                 ),
             );
         }
-        if state.is_hovered() {
+        if state.is_hovered() && !menu_open {
             stack.add_positioned_overlay_child(
                 tooltip,
                 OffsetPositioning::offset_from_parent(
@@ -1355,7 +1406,13 @@ fn render_account_button(
     })
     .on_click(|ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::OpenAccountMenu))
     .with_cursor(Cursor::PointingHand)
-    .finish()
+    .finish();
+    // the second state only tracks when the delay has passed
+    let waiting = Hoverable::new(delayed.clone(), move |_| button);
+    match delay.filter(|delay| !delay.is_zero()) {
+        Some(delay) => waiting.with_hover_in_delay(delay).finish(),
+        None => waiting.finish(),
+    }
 }
 
 /// Ctrl+Tab's list (M9 step 8b, Warp's Ctrl+Tab palette): the tabs as last shown, the one

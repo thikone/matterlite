@@ -14,7 +14,7 @@
 use pathfinder_color::ColorU;
 use warpui::elements::MainAxisSize;
 use warpui::elements::{
-    Align, Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Flex, Hoverable,
+    Align, Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Flex,
     MouseStateHandle, ParentElement, Radius, Rect, Stack,
 };
 #[cfg(target_os = "windows")]
@@ -28,6 +28,7 @@ use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::{Fill, WarpTheme};
 
 use crate::TAB_BAR_HEIGHT;
+use warpui::ui_components::button::ButtonTooltipPosition;
 
 /// What a window button does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -208,34 +209,40 @@ fn render_platform(
     for (button, state, glyph) in buttons {
         let on_click = on_click.clone();
         let close = button == WindowButton::Close;
-        let hoverable = Hoverable::new(state.clone(), move |mouse| {
-            let hovered = mouse.is_hovered();
-            let color = if hovered && close {
-                ColorU::white()
-            } else {
-                foreground
-            };
-            let icon = match font {
-                Some(font) => Text::new(glyph, font, WINDOWS_ICON_FONT_SIZE)
-                    .with_color(color)
-                    .with_line_height_ratio(GOLDEN_RATIO)
-                    .finish(),
-                None => drawn_icon(button, maximized, color),
-            };
-            let icon = Align::new(icon).finish();
-            if hovered {
-                let background: Fill = if close {
-                    WINDOWS_BRIGHT_RED.into()
+        let position = if close {
+            ButtonTooltipPosition::BelowRight
+        } else {
+            ButtonTooltipPosition::Below
+        };
+        let tip = button_tooltip(button, maximized, app);
+        let hoverable =
+            crate::tooltips::tooltip_button(state.clone(), tip, position, move |hovered| {
+                let color = if hovered && close {
+                    ColorU::white()
                 } else {
-                    hover_background
+                    foreground
                 };
-                Container::new(icon).with_background(background).finish()
-            } else {
-                icon
-            }
-        })
-        .on_click(move |ctx, _, _| on_click(button, ctx))
-        .finish();
+                let icon = match font {
+                    Some(font) => Text::new(glyph, font, WINDOWS_ICON_FONT_SIZE)
+                        .with_color(color)
+                        .with_line_height_ratio(GOLDEN_RATIO)
+                        .finish(),
+                    None => drawn_icon(button, maximized, color),
+                };
+                let icon = Align::new(icon).finish();
+                if hovered {
+                    let background: Fill = if close {
+                        WINDOWS_BRIGHT_RED.into()
+                    } else {
+                        hover_background
+                    };
+                    Container::new(icon).with_background(background).finish()
+                } else {
+                    icon
+                }
+            })
+            .on_click(move |ctx, _, _| on_click(button, ctx))
+            .finish();
         row.add_child(
             ConstrainedBox::new(hoverable)
                 .with_width(WINDOWS_BUTTON_WIDTH)
@@ -253,7 +260,7 @@ fn render_platform(
     states: &WindowButtonStates,
     on_click: impl Fn(WindowButton, &mut warpui::EventContext) + Clone + 'static,
     theme: &WarpTheme,
-    _: &AppContext,
+    app: &AppContext,
 ) -> Box<dyn Element> {
     let foreground = theme.foreground().into_solid();
     let maximized = fullscreen != FullscreenState::Normal;
@@ -270,8 +277,14 @@ fn render_platform(
         (WindowButton::Close, &states.close),
     ] {
         let on_click = on_click.clone();
+        let position = if button == WindowButton::Close {
+            ButtonTooltipPosition::BelowRight
+        } else {
+            ButtonTooltipPosition::Below
+        };
+        let tip = button_tooltip(button, maximized, app);
         row.add_child(
-            Hoverable::new(state.clone(), move |mouse| {
+            crate::tooltips::tooltip_button(state.clone(), tip, position, move |over| {
                 Container::new(
                     ConstrainedBox::new(
                         Align::new(drawn_icon(button, maximized, foreground)).finish(),
@@ -280,7 +293,7 @@ fn render_platform(
                     .with_height(LINUX_BUTTON_SIZE)
                     .finish(),
                 )
-                .with_background(if mouse.is_hovered() { hovered } else { normal })
+                .with_background(if over { hovered } else { normal })
                 .with_corner_radius(CornerRadius::with_all(Radius::Percentage(50.)))
                 .finish()
             })
@@ -292,6 +305,31 @@ fn render_platform(
         .with_horizontal_padding(12.)
         .with_vertical_padding((TAB_BAR_HEIGHT - LINUX_BUTTON_SIZE) / 2.)
         .finish()
+}
+
+/// A window button's tooltip (ReportedIssues.md UI-002): what a click does, with its keys:
+/// Minimize's and Maximize's shortcuts, and for Close on Windows the system's Alt+F4.
+fn button_tooltip(button: WindowButton, maximized: bool, app: &AppContext) -> Box<dyn Element> {
+    let appearance = Appearance::as_ref(app);
+    let (label, keys) = match button {
+        WindowButton::Minimize => (
+            "Minimize",
+            crate::keybindings::label(app, "window:minimize"),
+        ),
+        WindowButton::Maximize => (
+            if maximized {
+                "Restore down"
+            } else {
+                "Maximize"
+            },
+            crate::keybindings::label(app, "window:maximize"),
+        ),
+        WindowButton::Close => (
+            "Close",
+            cfg!(target_os = "windows").then(|| "Alt+F4".to_owned()),
+        ),
+    };
+    crate::tooltips::button_tooltip(appearance, label, keys)
 }
 
 /// Icons drawn with rectangles (Linux, and Windows without its symbol fonts).

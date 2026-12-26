@@ -68,6 +68,10 @@ pub const SWITCHER: &str = "chats:switcher";
 pub const TOOL_PANEL: &str = "window:toggle_tool_panel";
 pub const SETTINGS: &str = "window:settings";
 pub const THEMES: &str = "window:themes";
+pub const CLOSE_TAB: &str = "tabs:close";
+/// The ⚙ and account buttons' menus (ReportedIssues.md UI-002).
+pub const SETTINGS_MENU: &str = "window:settings_menu";
+pub const ACCOUNT_MENU: &str = "window:account_menu";
 pub const SHOW_ACCOUNT: [&str; 9] = [
     "window:show_account_1",
     "window:show_account_2",

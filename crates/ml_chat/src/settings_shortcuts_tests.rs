@@ -327,3 +327,25 @@ fn the_history_page_has_shortcuts_regex_and_case_with_keys() {
         });
     });
 }
+
+#[test]
+fn the_tab_bar_and_window_buttons_have_shortcuts_without_keys() {
+    // ReportedIssues.md UI-002 step 5
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            for name in [
+                keybindings::SETTINGS_MENU,
+                keybindings::ACCOUNT_MENU,
+                "window:minimize",
+                "window:maximize",
+            ] {
+                let shortcut = list.iter().find(|shortcut| shortcut.name == name);
+                let shortcut = shortcut.unwrap_or_else(|| panic!("{name}"));
+                assert_eq!(shortcut.group, group::WINDOW, "{name}");
+                assert_eq!(shortcut.default_keys, None, "{name}");
+            }
+        });
+    });
+}

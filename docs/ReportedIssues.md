@@ -797,6 +797,16 @@ Step 4c, the History page (`crates/ml_chat/src/history_pane.rs`):
 - Tests: `the_history_page_has_shortcuts_regex_and_case_with_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
 - Not tested: live in the app (the shortcuts' guards included), and on the Linux VM.
 
+Step 5, the tab bar and the window buttons (`crates/ml_workspace/src/tab_bar.rs`, `window_controls.rs`, `workspace.rs`):
+- The tool panel button ("Show or hide the tool panel"), the new tab button ("Open a chat") and the ⚙ button ("Settings, themes and zoom") show their keys; ⚙ gets a shortcut, `window:settings_menu`, without keys.
+- Each tab's close button: "Close the tab", with Ctrl/Cmd+W on the active tab only, which is the one the keys close (user decision).
+- The account button shows its status at once, as before; after the buttons' delay its tooltip adds "Open the account menu" and the keys of `window:account_menu`, a new shortcut without keys (user decision); no tooltip while its menu is open.
+- The window buttons MatterLite draws (Windows and Linux): Minimize, Maximize or Restore down, and Close; `window:minimize` and `window:maximize` without keys; Close shows the system's Alt+F4 on Windows and has no shortcut of its own (user decision).
+- The tab tooltips keep their 700 ms.
+- Tests: `the_tab_bar_and_window_buttons_have_shortcuts_without_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
+- Tested: also `cargo clippy` on the Linux VM, for the Linux window buttons.
+- Not tested: live in the app (the account tooltip's two phases included).
+
 ### Verification
 Pending.
 

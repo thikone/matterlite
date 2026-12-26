@@ -291,7 +291,7 @@ pub fn init(app: &mut AppContext) {
         )
         .with_group(group::TABS),
         binding(
-            "tabs:close",
+            keybindings::CLOSE_TAB,
             "Close the tab".into(),
             WorkspaceAction::CloseActiveTab,
             "cmdorctrl-w",
@@ -436,6 +436,34 @@ pub fn init(app: &mut AppContext) {
         )
         .with_group(group::CHATS),
     );
+    // the tab bar's and the window's buttons (ReportedIssues.md UI-002), without keys
+    let unbound = |name: &'static str, description: &str, action: WorkspaceAction| {
+        EditableBinding::new(name, keybindings::described(description), action)
+            .with_context_predicate(workspace())
+            .with_group(group::WINDOW)
+    };
+    bindings.extend([
+        unbound(
+            keybindings::SETTINGS_MENU,
+            "Open the settings menu (Settings, themes, zoom)",
+            WorkspaceAction::OpenSettingsMenu,
+        ),
+        unbound(
+            keybindings::ACCOUNT_MENU,
+            "Open the account menu",
+            WorkspaceAction::OpenAccountMenu,
+        ),
+        unbound(
+            "window:minimize",
+            "Minimize the window",
+            WorkspaceAction::Window(WindowButton::Minimize),
+        ),
+        unbound(
+            "window:maximize",
+            "Maximize the window or restore its size",
+            WorkspaceAction::Window(WindowButton::Maximize),
+        ),
+    ]);
     app.register_editable_bindings(bindings);
     app.register_fixed_bindings([
         FixedBinding::new(
@@ -473,6 +501,8 @@ pub struct Workspace {
     theme_editor_open: bool,
     account: Option<AccountBadge>,
     account_mouse_state: MouseStateHandle,
+    /// The account button's hover after the buttons' tooltip delay.
+    account_tooltip_state: MouseStateHandle,
     settings_menu: Option<SettingsMenu>,
     settings_mouse_state: MouseStateHandle,
     /// The Settings tab after the chat tabs: its tab and its view.
@@ -566,6 +596,7 @@ impl Workspace {
             theme_editor_open: false,
             account: None,
             account_mouse_state: MouseStateHandle::default(),
+            account_tooltip_state: MouseStateHandle::default(),
             settings_menu: None,
             settings_mouse_state: MouseStateHandle::default(),
             settings: None,
@@ -1411,10 +1442,13 @@ impl View for Workspace {
                     settings_menu: self.settings_menu.as_ref(),
                     zoom: ml_themes::display::zoom_level(app),
                     keys: &ShortcutLabels::new(app),
-                    account: self
-                        .account
-                        .as_ref()
-                        .map(|account| (account, &self.account_mouse_state)),
+                    account: self.account.as_ref().map(|account| {
+                        (
+                            account,
+                            &self.account_mouse_state,
+                            &self.account_tooltip_state,
+                        )
+                    }),
                     account_menu: self.account_menu.as_ref(),
                     window_buttons: window_controls::render(
                         self.window,
