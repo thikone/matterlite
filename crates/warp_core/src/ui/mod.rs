@@ -9,5 +9,6 @@ pub mod icons;
 pub mod menu;
 pub mod shortcut;
 pub mod theme;
+pub mod tooltips;
 
 pub use icons::Icon;

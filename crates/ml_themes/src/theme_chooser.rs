@@ -12,6 +12,7 @@
 use pathfinder_color::ColorU;
 use settings::Setting as _;
 use warp_core::paths::themes_dir;
+use warp_core::ui::tooltips::{button_tooltip, esc_label, tooltip_button};
 use warpui::accessibility::{AccessibilityContent, WarpA11yRole};
 use warpui::elements::{
     Align, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, DispatchEventResult,
@@ -22,6 +23,7 @@ use warpui::elements::{
 use warpui::fonts::{FamilyId, Weight};
 use warpui::keymap::FixedBinding;
 use warpui::platform::{Cursor, SystemTheme};
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::{
     AppContext, Entity, FocusContext, SingletonEntity, Tracked, TypedActionView, View, ViewContext,
@@ -500,6 +502,12 @@ impl ThemeChooser {
                 CLOSE_BUTTON_SIZE,
                 self.button_mouse_states.close_button_mouse_state.clone(),
             )
+            .with_tooltip({
+                // ReportedIssues.md UI-002
+                let tooltip =
+                    button_tooltip(appearance, "Close the theme chooser", Some(esc_label()));
+                move || tooltip
+            })
             .build()
             .on_click(|ctx, _, _| ctx.dispatch_typed_action(ThemeChooserAction::Close))
             .finish();
@@ -527,6 +535,10 @@ impl ThemeChooser {
                 CLOSE_BUTTON_SIZE,
                 self.button_mouse_states.reload_button_mouse_state.clone(),
             )
+            .with_tooltip({
+                let tooltip = button_tooltip(appearance, "Read the themes folder again", None);
+                move || tooltip
+            })
             .build()
             .on_click(|ctx, _, _| ctx.dispatch_typed_action(ThemeChooserAction::ReloadThemes))
             .with_cursor(Cursor::PointingHand)
@@ -872,7 +884,7 @@ impl ThemeChooserItem {
     }
 }
 
-/// A small icon button in the title row, with a tooltip.
+/// A small icon button in the title row, with the buttons' delayed tooltip.
 fn icon_button(
     appearance: &Appearance,
     icon: warp_core::ui::Icon,
@@ -883,13 +895,12 @@ fn icon_button(
     let theme = appearance.theme();
     let color = theme.sub_text_color(theme.background()).into_solid();
     let hover = theme.surface_2().into_solid();
-    let font = appearance.ui_font_family();
-    let size = appearance.ui_font_size();
-    let action = std::cell::RefCell::new(Some(action));
-    let tooltip_background = theme.tooltip_background();
-    let tooltip_text = theme.background().into_solid();
-    Hoverable::new(mouse_state.clone(), move |state| {
-        let mut stack = warpui::elements::Stack::new().with_child(
+    let tip = button_tooltip(appearance, tooltip, None);
+    tooltip_button(
+        mouse_state.clone(),
+        tip,
+        ButtonTooltipPosition::BelowRight,
+        move |over| {
             Container::new(
                 ConstrainedBox::new(icon.to_warpui_icon(color.into()).finish())
                     .with_width(14.)
@@ -897,42 +908,17 @@ fn icon_button(
                     .finish(),
             )
             .with_uniform_padding(3.)
-            .with_background_color(if state.is_hovered() {
+            .with_background_color(if over {
                 hover
             } else {
                 ColorU::transparent_black()
             })
             .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-            .finish(),
-        );
-        if state.is_hovered() {
-            stack.add_positioned_child(
-                Container::new(
-                    Text::new_inline(tooltip, font, size - 1.)
-                        .with_color(tooltip_text)
-                        .finish(),
-                )
-                .with_horizontal_padding(6.)
-                .with_vertical_padding(3.)
-                .with_background_color(tooltip_background)
-                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-                .finish(),
-                warpui::elements::OffsetPositioning::offset_from_parent(
-                    pathfinder_geometry::vector::vec2f(0., 4.),
-                    warpui::elements::ParentOffsetBounds::WindowByPosition,
-                    warpui::elements::ParentAnchor::BottomRight,
-                    warpui::elements::ChildAnchor::TopRight,
-                ),
-            );
-        }
-        stack.finish()
-    })
+            .finish()
+        },
+    )
     .with_cursor(Cursor::PointingHand)
-    .on_click(move |ctx, _, _| {
-        if let Some(action) = action.borrow().clone() {
-            ctx.dispatch_typed_action(action);
-        }
-    })
+    .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
     .finish()
 }
 

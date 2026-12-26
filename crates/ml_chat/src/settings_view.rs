@@ -702,6 +702,7 @@ impl SettingsView {
                     appearance,
                     &self.confirm_states[0],
                     "Cancel",
+                    "Change no chat",
                     true,
                     SettingsViewAction::ApplyToAll(false),
                 ))
@@ -709,6 +710,7 @@ impl SettingsView {
                     appearance,
                     &self.confirm_states[1],
                     "Apply to all",
+                    "Give every chat this mode now",
                     true,
                     SettingsViewAction::ApplyToAll(true),
                 ))
@@ -725,6 +727,7 @@ impl SettingsView {
                     appearance,
                     &self.confirm_states[0],
                     "Cancel",
+                    "Change nothing",
                     true,
                     SettingsViewAction::Confirm(false),
                 ))
@@ -732,6 +735,7 @@ impl SettingsView {
                     appearance,
                     &self.confirm_states[1],
                     &label,
+                    &format!("{label} now"),
                     true,
                     SettingsViewAction::Confirm(true),
                 ))
@@ -746,6 +750,7 @@ impl SettingsView {
                     appearance,
                     &self.confirm_states[0],
                     "Cancel",
+                    "Keep the older messages and the history as it was",
                     true,
                     SettingsViewAction::ConfirmPrune(false),
                 ))
@@ -753,6 +758,7 @@ impl SettingsView {
                     appearance,
                     &self.confirm_states[1],
                     &format!("Delete {} older messages", thousands(messages)),
+                    "Delete them from this computer now",
                     true,
                     SettingsViewAction::ConfirmPrune(true),
                 ))
@@ -796,6 +802,7 @@ impl SettingsView {
                 value, min, max, ..
             } => stepper(
                 appearance,
+                &row.label,
                 &value.to_string(),
                 &self.stepper_states[&key],
                 (enabled && value > min)
@@ -821,6 +828,8 @@ impl SettingsView {
                         appearance,
                         &self.button_states[&key],
                         label,
+                        // the row's button: what it is for, as the row names it
+                        &format!("{}: {label}", row.label),
                         enabled,
                         SettingsViewAction::Change(key, Change::Press),
                     ))

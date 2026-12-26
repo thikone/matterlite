@@ -807,6 +807,15 @@ Step 5, the tab bar and the window buttons (`crates/ml_workspace/src/tab_bar.rs`
 - Tested: also `cargo clippy` on the Linux VM, for the Linux window buttons.
 - Not tested: live in the app (the account tooltip's two phases included).
 
+Step 6, Settings and the theme dialogs, tooltips only (user decisions: no new shortcuts there):
+- The Settings builders (`crates/ml_workspace/src/settings_page.rs`): `text_button` takes the tooltip, `stepper` gives − and + "One step down" and "One step up" with the setting's name, and `nav_item` "Show the … settings" for each page.
+- The Settings tab (`settings_view.rs`): a row's button says the row and the button ("Light theme: Choose…"); the confirmation buttons say what they do; on the Shortcuts page Clear, Default, Cancel (Esc) and Save (`settings_shortcuts.rs`).
+- Switches, dropdowns and the Shortcuts page's rows are form controls and rows, unchanged.
+- The theme dialogs (`crates/ml_themes/src`): the chooser's close (Esc), reload and "Create a theme from an image" buttons (`theme_chooser.rs`); the colour editor's close and Cancel (Esc), Save, Reset and the surfaces' details button (`theme_editor.rs`); the image dialog's image, Cancel (Esc) and Create theme buttons (`theme_creator_dialog.rs`).
+- The tooltip helpers moved to `crates/warp_core/src/ui/tooltips.rs`, so `ml_themes` can use them; `ml_workspace::tooltips` re-exports them and keeps `component_tooltip`; `ui_components::button::Tooltip::plain` and `with_keys` make a `ui_components` button's tooltip.
+- Tests: none new (text only); the existing ones pass.
+- Not tested: live in the app, and on the Linux VM.
+
 ### Verification
 Pending.
 

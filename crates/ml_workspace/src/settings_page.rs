@@ -19,6 +19,7 @@ use warpui::elements::{
 };
 use warpui::fonts::{Properties, Weight};
 use warpui::platform::Cursor;
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::ui_components::components::UiComponent;
 use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{Action, Element};
@@ -159,11 +160,13 @@ pub fn switch<A: Action + Clone>(
         .finish()
 }
 
-/// A bordered button with a label, e.g. "Choose…".
+/// A bordered button with a label, e.g. "Choose…", and `tooltip`: what a click does, after
+/// the buttons' delay (ReportedIssues.md UI-002), also while it can't be clicked.
 pub fn text_button<A: Action + Clone>(
     appearance: &Appearance,
     state: &MouseStateHandle,
     label: &str,
+    tooltip: &str,
     enabled: bool,
     action: A,
 ) -> Box<dyn Element> {
@@ -171,25 +174,31 @@ pub fn text_button<A: Action + Clone>(
     let font = appearance.ui_font_family();
     let size = appearance.ui_font_size();
     let label = label.to_owned();
-    let button = Hoverable::new(state.clone(), move |mouse| {
-        let mut text = theme.main_text_color(theme.background()).into_solid();
-        if !enabled {
-            text.a /= 2;
-        }
-        let mut container = Container::new(
-            Text::new_inline(label.clone(), font, size)
-                .with_color(text)
-                .finish(),
-        )
-        .with_horizontal_padding(12.)
-        .with_vertical_padding(5.)
-        .with_border(Border::all(1.).with_border_fill(theme.outline()))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
-        if enabled && mouse.is_hovered() {
-            container = container.with_background(theme.surface_2());
-        }
-        container.finish()
-    });
+    let tip = crate::tooltips::button_tooltip(appearance, tooltip, None);
+    let button = crate::tooltips::tooltip_button(
+        state.clone(),
+        tip,
+        ButtonTooltipPosition::Above,
+        move |over| {
+            let mut text = theme.main_text_color(theme.background()).into_solid();
+            if !enabled {
+                text.a /= 2;
+            }
+            let mut container = Container::new(
+                Text::new_inline(label.clone(), font, size)
+                    .with_color(text)
+                    .finish(),
+            )
+            .with_horizontal_padding(12.)
+            .with_vertical_padding(5.)
+            .with_border(Border::all(1.).with_border_fill(theme.outline()))
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+            if enabled && over {
+                container = container.with_background(theme.surface_2());
+            }
+            container.finish()
+        },
+    );
     if !enabled {
         return button.finish();
     }
@@ -384,9 +393,11 @@ pub fn with_dropdown_menu(button: Box<dyn Element>, menu: Box<dyn Element>) -> B
     stack.finish()
 }
 
-/// A number with − and + buttons; a button without an action (at the limit) is faded.
+/// A number with − and + buttons; a button without an action (at the limit) is faded. `name`:
+/// the setting's, for the buttons' tooltips.
 pub fn stepper<A: Action + Clone>(
     appearance: &Appearance,
+    name: &str,
     value: &str,
     states: &[MouseStateHandle; 2],
     minus: Option<A>,
@@ -399,31 +410,42 @@ pub fn stepper<A: Action + Clone>(
     let step = |label: &'static str, state: &MouseStateHandle, action: Option<A>| {
         let theme = theme.clone();
         let enabled = action.is_some();
-        let button = Hoverable::new(state.clone(), move |mouse| {
-            let mut color = main;
-            if !enabled {
-                color.a /= 3;
-            }
-            let mut container = Container::new(
-                ConstrainedBox::new(
-                    Align::new(
-                        Text::new_inline(label.to_owned(), font, size + 2.)
-                            .with_color(color)
-                            .finish(),
+        let tip = if label == "+" {
+            format!("One step up: {name}")
+        } else {
+            format!("One step down: {name}")
+        };
+        let tip = crate::tooltips::button_tooltip(appearance, &tip, None);
+        let button = crate::tooltips::tooltip_button(
+            state.clone(),
+            tip,
+            ButtonTooltipPosition::Above,
+            move |over| {
+                let mut color = main;
+                if !enabled {
+                    color.a /= 3;
+                }
+                let mut container = Container::new(
+                    ConstrainedBox::new(
+                        Align::new(
+                            Text::new_inline(label.to_owned(), font, size + 2.)
+                                .with_color(color)
+                                .finish(),
+                        )
+                        .finish(),
                     )
+                    .with_width(24.)
+                    .with_height(24.)
                     .finish(),
                 )
-                .with_width(24.)
-                .with_height(24.)
-                .finish(),
-            )
-            .with_border(Border::all(1.).with_border_fill(theme.outline()))
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
-            if enabled && mouse.is_hovered() {
-                container = container.with_background(theme.surface_2());
-            }
-            container.finish()
-        });
+                .with_border(Border::all(1.).with_border_fill(theme.outline()))
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+                if enabled && over {
+                    container = container.with_background(theme.surface_2());
+                }
+                container.finish()
+            },
+        );
         match action {
             Some(action) => button
                 .with_cursor(Cursor::PointingHand)
@@ -463,34 +485,41 @@ pub fn nav_item<A: Action + Clone>(
     let theme = appearance.theme().clone();
     let font = appearance.ui_font_family();
     let size = appearance.ui_font_size() + 1.;
+    let tip =
+        crate::tooltips::button_tooltip(appearance, &format!("Show the {label} settings"), None);
     let label = match count {
         Some(count) => format!("{label} ({count})"),
         None => label.to_owned(),
     };
-    Hoverable::new(state.clone(), move |mouse| {
-        let (fill, text) = if active {
-            (Some(theme.accent()), theme.main_text_color(theme.accent()))
-        } else if mouse.is_hovered() {
-            (
-                Some(theme.surface_2()),
-                theme.main_text_color(theme.background()),
+    crate::tooltips::tooltip_button(
+        state.clone(),
+        tip,
+        ButtonTooltipPosition::BelowLeft,
+        move |over| {
+            let (fill, text) = if active {
+                (Some(theme.accent()), theme.main_text_color(theme.accent()))
+            } else if over {
+                (
+                    Some(theme.surface_2()),
+                    theme.main_text_color(theme.background()),
+                )
+            } else {
+                (None, theme.sub_text_color(theme.background()))
+            };
+            let mut container = Container::new(
+                Text::new_inline(label.clone(), font, size)
+                    .with_color(text.into_solid())
+                    .finish(),
             )
-        } else {
-            (None, theme.sub_text_color(theme.background()))
-        };
-        let mut container = Container::new(
-            Text::new_inline(label.clone(), font, size)
-                .with_color(text.into_solid())
-                .finish(),
-        )
-        .with_horizontal_padding(10.)
-        .with_vertical_padding(7.)
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
-        if let Some(fill) = fill {
-            container = container.with_background(fill);
-        }
-        container.finish()
-    })
+            .with_horizontal_padding(10.)
+            .with_vertical_padding(7.)
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+            if let Some(fill) = fill {
+                container = container.with_background(fill);
+            }
+            container.finish()
+        },
+    )
     .with_cursor(Cursor::PointingHand)
     .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
     .finish()

@@ -22,14 +22,16 @@ use ui_components::{Component as _, Options as _, button};
 use warp_core::paths::themes_dir;
 use warp_core::ui::theme::chat::{MATTERMOST_KEYS, parse_css_color};
 use warp_core::ui::theme::{Details, Fill, WarpTheme};
+use warp_core::ui::tooltips::{button_tooltip, esc_label, tooltip_button};
 use warpui::elements::{
     Align, Border, ChildView, ClippedScrollStateHandle, ClippedScrollable, ConstrainedBox,
     Container, CornerRadius, CrossAxisAlignment, Expanded, Flex, Hoverable, MainAxisAlignment,
     MainAxisSize, MouseStateHandle, ParentElement, Radius, Rect, ScrollbarWidth, Shrinkable, Text,
 };
 use warpui::fonts::{Properties, Weight};
-use warpui::keymap::FixedBinding;
+use warpui::keymap::{FixedBinding, Keystroke};
 use warpui::platform::Cursor;
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::ui_components::slider::SliderStateHandle;
 use warpui::{
@@ -707,6 +709,7 @@ impl ThemeEditor {
                     )
                     .with_child(small_button(
                         details,
+                        button_tooltip(appearance, "Show more or fewer surface colours", None),
                         &self.buttons.details,
                         font,
                         size - 1.,
@@ -765,6 +768,7 @@ impl ThemeEditor {
         if self.draft.is_set(self.selected) && matches!(self.selected, Slot::Chat(_)) {
             title.add_child(small_button(
                 "Reset",
+                button_tooltip(appearance, "Give the colour the theme's own again", None),
                 &self.buttons.reset,
                 font,
                 size - 1.,
@@ -848,8 +852,11 @@ const SLIDER_WIDTH: f32 = 150.;
 const HEADER_HEIGHT: f32 = 34.;
 
 /// A small text button (Darker/Lighter, Reset).
+/// A small bordered button; `tooltip`: what a click does.
+#[allow(clippy::too_many_arguments)]
 fn small_button(
     label: &'static str,
+    tooltip: Box<dyn Element>,
     state: &MouseStateHandle,
     font: warpui::fonts::FamilyId,
     size: f32,
@@ -857,23 +864,28 @@ fn small_button(
     surface: ColorU,
     action: ThemeEditorAction,
 ) -> Box<dyn Element> {
-    Hoverable::new(state.clone(), move |hover| {
-        Container::new(
-            Text::new_inline(label, font, size)
-                .with_color(text)
-                .finish(),
-        )
-        .with_horizontal_padding(8.)
-        .with_vertical_padding(3.)
-        .with_background_color(if hover.is_hovered() {
-            surface
-        } else {
-            ColorU::transparent_black()
-        })
-        .with_border(Border::all(1.).with_border_color(surface))
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-        .finish()
-    })
+    tooltip_button(
+        state.clone(),
+        tooltip,
+        ButtonTooltipPosition::Above,
+        move |over| {
+            Container::new(
+                Text::new_inline(label, font, size)
+                    .with_color(text)
+                    .finish(),
+            )
+            .with_horizontal_padding(8.)
+            .with_vertical_padding(3.)
+            .with_background_color(if over {
+                surface
+            } else {
+                ColorU::transparent_black()
+            })
+            .with_border(Border::all(1.).with_border_color(surface))
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .finish()
+        },
+    )
     .with_cursor(Cursor::PointingHand)
     .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
     .finish()
@@ -905,6 +917,11 @@ impl View for ThemeEditor {
         let close = appearance
             .ui_builder()
             .close_button(20., self.buttons.close.clone())
+            .with_tooltip({
+                // ReportedIssues.md UI-002
+                let tooltip = button_tooltip(appearance, "Close without saving", Some(esc_label()));
+                move || tooltip
+            })
             .build()
             .on_click(|ctx, _, _| ctx.dispatch_typed_action(ThemeEditorAction::Cancel))
             .finish();
@@ -968,19 +985,25 @@ impl View for ThemeEditor {
             .with_main_axis_size(MainAxisSize::Max)
             .with_main_axis_alignment(MainAxisAlignment::End)
             .with_spacing(8.)
-            .with_child(self.buttons.cancel.render(
-                appearance,
-                button::Params {
-                    content: button::Content::Label("Cancel".into()),
-                    theme: &button::themes::Secondary,
-                    options: button::Options {
-                        on_click: Some(Box::new(|ctx, _, _| {
-                            ctx.dispatch_typed_action(ThemeEditorAction::Cancel)
-                        })),
-                        ..button::Options::default(appearance)
+            .with_child(
+                self.buttons.cancel.render(
+                    appearance,
+                    button::Params {
+                        content: button::Content::Label("Cancel".into()),
+                        theme: &button::themes::Secondary,
+                        options: button::Options {
+                            on_click: Some(Box::new(|ctx, _, _| {
+                                ctx.dispatch_typed_action(ThemeEditorAction::Cancel)
+                            })),
+                            tooltip: Some(
+                                button::Tooltip::plain("Close without saving")
+                                    .with_keys(Keystroke::parse("escape").ok()),
+                            ),
+                            ..button::Options::default(appearance)
+                        },
                     },
-                },
-            ))
+                ),
+            )
             .with_child(self.buttons.save.render(
                 appearance,
                 button::Params {
@@ -990,6 +1013,7 @@ impl View for ThemeEditor {
                         on_click: Some(Box::new(|ctx, _, _| {
                             ctx.dispatch_typed_action(ThemeEditorAction::Save)
                         })),
+                        tooltip: Some(button::Tooltip::plain("Save the theme and use it")),
                         ..button::Options::default(appearance)
                     },
                 },

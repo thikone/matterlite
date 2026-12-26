@@ -146,19 +146,6 @@ pub fn init(app: &mut AppContext) {
     }));
 }
 
-/// A form button's tooltip: what a click does.
-fn plain_tooltip(label: &str) -> button::Tooltip {
-    button::Tooltip {
-        params: ui_components::tooltip::Params {
-            label: label.to_owned().into(),
-            options: ui_components::tooltip::Options {
-                keyboard_shortcut: None,
-            },
-        },
-        alignment: button::TooltipAlignment::Center,
-    }
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Info,
@@ -1318,7 +1305,7 @@ impl ChannelPane {
                         "Delete".into(),
                         true,
                         ChannelPaneAction::ConfirmDeleteBookmark,
-                        plain_tooltip("Delete the bookmark"),
+                        button::Tooltip::plain("Delete the bookmark"),
                         appearance,
                     ))
                     .with_child(self.button(
@@ -1326,7 +1313,7 @@ impl ChannelPane {
                         "Cancel".into(),
                         false,
                         ChannelPaneAction::CancelDeleteBookmark,
-                        plain_tooltip("Keep the bookmark"),
+                        button::Tooltip::plain("Keep the bookmark"),
                         appearance,
                     ))
                     .finish(),
@@ -1395,7 +1382,7 @@ impl ChannelPane {
                         "Save".into(),
                         true,
                         ChannelPaneAction::SaveBookmark,
-                        plain_tooltip("Save the bookmark"),
+                        button::Tooltip::plain("Save the bookmark"),
                         appearance,
                     ))
                     .with_child(self.button(
@@ -1403,7 +1390,7 @@ impl ChannelPane {
                         "Cancel".into(),
                         false,
                         ChannelPaneAction::CancelBookmarkForm,
-                        plain_tooltip("Close the form without saving"),
+                        button::Tooltip::plain("Close the form without saving"),
                         appearance,
                     ))
                     .finish(),

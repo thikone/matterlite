@@ -392,6 +392,7 @@ fn render_recording(
             appearance,
             clear,
             "Clear",
+            "Take the shortcut's keys away",
             true,
             SettingsViewAction::Shortcut(ShortcutChoice::Clear),
         ));
@@ -400,6 +401,7 @@ fn render_recording(
         appearance,
         default,
         "Default",
+        "Go back to the shortcut's default keys",
         !shortcut.is_default() || recording.pending.is_some(),
         SettingsViewAction::Shortcut(ShortcutChoice::Default),
     ));
@@ -407,6 +409,7 @@ fn render_recording(
         appearance,
         cancel,
         "Cancel",
+        "Stop recording and keep the keys (Esc)",
         true,
         SettingsViewAction::Shortcut(ShortcutChoice::Cancel),
     ));
@@ -414,6 +417,7 @@ fn render_recording(
         appearance,
         save,
         "Save",
+        "Give the shortcut the keys pressed",
         recording.pending.is_some(),
         SettingsViewAction::Shortcut(ShortcutChoice::Save),
     ));

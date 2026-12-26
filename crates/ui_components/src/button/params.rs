@@ -167,6 +167,27 @@ pub struct Tooltip {
     pub alignment: TooltipAlignment,
 }
 
+impl Tooltip {
+    /// MatterLite: a tooltip with `label`, centred over the button (ReportedIssues.md UI-002).
+    pub fn plain(label: &str) -> Self {
+        Self {
+            params: tooltip::Params {
+                label: label.to_owned().into(),
+                options: tooltip::Options {
+                    keyboard_shortcut: None,
+                },
+            },
+            alignment: TooltipAlignment::Center,
+        }
+    }
+
+    /// With `keys` shown after the label.
+    pub fn with_keys(mut self, keys: Option<warpui_core::keymap::Keystroke>) -> Self {
+        self.params.options.keyboard_shortcut = keys;
+        self
+    }
+}
+
 /// Alignment options for button tooltips.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TooltipAlignment {

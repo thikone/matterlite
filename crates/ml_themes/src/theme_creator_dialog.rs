@@ -22,7 +22,7 @@ use warpui::elements::{
     Radius, Rect, Text,
 };
 use warpui::fonts::{Properties, Weight};
-use warpui::keymap::FixedBinding;
+use warpui::keymap::{FixedBinding, Keystroke};
 use warpui::platform::file_picker::{FilePickerConfiguration, FileType};
 use warpui::{
     AppContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView, View,
@@ -408,6 +408,10 @@ impl ThemeCreatorDialog {
                     on_click: Some(Box::new(|ctx, _, _| {
                         ctx.dispatch_typed_action(ThemeCreatorAction::OpenFilePicker)
                     })),
+                    // ReportedIssues.md UI-002
+                    tooltip: Some(button::Tooltip::plain(
+                        "Choose a PNG or JPEG image to take the colours from",
+                    )),
                     ..button::Options::default(appearance)
                 },
             },
@@ -470,6 +474,10 @@ impl View for ThemeCreatorDialog {
                         on_click: Some(Box::new(|ctx, _, _| {
                             ctx.dispatch_typed_action(ThemeCreatorAction::Cancel)
                         })),
+                        tooltip: Some(
+                            button::Tooltip::plain("Close without making a theme")
+                                .with_keys(Keystroke::parse("escape").ok()),
+                        ),
                         ..button::Options::default(appearance)
                     },
                 },
@@ -484,6 +492,9 @@ impl View for ThemeCreatorDialog {
                         on_click: Some(Box::new(|ctx, _, _| {
                             ctx.dispatch_typed_action(ThemeCreatorAction::Create)
                         })),
+                        tooltip: Some(button::Tooltip::plain(
+                            "Make the theme from the image's colours and use it",
+                        )),
                         ..button::Options::default(appearance)
                     },
                 },
