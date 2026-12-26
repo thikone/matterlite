@@ -17,6 +17,7 @@
 
 use std::path::{Path, PathBuf};
 
+use ml_editor::text_menu::{TextMenu, TextMenuItem, TextOffer, with_text_menu};
 use ml_editor::vim_registers::{VimSettings, mode_label};
 use ml_editor::{
     EditorView as TextField, Event as TextFieldEvent, SingleLineEditorOptions, TextOptions,
@@ -41,19 +42,21 @@ use warpui::elements::new_scrollable::{
     AxisConfiguration, DualAxisConfig, NewScrollable, NewScrollableElement, SingleAxisConfig,
 };
 use warpui::elements::{
-    Align, Border, ChildView, Clipped, ConstrainedBox, Container, CrossAxisAlignment, Fill, Flex,
-    Hoverable, MainAxisAlignment, MainAxisSize, MouseStateHandle, ParentElement, ScrollStateHandle,
-    Scrollable, ScrollableElement, ScrollbarWidth, Shrinkable, Text,
+    Align, Border, ChildView, Clipped, ConstrainedBox, Container, CrossAxisAlignment,
+    DispatchEventResult, EventHandler, Fill, Flex, Hoverable, MainAxisAlignment, MainAxisSize,
+    MouseStateHandle, ParentElement, ScrollStateHandle, Scrollable, ScrollableElement,
+    ScrollbarWidth, Shrinkable, Text,
 };
 use warpui::event::ModifiersState;
+use warpui::geometry::vector::Vector2F;
 use warpui::keymap::{EditableBinding, FixedBinding, Keystroke};
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
 use warpui::ui_components::components::{UiComponent, UiComponentStyles};
 use warpui::units::Pixels;
 use warpui::{
-    AppContext, Element, Entity, FocusContext, ModelHandle, SingletonEntity as _, TypedActionView,
-    View, ViewContext, WeakViewHandle,
+    AppContext, BlurContext, Element, Entity, FocusContext, ModelHandle, SingletonEntity as _,
+    TypedActionView, View, ViewContext, WeakViewHandle,
 };
 
 use crate::file_type::{FileViewKind, file_view_kind};
@@ -298,6 +301,15 @@ pub enum FileViewAction {
     ClosePanel,
     /// Esc (ReportedIssues.md FILE-001): the host closes the file where it is shown.
     Close,
+    /// A right-click at `at` (window coordinates), over the text at `offset` if any: opens the
+    /// text menu (ReportedIssues.md COMP-001).
+    OpenMenu {
+        at: Vector2F,
+        offset: Option<CharOffset>,
+    },
+    /// An item of the text menu.
+    Menu(TextMenuItem),
+    CloseMenu,
     /// A click on the name or "Rename" (ReportedIssues.md COMP-005): the name in a field.
     StartRename,
 }
@@ -392,6 +404,8 @@ pub struct FileView {
     last_search_direction: Direction,
     /// `*` or `#` waits for the search to finish to jump: forward or not.
     vim_jump_pending: Option<bool>,
+    /// The right-click menu while it is open (ReportedIssues.md COMP-001).
+    text_menu: Option<TextMenu>,
 }
 
 impl FileView {
@@ -430,6 +444,7 @@ impl FileView {
             content,
             showing_raw: false,
             selecting: false,
+            text_menu: None,
             self_handle: ctx.handle(),
             display_state: Default::default(),
             scroll_state: Default::default(),
@@ -483,6 +498,7 @@ impl FileView {
             content: Content::Unavailable(message),
             showing_raw: false,
             selecting: false,
+            text_menu: None,
             self_handle: ctx.handle(),
             display_state: Default::default(),
             scroll_state: Default::default(),
@@ -822,6 +838,63 @@ impl FileView {
     pub fn set_send_label(&mut self, label: Option<String>, ctx: &mut ViewContext<Self>) {
         self.send_label = label;
         ctx.notify();
+    }
+
+    /// Opens the text menu at `at` (window coordinates) for a right-click over the text at
+    /// `offset` (ReportedIssues.md COMP-001). The view takes the keyboard; outside the selection
+    /// the cursor moves to `offset` first, as browsers do, so Paste puts the text there.
+    fn open_text_menu(
+        &mut self,
+        at: Vector2F,
+        offset: Option<CharOffset>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let Some(model) = self.active_model().cloned() else {
+            return;
+        };
+        ctx.focus_self();
+        if let Some(offset) = offset {
+            let in_selection = model.as_ref(ctx).selections(ctx).iter().any(|selection| {
+                let start = selection.head.min(selection.tail);
+                let end = selection.head.max(selection.tail);
+                start != end && start <= offset && offset <= end
+            });
+            if !in_selection {
+                model.update(ctx, |model, ctx| {
+                    model.select_at(offset, ctx);
+                    model.end_selection(ctx);
+                });
+                self.vim_maybe_enforce_cursor_line_cap(ctx);
+            }
+        }
+        let editable = self.is_editing(ctx);
+        let offer = TextOffer {
+            selection: !model.as_ref(ctx).selection_is_single_cursor(ctx),
+            editable,
+            paste: editable && !ctx.clipboard().read().plain_text.is_empty(),
+        };
+        let origin = ctx
+            .element_position_by_id(self.text_menu_position_id())
+            .map(|rect| rect.origin())
+            .unwrap_or_default();
+        self.text_menu = Some(TextMenu::new(at - origin, offer));
+        ctx.notify();
+    }
+
+    fn close_text_menu(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.text_menu.take().is_some() {
+            ctx.notify();
+        }
+    }
+
+    /// The open text menu, if any.
+    pub fn text_menu(&self) -> Option<&TextMenu> {
+        self.text_menu.as_ref()
+    }
+
+    /// The id the view's position is saved under, for placing the text menu.
+    fn text_menu_position_id(&self) -> String {
+        format!("FileView-text-menu-{}", self.self_handle.id())
     }
 
     /// Starts editing at once (a new snippet).
@@ -1604,16 +1677,41 @@ impl View for FileView {
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
-        Flex::column()
+        // a right-click past the text (under its last line) opens the menu too
+        let body = EventHandler::new(self.render_body(appearance, app))
+            .on_right_mouse_down(|ctx, _, position| {
+                ctx.dispatch_typed_action(FileViewAction::OpenMenu {
+                    at: position,
+                    offset: None,
+                });
+                DispatchEventResult::StopPropagation
+            })
+            .finish();
+        let content = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_main_axis_size(MainAxisSize::Max)
             .with_child(self.render_header(appearance, app))
-            .with_child(Shrinkable::new(1., self.render_body(appearance, app)).finish())
-            .finish()
+            .with_child(Shrinkable::new(1., body).finish())
+            .finish();
+        with_text_menu(
+            content,
+            &self.text_menu_position_id(),
+            self.text_menu.as_ref(),
+            FileViewAction::Menu,
+            FileViewAction::CloseMenu,
+            TextMenuItem::fixed_shortcut,
+            appearance,
+        )
     }
 
     fn on_focus(&mut self, _: &FocusContext, ctx: &mut ViewContext<Self>) {
         ctx.notify();
+    }
+
+    fn on_blur(&mut self, blur_ctx: &BlurContext, ctx: &mut ViewContext<Self>) {
+        if blur_ctx.is_self_blurred() {
+            self.close_text_menu(ctx);
+        }
     }
 }
 
@@ -1621,6 +1719,16 @@ impl TypedActionView for FileView {
     type Action = FileViewAction;
 
     fn handle_action(&mut self, action: &FileViewAction, ctx: &mut ViewContext<Self>) {
+        // the open text menu takes Esc
+        if self.text_menu.is_some()
+            && matches!(
+                action,
+                FileViewAction::Close | FileViewAction::VimKey("escape")
+            )
+        {
+            self.close_text_menu(ctx);
+            return;
+        }
         match action {
             FileViewAction::Scroll(delta) => {
                 let delta = *delta;
@@ -1727,6 +1835,18 @@ impl TypedActionView for FileView {
             FileViewAction::OpenInTab => ctx.emit(FileViewEvent::OpenInTab),
             FileViewAction::ClosePanel => ctx.emit(FileViewEvent::ClosePanel),
             FileViewAction::Close => ctx.emit(FileViewEvent::Close),
+            FileViewAction::OpenMenu { at, offset } => self.open_text_menu(*at, *offset, ctx),
+            FileViewAction::Menu(item) => {
+                self.close_text_menu(ctx);
+                let action = match item {
+                    TextMenuItem::Cut => FileViewAction::Key(EditKey::Cut),
+                    TextMenuItem::Copy => FileViewAction::Copy,
+                    TextMenuItem::Paste => FileViewAction::Key(EditKey::Paste),
+                    TextMenuItem::SelectAll => FileViewAction::SelectAll,
+                };
+                self.handle_action(&action, ctx);
+            }
+            FileViewAction::CloseMenu => self.close_text_menu(ctx),
             FileViewAction::StartRename => self.start_rename(ctx),
             FileViewAction::SendNewVersion => {
                 if let Some(text) = self.text(ctx) {
@@ -1917,6 +2037,23 @@ impl RichTextAction<FileView> for FileViewAction {
 
     fn middle_mouse_down(_: &AppContext) -> Option<Self> {
         None
+    }
+
+    fn right_mouse_down(
+        location: Location,
+        position: Vector2F,
+        _: &WeakViewHandle<FileView>,
+        _: &AppContext,
+    ) -> Option<Self> {
+        // Render offsets are one less than buffer offsets (as in Warp's editors).
+        let offset = match location {
+            Location::Text { char_offset, .. } => Some(char_offset + 1),
+            _ => None,
+        };
+        Some(FileViewAction::OpenMenu {
+            at: position,
+            offset,
+        })
     }
 }
 

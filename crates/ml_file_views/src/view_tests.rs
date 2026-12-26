@@ -531,3 +531,84 @@ fn file_names_are_checked_and_selected_up_to_the_extension() {
     assert_eq!(stem_len(".gitignore"), 10);
     assert_eq!(stem_len("README"), 6);
 }
+
+/// A right-click over the text at buffer offset `offset`.
+fn right_click(app: &mut App, view: &ViewHandle<FileView>, offset: usize) {
+    view.update(app, |view, ctx| {
+        view.handle_action(
+            &FileViewAction::OpenMenu {
+                at: Vector2F::zero(),
+                offset: Some(CharOffset::from(offset)),
+            },
+            ctx,
+        )
+    });
+}
+
+fn menu_items(app: &App, view: &ViewHandle<FileView>) -> Vec<Vec<TextMenuItem>> {
+    view.read(app, |view, _| {
+        view.text_menu()
+            .map(|menu| menu.items().to_vec())
+            .unwrap_or_default()
+    })
+}
+
+#[test]
+fn a_right_click_offers_copy_while_viewing_and_more_while_editing() {
+    // ReportedIssues.md COMP-001
+    use TextMenuItem::*;
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("notes.txt");
+        fs::write(&path, "hello world\n").unwrap();
+        let view = open(&mut app, &path);
+        app.update(|ctx| {
+            ctx.clipboard()
+                .write(warpui::clipboard::ClipboardContent::plain_text(
+                    "x".to_owned(),
+                ))
+        });
+        // viewing: nothing selected, then all of it
+        right_click(&mut app, &view, 3);
+        assert_eq!(menu_items(&app, &view), vec![vec![SelectAll]]);
+        view.update(&mut app, |view, ctx| {
+            view.handle_action(&FileViewAction::Menu(SelectAll), ctx)
+        });
+        assert!(menu_items(&app, &view).is_empty());
+        right_click(&mut app, &view, 3);
+        assert_eq!(menu_items(&app, &view), vec![vec![Copy], vec![SelectAll]]);
+        // Esc closes the menu, not the file
+        view.update(&mut app, |view, ctx| {
+            view.handle_action(&FileViewAction::Close, ctx)
+        });
+        assert!(menu_items(&app, &view).is_empty());
+
+        // editing: the cursor moves to a click outside the selection, and Paste puts text there
+        view.update(&mut app, |view, ctx| {
+            view.handle_action(&FileViewAction::Edit, ctx);
+            // a click drops the selection
+            view.handle_action(&FileViewAction::SelectionStart(CharOffset::from(1)), ctx);
+            view.handle_action(&FileViewAction::SelectionEnd, ctx);
+        });
+        right_click(&mut app, &view, 6);
+        assert_eq!(menu_items(&app, &view), vec![vec![Paste], vec![SelectAll]]);
+        view.update(&mut app, |view, ctx| {
+            view.handle_action(&FileViewAction::Menu(Paste), ctx)
+        });
+        assert_eq!(text(&app, &view), "hellox world\n");
+        view.update(&mut app, |view, ctx| {
+            view.handle_action(&FileViewAction::SelectAll, ctx)
+        });
+        right_click(&mut app, &view, 2);
+        assert_eq!(
+            menu_items(&app, &view),
+            vec![vec![Cut, Copy, Paste], vec![SelectAll]]
+        );
+        view.update(&mut app, |view, ctx| {
+            view.handle_action(&FileViewAction::Menu(Cut), ctx)
+        });
+        assert_eq!(text(&app, &view), "");
+        app.update(|ctx| assert_eq!(ctx.clipboard().read().plain_text, "hellox world\n"));
+    });
+}

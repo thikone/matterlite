@@ -39,6 +39,7 @@ use vim::vim::{Direction, VimModel, VimSubscriber as _};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::color::ContrastingColor as _;
 use warp_core::ui::color::contrast::MinimumAllowedContrast;
+use warp_core::ui::shortcut;
 use warp_core::ui::theme::Fill;
 use warp_editor::editor::NavigationKey;
 use warp_errors::report_error;
@@ -72,6 +73,7 @@ pub use {
 };
 
 use self::model::{LocalSelections, Selection, UpdateBufferOption};
+use crate::text_menu::{TextMenu, TextMenuItem, TextOffer, with_text_menu};
 use crate::vim_registers::VimSettings;
 
 const CURSOR_BLINK_INTERVAL: Duration = Duration::from_millis(500);
@@ -711,7 +713,7 @@ pub fn init(ctx: &mut AppContext) {
 }
 
 /// Actions that can be performed on an [`EditorView`].
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum EditorAction {
     Scroll(Vector2F),
     Select(SelectAction),
@@ -796,6 +798,14 @@ pub enum EditorAction {
     AddCursorBelow,
     CmdEnter,
     ShowCharacterPalette,
+    /// A right-click at `at` (window coordinates) over the text at `point`: opens the text menu.
+    OpenMenu {
+        at: Vector2F,
+        point: DisplayPoint,
+    },
+    /// An item of the text menu.
+    Menu(TextMenuItem),
+    CloseMenu,
 }
 
 impl EditorAction {
@@ -1326,6 +1336,9 @@ pub struct EditorView {
 
     is_password: bool,
 
+    /// The right-click menu while it is open (ReportedIssues.md COMP-001).
+    text_menu: Option<TextMenu>,
+
     /// Optional closure that allows parent views to add flags to this editor's keymap context.
     keymap_context_modifier: Option<KeymapContextModifierFn>,
 
@@ -1499,6 +1512,7 @@ impl EditorView {
             convert_newline_to_space: options.convert_newline_to_space,
             delegate_paste_handling: options.delegate_paste_handling,
             is_password: options.is_password,
+            text_menu: None,
             keymap_context_modifier: options.keymap_context_modifier,
             supports_vim_mode: options.supports_vim_mode,
             vim_model,
@@ -2153,6 +2167,81 @@ impl EditorView {
             ctx.emit(Event::MiddleClickPaste);
         }
         ctx.focus_self();
+    }
+
+    /// Opens the text menu at `at` (window coordinates) for a right-click over `point`
+    /// (ReportedIssues.md COMP-001). The editor takes the keyboard as on a click; outside the
+    /// selection the cursor moves to `point` first, as browsers do, so Paste puts the text there.
+    fn open_text_menu(&mut self, at: Vector2F, point: DisplayPoint, ctx: &mut ViewContext<Self>) {
+        ctx.emit(Event::Focused);
+        ctx.focus_self();
+        if !self.point_in_selection(point, ctx) {
+            self.begin_selection(point, ClampDirection::default(), false, ctx);
+            self.end_selection(ctx);
+        }
+        let content = ctx.clipboard().read();
+        // a parent that takes the paste (the composer) also attaches images and files
+        let has_files = content
+            .images
+            .as_ref()
+            .is_some_and(|images| !images.is_empty())
+            || content
+                .paths
+                .as_ref()
+                .is_some_and(|paths| !paths.is_empty());
+        let offer = TextOffer {
+            selection: !self.is_password && !self.selected_text(ctx).is_empty(),
+            editable: self.can_edit(ctx),
+            paste: !content.plain_text.is_empty() || (self.delegate_paste_handling && has_files),
+        };
+        let origin = ctx
+            .element_position_by_id(self.text_menu_position_id())
+            .map(|rect| rect.origin())
+            .unwrap_or_default();
+        self.text_menu = Some(TextMenu::new(at - origin, offer));
+        ctx.notify();
+    }
+
+    /// Whether `point` is in or at the edge of a selection that isn't only a cursor.
+    fn point_in_selection(&self, point: DisplayPoint, ctx: &AppContext) -> bool {
+        let model = self.editor_model.as_ref(ctx);
+        let map = model.display_map(ctx);
+        model.selections(ctx).iter().any(|selection| {
+            let (Ok(start), Ok(end)) = (
+                selection.start().to_display_point(map, ctx),
+                selection.end().to_display_point(map, ctx),
+            ) else {
+                return false;
+            };
+            let (start, end) = (start.min(end), start.max(end));
+            start != end && start <= point && point <= end
+        })
+    }
+
+    fn choose_text_menu_item(&mut self, item: TextMenuItem, ctx: &mut ViewContext<Self>) {
+        self.close_text_menu(ctx);
+        match item {
+            TextMenuItem::Cut => self.cut(ctx),
+            TextMenuItem::Copy => self.copy(ctx),
+            TextMenuItem::Paste => self.paste(ctx),
+            TextMenuItem::SelectAll => self.select_all(ctx),
+        }
+    }
+
+    fn close_text_menu(&mut self, ctx: &mut ViewContext<Self>) {
+        if self.text_menu.take().is_some() {
+            ctx.notify();
+        }
+    }
+
+    /// Whether the text menu is open.
+    pub fn text_menu(&self) -> Option<&TextMenu> {
+        self.text_menu.as_ref()
+    }
+
+    /// The id the editor's position is saved under, for placing the text menu.
+    fn text_menu_position_id(&self) -> String {
+        format!("EditorView-text-menu-{}", self.view_id)
     }
 
     // Pastes the most recently cut text within the editor.
@@ -4807,6 +4896,8 @@ impl TypedActionView for EditorView {
             DeleteAllRight => self.delete_all(CutDirection::Right, false /* cut */, ctx),
             Delete => self.delete(ctx),
             Backspace => self.backspace(ctx),
+            // the open text menu takes Esc
+            Escape | VimEscape if self.text_menu.is_some() => self.close_text_menu(ctx),
             Escape => self.escape(ctx),
             Up => self.up(ctx),
             Down => self.down(ctx),
@@ -4878,6 +4969,9 @@ impl TypedActionView for EditorView {
                 ctx,
             ),
             VimEscape => self.vim_escape(ctx),
+            OpenMenu { at, point } => self.open_text_menu(*at, *point, ctx),
+            Menu(item) => self.choose_text_menu_item(*item, ctx),
+            CloseMenu => self.close_text_menu(ctx),
             SetMarkedText {
                 marked_text,
                 selected_range,
@@ -4944,11 +5038,25 @@ impl View for EditorView {
             .finish();
         // MatterLite: a one-line field scrolled to the end of a long text paints that text from
         // before its left edge; clipped, it stays in the field wherever the field is used.
-        if self.single_line {
+        let editor = if self.single_line {
             Clipped::new(editor).finish()
         } else {
             editor
-        }
+        };
+        // Select all can be rebound; Cut, Copy and Paste can't
+        let shortcut = |item: TextMenuItem| match item {
+            TextMenuItem::SelectAll => shortcut::label(ctx, "editor_view:select_all"),
+            item => item.fixed_shortcut(),
+        };
+        with_text_menu(
+            editor,
+            &self.text_menu_position_id(),
+            self.text_menu.as_ref(),
+            EditorAction::Menu,
+            EditorAction::CloseMenu,
+            shortcut,
+            appearance,
+        )
     }
 
     fn keymap_context(&self, ctx: &AppContext) -> warpui::keymap::Context {
@@ -5005,6 +5113,7 @@ impl View for EditorView {
                 self.clear_selections(ctx);
             }
 
+            self.text_menu = None;
             self.maybe_commit_incomplete_ime_text(ctx);
             ctx.emit(Event::Blurred);
             ctx.notify();
@@ -5632,6 +5741,30 @@ mod element {
             } else {
                 false
             }
+        }
+
+        /// A right-click over the text opens the text menu (ReportedIssues.md COMP-001).
+        fn right_mouse_down(&self, position: Vector2F, ctx: &mut EventContext) -> bool {
+            if !self.view_snapshot.can_select {
+                return false;
+            }
+            let (Some(layout), Some(paint)) = (self.layout.as_ref(), self.paint.as_ref()) else {
+                return false;
+            };
+            if !paint.rect.contains_point(position) {
+                return false;
+            }
+            let point = paint.point_for_position(
+                &self.view_snapshot,
+                self.scroll_position(),
+                layout,
+                position,
+            );
+            ctx.dispatch_typed_action(EditorAction::OpenMenu {
+                at: position,
+                point,
+            });
+            true
         }
 
         /// Handles selection actions.
@@ -6874,6 +7007,7 @@ mod element {
                 } => self.scroll(*position, *delta, *precise, ctx, app),
                 Event::TypedCharacters { chars } => self.typed_characters(chars, ctx),
                 Event::MiddleMouseDown { position, .. } => self.middle_mouse_down(*position, ctx),
+                Event::RightMouseDown { position, .. } => self.right_mouse_down(*position, ctx),
                 Event::SetMarkedText {
                     marked_text,
                     selected_range,
@@ -15402,7 +15536,7 @@ mod model {
             Words,
         }
 
-        #[derive(Debug)]
+        #[derive(Clone, Debug)]
         pub enum SelectAction {
             Begin {
                 position: DisplayPointAndClampDirection,
@@ -15723,7 +15857,7 @@ mod soft_wrap {
         }
     }
 
-    #[derive(Debug)]
+    #[derive(Clone, Debug)]
     pub struct DisplayPointAndClampDirection {
         pub point: DisplayPoint,
         pub clamp_direction: ClampDirection,

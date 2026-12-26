@@ -264,3 +264,160 @@ fn text_and_keys_from_another_view_act_as_if_typed_here() {
         });
     });
 }
+
+/// The text menu's items, in groups.
+fn menu_items(editor: &EditorView) -> Vec<Vec<TextMenuItem>> {
+    editor
+        .text_menu()
+        .map(|menu| menu.items().to_vec())
+        .unwrap_or_default()
+}
+
+/// A right-click over the text at `column` of the first line.
+fn right_click(app: &mut App, editor: &ViewHandle<EditorView>, column: u32) {
+    editor.update(app, |editor, ctx| {
+        editor.handle_action(
+            &EditorAction::OpenMenu {
+                at: Vector2F::zero(),
+                point: DisplayPoint::new(0, column),
+            },
+            ctx,
+        )
+    });
+}
+
+#[test]
+fn a_right_click_offers_what_can_be_done_with_the_text() {
+    // ReportedIssues.md COMP-001
+    use TextMenuItem::*;
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let editor = add_editor(&mut app, |ctx| {
+            EditorView::single_line(Default::default(), ctx)
+        });
+        editor.update(&mut app, |editor, ctx| {
+            editor.user_insert("hello world", ctx);
+            ctx.clipboard()
+                .write(ClipboardContent::plain_text("x".to_owned()));
+            editor.select_ranges_by_byte_offset([ByteOffset::from(0)..ByteOffset::from(5)], ctx);
+        });
+        // over the selected "hello": the selection stays
+        right_click(&mut app, &editor, 2);
+        editor.update(&mut app, |editor, ctx| {
+            assert_eq!(editor.selected_text(ctx), "hello");
+            assert_eq!(
+                menu_items(editor),
+                vec![vec![Cut, Copy, Paste], vec![SelectAll]]
+            );
+            // Copy puts the selection on the clipboard and closes the menu
+            editor.handle_action(&EditorAction::Menu(Copy), ctx);
+            assert_eq!(ctx.clipboard().read().plain_text, "hello");
+            assert!(editor.text_menu().is_none());
+        });
+        // outside the selection: the cursor moves there, so only Paste and Select all
+        right_click(&mut app, &editor, 8);
+        editor.update(&mut app, |editor, ctx| {
+            assert_eq!(editor.selected_text(ctx), "");
+            assert_eq!(menu_items(editor), vec![vec![Paste], vec![SelectAll]]);
+            editor.handle_action(&EditorAction::Menu(Paste), ctx);
+        });
+        editor.read(&app, |editor, ctx| {
+            assert_eq!(editor.buffer_text(ctx), "hello wohellorld");
+        });
+    });
+}
+
+#[test]
+fn a_read_only_text_offers_only_copy_and_select_all() {
+    use TextMenuItem::*;
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let editor = add_editor(&mut app, |ctx| {
+            EditorView::single_line(Default::default(), ctx)
+        });
+        editor.update(&mut app, |editor, ctx| {
+            editor.user_insert("hello", ctx);
+            editor.set_interaction_state(InteractionState::Selectable, ctx);
+            ctx.clipboard()
+                .write(ClipboardContent::plain_text("x".to_owned()));
+        });
+        right_click(&mut app, &editor, 1);
+        editor.update(&mut app, |editor, ctx| {
+            assert_eq!(menu_items(editor), vec![vec![SelectAll]]);
+            editor.handle_action(&EditorAction::Menu(SelectAll), ctx);
+        });
+        right_click(&mut app, &editor, 1);
+        editor.read(&app, |editor, _| {
+            assert_eq!(menu_items(editor), vec![vec![Copy], vec![SelectAll]]);
+        });
+    });
+}
+
+#[test]
+fn copied_files_can_be_pasted_where_the_parent_takes_the_paste() {
+    // the composer attaches pasted images and files
+    use TextMenuItem::*;
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let files = ClipboardContent {
+            paths: Some(vec!["notes.txt".to_owned()]),
+            ..Default::default()
+        };
+        let field = add_editor(&mut app, |ctx| {
+            EditorView::single_line(Default::default(), ctx)
+        });
+        let composer = add_editor(&mut app, |ctx| {
+            let options = EditorOptions {
+                delegate_paste_handling: true,
+                ..Default::default()
+            };
+            EditorView::new(options, ctx)
+        });
+        app.update(|ctx| ctx.clipboard().write(files));
+        right_click(&mut app, &field, 0);
+        field.read(&app, |editor, _| {
+            assert_eq!(menu_items(editor), vec![vec![SelectAll]]);
+        });
+        right_click(&mut app, &composer, 0);
+        composer.read(&app, |editor, _| {
+            assert_eq!(menu_items(editor), vec![vec![Paste], vec![SelectAll]]);
+        });
+    });
+}
+
+#[test]
+fn esc_closes_the_text_menu_and_goes_no_further() {
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let editor = add_editor(&mut app, |ctx| {
+            EditorView::single_line(Default::default(), ctx)
+        });
+        let escapes = app.add_model(|ctx| {
+            ctx.subscribe_to_view(&editor, |count: &mut EscapeCount, _, event, _| {
+                if let Event::Escape = event {
+                    count.0 += 1;
+                }
+            });
+            EscapeCount::default()
+        });
+        right_click(&mut app, &editor, 0);
+        editor.update(&mut app, |editor, ctx| {
+            assert!(editor.text_menu().is_some());
+            editor.handle_action(&EditorAction::Escape, ctx);
+            assert!(editor.text_menu().is_none());
+        });
+        escapes.read(&app, |count, _| assert_eq!(count.0, 0));
+        editor.update(&mut app, |editor, ctx| {
+            editor.handle_action(&EditorAction::Escape, ctx)
+        });
+        escapes.read(&app, |count, _| assert_eq!(count.0, 1));
+    });
+}
+
+/// Counts the editor's Escape events.
+#[derive(Default)]
+struct EscapeCount(usize);
+
+impl Entity for EscapeCount {
+    type Event = ();
+}

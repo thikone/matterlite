@@ -20,10 +20,11 @@ The issues are fixed one at a time, each in its own commit, the small ones first
 7. CAL-001.
 8. COMP-002.
 9. COMP-001.
-10. UI-002 with COMP-004, area by area.
-11. COMP-003.
-12. CHAT-002.
-13. CHAT-004, which reuses CHAT-002's copy and save formats.
+10. The other menus move to COMP-001's shared menu look, with no change in what they show (user decision).
+11. UI-002 with COMP-004, area by area.
+12. COMP-003.
+13. CHAT-002.
+14. CHAT-004, which reuses CHAT-002's copy and save formats.
 
 # Issues list
 
@@ -222,7 +223,7 @@ Pending.
 ## COMP-001: The composer has no right-click menu
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 No popup menu in composer to paste or copy anything.
@@ -251,7 +252,25 @@ No popup menu in composer to paste or copy anything.
 None.
 
 ### Resolution
-Pending.
+- One text menu for both views (`crates/ml_editor/src/text_menu.rs`): `offered` gives the items for what the text allows (`TextOffer`), and `with_text_menu` draws the open menu over the host at the pointer, closed by a click outside.
+  - Cut and Copy with text selected, Cut only where the text can be changed; Paste with something to paste where the text can be changed; Select all always.
+  - Each item shows its keys: Ctrl/Cmd+X, C and V, which can't be changed, and Select all's as bound now.
+- Every text field (`EditorView` in `crates/ml_editor/src/EditorView.rs`): its element opens the menu on a right-click over the text (`EditorAction::OpenMenu`).
+  - The field takes the keyboard as on a click; a right-click outside the selected text first moves the cursor there, as browsers do, so Paste puts the text at the pointer (user decision).
+  - Paste is offered for text, and in the composer, which takes the paste itself, also for a copied image or files, which it attaches as Ctrl/Cmd+V does (user decision).
+  - A password field offers no Cut or Copy.
+- The file view (`FileView` in `crates/ml_file_views/src/view.rs`), in a file tab or the right panel: the same menu, Copy and Select all while viewing, Cut and Paste too while editing, with the same cursor rule.
+  - Warp's rich text element passes the pointer's position to `RichTextAction::right_mouse_down` (`crates/warp_editor/src/render/element/mod.rs`); a right-click past the text, under its last line, opens the menu too.
+- Esc closes the open menu and goes no further: it doesn't close the file, clear the selection or reach Vim (user decision: no arrow keys or keyboard opening yet).
+- The menus' shared look (`crates/warp_core/src/ui/menu.rs`): `MenuItem`, `render_menu` and `menu_states`; the other menus move to it in the next step of the plan (user decision).
+- The shortcut labels moved from `ml_workspace::keybindings` to `crates/warp_core/src/ui/shortcut.rs`, so text fields can show them; `keybindings` re-exports them.
+- `docs/MatterLite.md`: §10.5 (Text menu) and §14.2.
+- Tests:
+  - `each_item_is_offered_only_when_it_can_be_done` and `the_fixed_keys_read_like_the_other_menus` (`crates/ml_editor/src/text_menu_tests.rs`);
+  - `a_right_click_offers_what_can_be_done_with_the_text`, `a_read_only_text_offers_only_copy_and_select_all`, `copied_files_can_be_pasted_where_the_parent_takes_the_paste` and `esc_closes_the_text_menu_and_goes_no_further` (`crates/ml_editor/src/EditorView_tests.rs`);
+  - `a_right_click_offers_copy_while_viewing_and_more_while_editing` (`crates/ml_file_views/src/view_tests.rs`).
+- Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+- Not tested: live in the app (where the menu is drawn, a right-click on a real clipboard), and on the Linux VM.
 
 ### Verification
 Pending.

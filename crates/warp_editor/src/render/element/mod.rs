@@ -394,8 +394,10 @@ pub trait RichTextAction<V>: Sized {
     /// Create a new event for a right mouse press. This is only fired for mouse events
     /// that successfully hit-test. Used for context menu support in editors.
     /// Default implementation returns None (no action needed).
+    /// MatterLite: with the press's `position` in window coordinates, to open a menu there.
     fn right_mouse_down(
         _location: Location,
+        _position: Vector2F,
         _parent_view: &WeakViewHandle<V>,
         _ctx: &AppContext,
     ) -> Option<Self> {
@@ -727,7 +729,8 @@ impl<V: EditorView> RichTextElement<V> {
             &Default::default(),
             app,
             ctx,
-        ) && let Some(action) = V::Action::right_mouse_down(location, &self.parent_view, app)
+        ) && let Some(action) =
+            V::Action::right_mouse_down(location, position, &self.parent_view, app)
         {
             ctx.dispatch_typed_action(action);
             return true;

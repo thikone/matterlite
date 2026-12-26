@@ -6,6 +6,8 @@ pub mod appearance;
 pub mod builder;
 pub mod color;
 pub mod icons;
+pub mod menu;
+pub mod shortcut;
 pub mod theme;
 
 pub use icons::Icon;

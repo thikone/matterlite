@@ -1174,6 +1174,14 @@ the file viewer's editing keys are fixed.
 | `↑` in empty composer | Edit last own message |
 | Typing, `Ctrl/Cmd` combinations and editing keys in the chat itself (no field or menu has the keyboard) | Go to the composer, at its cursor: text, `Ctrl/Cmd+V`, `+A`, `+X`, `+Z`, Backspace, Delete, arrows, Home, End; not Enter (it would send the draft), Tab or `Ctrl+Alt` (AltGr on Windows and Linux, which types text) (ReportedIssues.md COMP-002) |
 
+**Text menu** (ReportedIssues.md COMP-001).
+A right-click in any text field (the composer, a message being edited, search bars, the chat switcher, Settings, dialogs) or in a file tab or the right panel's file view opens a menu at the pointer: Cut, Copy, Paste and Select all, with their keys.
+Each item is there only when it can be done: Cut and Copy with text selected (Cut only where the text can be changed), Paste with something to paste where the text can be changed, and Select all always.
+The composer's Paste also takes a copied image or files, as `Ctrl/Cmd+V` there attaches them; other fields paste text only.
+A right-click outside the selected text first moves the cursor there, as browsers do, so Paste puts the text at the pointer.
+`Esc` or a click outside closes the menu.
+The menus share one look (`warp_core::ui::menu`); the text menu is `ml_editor::text_menu`.
+
 ### 10.6 Tool panel: mapping the webapp's panes
 
 The webapp has **9 right-hand-sidebar states** (`RHSStates` in
@@ -1727,6 +1735,7 @@ Warp's own viewers and editors instead of handing everything to external apps. P
    step 9b). These are Warp's `EditorLayout::{NewTab, SplitPane}` options. Opened from the Files explorer (§10.9) or from a file card in a message.
    - In the panel the viewer's header has "Open in tab" and close buttons. A file with
      unsent edits isn't lost when the panel shows something else: it moves to a pinned tab.
+   - A right-click in the viewer opens the text menu (§10.5): Copy and Select all while viewing, Cut and Paste too while editing.
    - The same page sets soft wrap, line numbers and the text size of rendered documents.
      Code uses the monospace font (Appearance), and Vim mode (Text editing) applies to the
      viewer's editing too.
