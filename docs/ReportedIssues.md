@@ -759,7 +759,7 @@ Step 3, the chat (`crates/ml_chat/src/channel_view.rs` unless named):
 - Tests: `the_chat_buttons_have_shortcuts_without_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
 - Not tested: live in the app, and on the Linux VM.
 
-Step 4a, the tool panel and its Chats, Activity and Channel pages (step 4b: History, Files, Search and the search bar's toggles):
+Step 4a, the tool panel and its Chats, Activity and Channel pages (step 4b: Files, Search and the search bar's toggles; step 4c: History):
 - The other button kind, `ui_components::button::Button` (the Channel page's, later the dialogs'), waits for the delay too and shows its hover look at once (`crates/ui_components/src/button.rs`); `component_tooltip` gives it a tooltip with a shortcut's keys (`crates/ml_workspace/src/tooltips.rs`).
 - The tool panel's tab buttons show their keys as bound now, not a fixed "Alt+N", and its close button its shortcut (`crates/ml_workspace/src/tool_panel.rs`).
 - The Chats page's team button, with more than one team: "Switch to another team", shortcut `chats:team_menu` (`chats_view.rs`).
@@ -772,6 +772,18 @@ Step 4a, the tool panel and its Chats, Activity and Channel pages (step 4b: Hist
 - The rows and cards of the pages (chats, threads, members, pinned messages, bookmarks themselves, category headers) aren't buttons and are unchanged.
 - Tests: `the_tool_panel_pages_buttons_have_shortcuts_without_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts, and the groups come in the page's order.
 - Not tested: live in the app (the Channel page's guards included), and on the Linux VM.
+
+Step 4b, the search bar's toggles and the Files and Search pages:
+- The search bar (`crates/ml_workspace/src/search_bar.rs`):
+  - its toggles (Clear with Esc, Regex, Case sensitive, and a page's scope and filter toggles) show the buttons' delayed tooltip with their keys;
+  - a page registers its toggles' shortcuts with `shortcut_bindings` and passes them on to its bar (`SearchBarView::press`), so they work anywhere on the page (user decision);
+  - Regex on Alt+R and Case sensitive on Alt+C, Cmd+Alt+R and Cmd+Alt+C on macOS, as in VS Code's find bar (user decision); the page's toggles without keys.
+- The Files page (`files_pane.rs`): the type chips, "Download & search remaining" and "Search on server" get tooltips and shortcuts (`files_page:*`, acting while shown, `FilesPane::shown_buttons`), and its toggles `files_page:regex`, `files_page:case_sensitive`, `files_page:match_names`, `files_page:match_content`, `files_page:active_chat`; "Show N more" a tooltip only.
+- The Search page (`search_pane.rs`): the Messages and Files tabs and the file type chips get tooltips and shortcuts (`search_page:*`, while shown), the all-teams toggle `search_page:all_teams`; a file result's Open, Save and Go to message tooltips only.
+- Its "Try again" and "Load more" lines are links in text, as the timeline's, and are unchanged.
+- The other search bars (the file viewer's find bar, the chat list's and Settings' filters, the emoji picker's) show the delayed tooltips; the file viewer's find bar has no Regex and Case keys yet.
+- Tests: `a_toggle_shortcut_acts_as_a_click_on_the_toggle` and `a_page_gets_regex_and_case_keys_and_its_toggles_without` (`crates/ml_workspace/src/search_bar_tests.rs`), `the_files_and_search_pages_have_shortcuts_regex_and_case_with_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
+- Not tested: live in the app, and on the Linux VM.
 
 ### Verification
 Pending.

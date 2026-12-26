@@ -96,6 +96,7 @@ impl ToolPanelTab {
             icon,
             tooltip,
             on,
+            shortcut: None,
         };
         let scopes = |toggles| ToggleGroup {
             toggles,
@@ -108,6 +109,7 @@ impl ToolPanelTab {
         match self {
             Self::Chats | Self::Activity | Self::Channel => None,
             Self::History => Some(SearchBarOptions {
+                query_shortcuts: None,
                 placeholder: "Search messages".into(),
                 query_options: true,
                 toggle_groups: vec![
@@ -134,6 +136,7 @@ impl ToolPanelTab {
                 ],
             }),
             Self::Files => Some(SearchBarOptions {
+                query_shortcuts: None,
                 placeholder: "Search files".into(),
                 query_options: true,
                 toggle_groups: vec![
@@ -156,6 +159,7 @@ impl ToolPanelTab {
             }),
             // Server search is word-based: no regex or case options.
             Self::Search => Some(SearchBarOptions {
+                query_shortcuts: None,
                 placeholder: "Search messages and files on the server".into(),
                 query_options: false,
                 toggle_groups: Vec::new(),

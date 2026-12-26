@@ -22,19 +22,19 @@ use ml_editor::{
     SingleLineEditorOptions, TextOptions,
 };
 use pathfinder_color::ColorU;
-use pathfinder_geometry::vector::vec2f;
 use regex::{Regex, RegexBuilder};
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warp_core::ui::theme::Fill as ThemeFill;
 use warpui::elements::{
-    Border, ChildAnchor, ChildView, Clipped, ConstrainedBox, Container, CornerRadius,
-    CrossAxisAlignment, DispatchEventResult, EventHandler, Flex, Hoverable, MouseStateHandle,
-    OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius, Rect, Shrinkable,
-    Stack,
+    Border, ChildView, Clipped, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
+    DispatchEventResult, EventHandler, Flex, MouseStateHandle, ParentElement, Radius, Rect,
+    Shrinkable,
 };
 use warpui::platform::Cursor;
-use warpui::ui_components::components::UiComponent as _;
+use warpui::ui_components::button::ButtonTooltipPosition;
+
+use crate::keybindings;
 use warpui::{
     AppContext, Element, Entity, SingletonEntity as _, TypedActionView, View, ViewContext,
     ViewHandle,
@@ -51,7 +51,7 @@ const TOGGLE_ICON_PADDING: f32 = 4.;
 const TOGGLE_ICON_SPACING: f32 = 4.;
 const TOGGLE_CORNER_RADIUS: f32 = 4.;
 
-const CLEAR_TOOLTIP: &str = "Clear search";
+const CLEAR_TOOLTIP: &str = "Clear the search";
 const REGEX_TOOLTIP: &str = "Regular expression";
 const CASE_SENSITIVE_TOOLTIP: &str = "Case sensitive";
 
@@ -65,6 +65,78 @@ pub struct ToggleSpec {
     pub tooltip: &'static str,
     /// Initial state.
     pub on: bool,
+    /// The name of the toggle's shortcut, registered by the page with [`shortcut_bindings`].
+    pub shortcut: Option<&'static str>,
+}
+
+/// The names of the Regex and Case-sensitive toggles' shortcuts on a page.
+#[derive(Clone, Copy, Debug)]
+pub struct QueryShortcuts {
+    pub regex: &'static str,
+    pub case_sensitive: &'static str,
+}
+
+/// A toggle of the bar, for a shortcut (ReportedIssues.md UI-002).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BarToggle {
+    Regex,
+    CaseSensitive,
+    /// A toggle of the bar's groups, by its id.
+    Id(&'static str),
+}
+
+/// The shortcuts of a page's search bar toggles, acting anywhere on the page (its `context`):
+/// Regex on Alt+R and Case sensitive on Alt+C (Cmd+Alt on macOS, where Alt types characters),
+/// as in VS Code's find bar, and the page's toggles without keys. `wrap` makes the page's action,
+/// which passes the toggle on to its bar with [`SearchBarView::press`].
+pub fn shortcut_bindings<A: warpui::Action + Clone>(
+    options: &SearchBarOptions,
+    context: &'static str,
+    group: &'static str,
+    wrap: fn(BarToggle) -> A,
+) -> Vec<warpui::keymap::EditableBinding> {
+    use warpui::keymap::EditableBinding;
+    use warpui::keymap::macros::*;
+    let binding = |name: &'static str, description: &str, toggle: BarToggle| {
+        EditableBinding::new(
+            name,
+            crate::keybindings::described(description),
+            wrap(toggle),
+        )
+        .with_context_predicate(id!(context))
+        .with_group(group)
+    };
+    let mut bindings = Vec::new();
+    if let (true, Some(names)) = (options.query_options, options.query_shortcuts) {
+        bindings.push(
+            binding(
+                names.regex,
+                "Search with a regular expression, or not",
+                BarToggle::Regex,
+            )
+            .with_key_binding("alt-r")
+            .with_mac_key_binding("cmd-alt-r"),
+        );
+        bindings.push(
+            binding(
+                names.case_sensitive,
+                "Search case-sensitively, or not",
+                BarToggle::CaseSensitive,
+            )
+            .with_key_binding("alt-c")
+            .with_mac_key_binding("cmd-alt-c"),
+        );
+    }
+    for toggle in options
+        .toggle_groups
+        .iter()
+        .flat_map(|group| &group.toggles)
+    {
+        if let Some(name) = toggle.shortcut {
+            bindings.push(binding(name, toggle.tooltip, BarToggle::Id(toggle.id)));
+        }
+    }
+    bindings
 }
 
 /// Toggles drawn together; groups are separated by a 1-px rule.
@@ -82,6 +154,8 @@ pub struct SearchBarOptions {
     /// Show the Regex and Case-sensitive toggles. Off for server-only searches, which are
     /// word-based.
     pub query_options: bool,
+    /// The shortcuts of the Regex and Case-sensitive toggles, if the page has them.
+    pub query_shortcuts: Option<QueryShortcuts>,
     pub toggle_groups: Vec<ToggleGroup>,
 }
 
@@ -90,6 +164,7 @@ impl Default for SearchBarOptions {
         Self {
             placeholder: Cow::Borrowed("Search"),
             query_options: true,
+            query_shortcuts: None,
             toggle_groups: Vec::new(),
         }
     }
@@ -138,6 +213,7 @@ struct MouseStates {
 pub struct SearchBarView {
     editor: ViewHandle<EditorView>,
     query_options: bool,
+    query_shortcuts: Option<QueryShortcuts>,
     regex: bool,
     case_sensitive: bool,
     groups: Vec<(bool, Vec<ToggleState>)>,
@@ -187,6 +263,7 @@ impl SearchBarView {
         Self {
             editor,
             query_options: options.query_options,
+            query_shortcuts: options.query_shortcuts,
             regex: false,
             case_sensitive: false,
             groups,
@@ -281,6 +358,32 @@ impl SearchBarView {
         ctx.notify();
     }
 
+    /// A toggle's shortcut: as a click on it, if the bar has it.
+    pub fn press(&mut self, toggle: BarToggle, ctx: &mut ViewContext<Self>) {
+        match toggle {
+            BarToggle::Regex if self.query_options => {
+                self.handle_action(&SearchBarAction::ToggleRegex, ctx)
+            }
+            BarToggle::CaseSensitive if self.query_options => {
+                self.handle_action(&SearchBarAction::ToggleCaseSensitive, ctx)
+            }
+            BarToggle::Regex | BarToggle::CaseSensitive => {}
+            BarToggle::Id(id) => {
+                let found = self
+                    .groups
+                    .iter()
+                    .enumerate()
+                    .find_map(|(group, (_, toggles))| {
+                        let index = toggles.iter().position(|toggle| toggle.spec.id == id)?;
+                        Some((group, index))
+                    });
+                if let Some((group, index)) = found {
+                    self.toggle(group, index, ctx);
+                }
+            }
+        }
+    }
+
     fn toggle(&mut self, group: usize, index: usize, ctx: &mut ViewContext<Self>) {
         let Some((keep_one_on, toggles)) = self.groups.get_mut(group) else {
             return;
@@ -300,68 +403,59 @@ impl SearchBarView {
 
     /// Warp's find-bar toggle: accent border and selection background when on, so the state
     /// reads without hovering.
+    /// `shortcut`: its keys as shown, if it has any.
+    #[allow(clippy::too_many_arguments)]
     fn render_toggle(
         &self,
         icon: Icon,
         active: bool,
         mouse_state: MouseStateHandle,
         tooltip: &'static str,
+        shortcut: Option<String>,
         action: SearchBarAction,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
-        Hoverable::new(mouse_state, |state| {
-            let theme = appearance.theme();
-            let (border, background) = if active {
-                (
-                    Border::all(1.).with_border_fill(theme.accent()),
-                    theme.find_bar_button_selection_color(),
-                )
-            } else if state.is_hovered() {
-                let hover = theme.foreground_button_color();
-                (Border::all(1.).with_border_fill(hover), hover)
-            } else {
-                let transparent = ThemeFill::Solid(ColorU::transparent_black());
-                (Border::all(1.).with_border_fill(transparent), transparent)
-            };
-            let icon_color = if active {
-                theme.active_ui_text_color()
-            } else {
-                theme.nonactive_ui_text_color()
-            };
+        // the buttons' delayed tooltip, with the keys (ReportedIssues.md UI-002)
+        let tip = crate::tooltips::button_tooltip(appearance, tooltip, shortcut);
+        let theme = appearance.theme().clone();
+        crate::tooltips::tooltip_button(
+            mouse_state,
+            tip,
+            ButtonTooltipPosition::Above,
+            move |over| {
+                let theme = &theme;
+                let (border, background) = if active {
+                    (
+                        Border::all(1.).with_border_fill(theme.accent()),
+                        theme.find_bar_button_selection_color(),
+                    )
+                } else if over {
+                    let hover = theme.foreground_button_color();
+                    (Border::all(1.).with_border_fill(hover), hover)
+                } else {
+                    let transparent = ThemeFill::Solid(ColorU::transparent_black());
+                    (Border::all(1.).with_border_fill(transparent), transparent)
+                };
+                let icon_color = if active {
+                    theme.active_ui_text_color()
+                } else {
+                    theme.nonactive_ui_text_color()
+                };
 
-            let button = Container::new(
-                ConstrainedBox::new(icon.to_warpui_icon(icon_color).finish())
-                    .with_height(TOGGLE_ICON_SIZE)
-                    .with_width(TOGGLE_ICON_SIZE)
-                    .finish(),
-            )
-            .with_uniform_padding(TOGGLE_ICON_PADDING)
-            .with_margin_right(TOGGLE_ICON_SPACING)
-            .with_border(border)
-            .with_background(background)
-            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(TOGGLE_CORNER_RADIUS)))
-            .finish();
-
-            let mut stack = Stack::new().with_child(button);
-            if state.is_hovered() {
-                stack.add_positioned_overlay_child(
-                    appearance
-                        .ui_builder()
-                        .tool_tip(tooltip.to_string())
-                        .build()
+                Container::new(
+                    ConstrainedBox::new(icon.to_warpui_icon(icon_color).finish())
+                        .with_height(TOGGLE_ICON_SIZE)
+                        .with_width(TOGGLE_ICON_SIZE)
                         .finish(),
-                    OffsetPositioning::offset_from_parent(
-                        vec2f(0., -5.),
-                        // Not `Unbounded`: a tooltip centred on a toggle at the panel's left
-                        // edge would overflow past x=0 and be clipped.
-                        ParentOffsetBounds::WindowByPosition,
-                        ParentAnchor::TopMiddle,
-                        ChildAnchor::BottomMiddle,
-                    ),
-                );
-            }
-            stack.finish()
-        })
+                )
+                .with_uniform_padding(TOGGLE_ICON_PADDING)
+                .with_margin_right(TOGGLE_ICON_SPACING)
+                .with_border(border)
+                .with_background(background)
+                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(TOGGLE_CORNER_RADIUS)))
+                .finish()
+            },
+        )
         .with_cursor(Cursor::PointingHand)
         .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action))
         .finish()
@@ -385,7 +479,8 @@ impl SearchBarView {
 
     /// Magnifier and editor, then Clear and the query options, inside one border and without
     /// a fill: the tool panel shows the window background through everything it doesn't paint.
-    fn render_field(&self, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_field(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let magnifier = Container::new(
             ConstrainedBox::new(
@@ -429,16 +524,21 @@ impl SearchBarView {
                 false,
                 self.mouse_states.clear.clone(),
                 CLEAR_TOOLTIP,
+                Some(crate::tooltips::esc_label()),
                 SearchBarAction::Clear,
                 appearance,
             ));
         if self.query_options {
             row.add_child(self.render_group_separator(appearance));
+            let keys =
+                |name: Option<&'static str>| name.and_then(|name| keybindings::label(app, name));
+            let names = self.query_shortcuts;
             row.add_child(self.render_toggle(
                 Icon::Regex,
                 self.regex,
                 self.mouse_states.regex.clone(),
                 REGEX_TOOLTIP,
+                keys(names.map(|names| names.regex)),
                 SearchBarAction::ToggleRegex,
                 appearance,
             ));
@@ -447,6 +547,7 @@ impl SearchBarView {
                 self.case_sensitive,
                 self.mouse_states.case_sensitive.clone(),
                 CASE_SENSITIVE_TOOLTIP,
+                keys(names.map(|names| names.case_sensitive)),
                 SearchBarAction::ToggleCaseSensitive,
                 appearance,
             ));
@@ -461,24 +562,31 @@ impl SearchBarView {
             .finish()
     }
 
-    fn render_toggle_bar(&self, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_toggle_bar(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
         let mut row = Flex::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
         for (group_index, (_, toggles)) in self.groups.iter().enumerate() {
             if group_index > 0 {
                 row.add_child(self.render_group_separator(appearance));
             }
             for (index, toggle) in toggles.iter().enumerate() {
-                row.add_child(self.render_toggle(
-                    toggle.spec.icon,
-                    toggle.on,
-                    toggle.mouse_state.clone(),
-                    toggle.spec.tooltip,
-                    SearchBarAction::Toggle {
-                        group: group_index,
-                        index,
-                    },
-                    appearance,
-                ));
+                row.add_child(
+                    self.render_toggle(
+                        toggle.spec.icon,
+                        toggle.on,
+                        toggle.mouse_state.clone(),
+                        toggle.spec.tooltip,
+                        toggle
+                            .spec
+                            .shortcut
+                            .and_then(|name| keybindings::label(app, name)),
+                        SearchBarAction::Toggle {
+                            group: group_index,
+                            index,
+                        },
+                        appearance,
+                    ),
+                );
             }
         }
         Container::new(row.finish())
@@ -497,12 +605,11 @@ impl View for SearchBarView {
     }
 
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
-        let appearance = Appearance::as_ref(app);
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(self.render_field(appearance));
+            .with_child(self.render_field(app));
         if self.groups.iter().any(|(_, toggles)| !toggles.is_empty()) {
-            column.add_child(self.render_toggle_bar(appearance));
+            column.add_child(self.render_toggle_bar(app));
         }
         column.finish()
     }

@@ -13,9 +13,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use ml_editor::NavigationKey;
+use ml_workspace::keybindings::{self, group};
 use ml_workspace::search_bar::{
-    SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec,
+    BarToggle, SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec,
+    shortcut_bindings,
 };
+use ml_workspace::tooltips::{button_tooltip, shortcut_tooltip, tooltip_button};
 use mm_model::{ChannelId, FileInfo, PostId, TeamId};
 use mm_store::{FileSearchResults, SearchResults, Store, StoreDelta};
 use mm_sync::Command;
@@ -27,8 +30,10 @@ use warpui::elements::{
     MouseStateHandle, ParentElement, PartialClickableElement as _, Radius, Shrinkable, Text,
 };
 use warpui::fonts::{Properties, Weight};
+use warpui::keymap::EditableBinding;
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::{
     AppContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView, View,
     ViewContext, ViewHandle,
@@ -50,6 +55,93 @@ const ALL_TEAMS_TOGGLE: &str = "all_teams";
 pub enum Mode {
     Messages,
     Files,
+}
+
+/// The Search page's search bar: words only (the server's search has no regex or case
+/// options), and all my teams.
+fn search_options() -> SearchBarOptions {
+    SearchBarOptions {
+        placeholder: "Search messages on the server".into(),
+        query_options: false,
+        query_shortcuts: None,
+        toggle_groups: vec![ToggleGroup {
+            toggles: vec![ToggleSpec {
+                id: ALL_TEAMS_TOGGLE,
+                icon: Icon::Users,
+                tooltip: "Search all my teams",
+                on: false,
+                shortcut: Some("search_page:all_teams"),
+            }],
+            keep_one_on: false,
+        }],
+    }
+}
+
+/// A button of the Search page with a shortcut (ReportedIssues.md UI-002): a results tab, or a
+/// type chip of the Files results; the shortcut does what a click does while it is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchButton {
+    Mode(Mode),
+    Type(FileType),
+}
+
+impl SearchButton {
+    fn shortcut(self) -> &'static str {
+        match self {
+            SearchButton::Mode(Mode::Messages) => "search_page:show_messages",
+            SearchButton::Mode(Mode::Files) => "search_page:show_files",
+            SearchButton::Type(FileType::All) => "search_page:files_of_all_types",
+            SearchButton::Type(FileType::Documents) => "search_page:documents",
+            SearchButton::Type(FileType::Spreadsheets) => "search_page:spreadsheets",
+            SearchButton::Type(FileType::Presentations) => "search_page:presentations",
+            SearchButton::Type(FileType::Code) => "search_page:code",
+            SearchButton::Type(FileType::Images) => "search_page:images",
+            SearchButton::Type(FileType::Audio) => "search_page:audio",
+            SearchButton::Type(FileType::Video) => "search_page:video",
+        }
+    }
+
+    /// What a click does.
+    fn description(self) -> String {
+        match self {
+            SearchButton::Mode(Mode::Messages) => "Show the messages found".to_owned(),
+            SearchButton::Mode(Mode::Files) => "Show the files found".to_owned(),
+            SearchButton::Type(FileType::All) => "Find files of every type".to_owned(),
+            SearchButton::Type(kind) => format!("Find only {}", kind.label().to_lowercase()),
+        }
+    }
+
+    fn action(self) -> SearchAction {
+        match self {
+            SearchButton::Mode(mode) => SearchAction::ShowMode(mode),
+            SearchButton::Type(kind) => SearchAction::SetFileType(kind),
+        }
+    }
+}
+
+/// The Search page's shortcuts, without keys.
+pub fn init(app: &mut AppContext) {
+    use warpui::keymap::macros::*;
+    let mut bindings = shortcut_bindings(
+        &search_options(),
+        "SearchPane",
+        group::TOOL_PANEL,
+        SearchAction::SearchToggle,
+    );
+    let buttons = [Mode::Messages, Mode::Files]
+        .map(SearchButton::Mode)
+        .into_iter()
+        .chain(FileType::ALL.map(SearchButton::Type));
+    bindings.extend(buttons.map(|item| {
+        EditableBinding::new(
+            item.shortcut(),
+            keybindings::described(item.description()),
+            SearchAction::Press(item),
+        )
+        .with_context_predicate(id!("SearchPane"))
+        .with_group(group::TOOL_PANEL)
+    }));
+    app.register_editable_bindings(bindings);
 }
 
 /// The Files results' type filter, as the webapp's (`use_search_results_actions.ts`): each
@@ -124,6 +216,10 @@ pub(crate) fn file_terms(terms: &str, file_type: FileType) -> String {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum SearchAction {
+    /// A button with a shortcut, clicked or by its keys: what it does, while it is shown.
+    Press(SearchButton),
+    /// A search bar toggle's shortcut, passed on to the bar.
+    SearchToggle(BarToggle),
     OpenPost(PostId),
     MoreResults,
     Retry,
@@ -173,6 +269,23 @@ pub struct SearchPane {
 }
 
 impl SearchPane {
+    /// The page's buttons with shortcuts shown now: the results tabs with results, and the
+    /// type chips with the Files results.
+    pub fn shown_buttons(&self, app: &AppContext) -> Vec<SearchButton> {
+        let searched = Session::as_ref(app)
+            .store()
+            .and_then(|store| store.read().ok().map(|store| store.search.is_some()))
+            .unwrap_or(false);
+        let mut shown = Vec::new();
+        if searched {
+            shown.extend([Mode::Messages, Mode::Files].map(SearchButton::Mode));
+            if self.mode == Mode::Files {
+                shown.extend(FileType::ALL.map(SearchButton::Type));
+            }
+        }
+        shown
+    }
+
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
         ctx.subscribe_to_model(&Appearance::handle(ctx), |_, _, _, ctx| ctx.notify());
         ctx.subscribe_to_model(&Session::handle(ctx), |_, _, event, ctx| match event {
@@ -193,25 +306,7 @@ impl SearchPane {
             SessionEvent::Reloaded => ctx.notify(),
             _ => {}
         });
-        let search = ctx.add_typed_action_view(|ctx| {
-            SearchBarView::new(
-                SearchBarOptions {
-                    placeholder: "Search messages on the server".into(),
-                    // The server's search is word-based: no regex or case options.
-                    query_options: false,
-                    toggle_groups: vec![ToggleGroup {
-                        toggles: vec![ToggleSpec {
-                            id: ALL_TEAMS_TOGGLE,
-                            icon: Icon::Users,
-                            tooltip: "Search all my teams",
-                            on: false,
-                        }],
-                        keep_one_on: false,
-                    }],
-                },
-                ctx,
-            )
-        });
+        let search = ctx.add_typed_action_view(|ctx| SearchBarView::new(search_options(), ctx));
         ctx.subscribe_to_view(&search, |me, _, event, ctx| match event {
             SearchBarEvent::Submit => match me.selected {
                 Some(index) if index < me.suggestions.len() => me.accept(index, ctx),
@@ -446,8 +541,9 @@ impl SearchPane {
         &self,
         search: &SearchResults,
         files: Option<&FileSearchResults>,
-        appearance: &Appearance,
+        app: &AppContext,
     ) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let text = theme.main_text_color(theme.background()).into_solid();
         let accent = theme.accent().into_solid();
@@ -472,7 +568,10 @@ impl SearchPane {
         let mut row = Flex::row().with_spacing(2.);
         for (index, (mode, label)) in labels.into_iter().enumerate() {
             let active = mode == self.mode;
-            let button = Hoverable::new(self.mode_states[index].clone(), move |state| {
+            let item = SearchButton::Mode(mode);
+            let tip = shortcut_tooltip(app, &item.description(), item.shortcut());
+            let state = self.mode_states[index].clone();
+            let button = tooltip_button(state, tip, ButtonTooltipPosition::Below, move |over| {
                 let mut container = Container::new(steady_text(
                     &label,
                     font,
@@ -485,13 +584,13 @@ impl SearchPane {
                 .with_vertical_padding(6.);
                 if active {
                     container = container.with_border(Border::bottom(2.).with_border_color(accent));
-                } else if state.is_hovered() {
+                } else if over {
                     container = container.with_background_color(fade(text, 0.06));
                 }
                 container.finish()
             })
             .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(SearchAction::ShowMode(mode)))
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(SearchAction::Press(item)))
             .finish();
             row.add_child(button);
         }
@@ -502,13 +601,16 @@ impl SearchPane {
     }
 
     /// The type filter's chips (Files).
-    fn render_types(&self, palette: &Palette) -> Box<dyn Element> {
+    fn render_types(&self, palette: &Palette, app: &AppContext) -> Box<dyn Element> {
         let mut row = Flex::row().with_spacing(4.);
         for (index, file_type) in FileType::ALL.into_iter().enumerate() {
             let active = file_type == self.file_type;
             let (text, link, font, size) = (palette.text, palette.link, palette.font, palette.size);
+            let item = SearchButton::Type(file_type);
+            let tip = shortcut_tooltip(app, &item.description(), item.shortcut());
+            let state = self.type_states[index].clone();
             row.add_child(
-                Hoverable::new(self.type_states[index].clone(), move |state| {
+                tooltip_button(state, tip, ButtonTooltipPosition::Below, move |over| {
                     let mut chip = Container::new(
                         Text::new_inline(file_type.label(), font, size - 2.)
                             .with_color(if active { link } else { text })
@@ -519,15 +621,13 @@ impl SearchPane {
                     .with_corner_radius(CornerRadius::with_all(Radius::Pixels(8.)));
                     if active {
                         chip = chip.with_background_color(fade(link, 0.14));
-                    } else if state.is_hovered() {
+                    } else if over {
                         chip = chip.with_background_color(fade(text, 0.06));
                     }
                     chip.finish()
                 })
                 .with_cursor(Cursor::PointingHand)
-                .on_click(move |ctx, _, _| {
-                    ctx.dispatch_typed_action(SearchAction::SetFileType(file_type))
-                })
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(SearchAction::Press(item)))
                 .finish(),
             );
         }
@@ -543,6 +643,7 @@ impl SearchPane {
         files: Option<&FileSearchResults>,
         palette: &Palette,
         save: &str,
+        appearance: &Appearance,
     ) -> Box<dyn Element> {
         let mut column = Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -582,7 +683,7 @@ impl SearchPane {
                 day = Some(date);
                 column.add_child(day_heading(timeline::date_label(date, today), palette));
             }
-            column.add_child(self.file_row(store, index, file, &clock, palette, save));
+            column.add_child(self.file_row(store, index, file, &clock, save, appearance));
         }
         if files.loading {
             column.add_child(note("Loading more…", palette));
@@ -606,9 +707,10 @@ impl SearchPane {
         index: usize,
         file: &FileInfo,
         clock: &Clock,
-        palette: &Palette,
         save: &str,
+        appearance: &Appearance,
     ) -> Box<dyn Element> {
+        let palette = &Palette::of(appearance);
         let member = store.channels.contains_key(&file.channel_id);
         let chat = store
             .channel_name(&file.channel_id)
@@ -622,11 +724,17 @@ impl SearchPane {
             clock.time(file.create_at)
         );
         let link = |label: &str, action: SearchAction| {
+            let tip = match action {
+                SearchAction::OpenFile(_) => "Open the file",
+                SearchAction::SaveFile(_) => "Save a copy of the file",
+                _ => "Show the message the file came with",
+            };
             link_button(
                 label.to_owned(),
                 action,
                 self.row_state(format!("file:{}:{label}", file.id)),
                 palette,
+                button_tooltip(appearance, tip, None),
             )
         };
         let mut links = Flex::row()
@@ -903,13 +1011,14 @@ fn link_button(
     action: SearchAction,
     state: MouseStateHandle,
     palette: &Palette,
+    tooltip: Box<dyn Element>,
 ) -> Box<dyn Element> {
     let (link, text, font, size) = (palette.link, palette.text, palette.font, palette.size);
     let label = label.into();
-    Hoverable::new(state, move |hover| {
+    tooltip_button(state, tooltip, ButtonTooltipPosition::Above, move |over| {
         // The colour changes, not the weight, so the links beside it don't move.
         Text::new_inline(label.clone(), font, size - 2.)
-            .with_color(if hover.is_hovered() { text } else { link })
+            .with_color(if over { text } else { link })
             .finish()
     })
     .with_cursor(Cursor::PointingHand)
@@ -985,13 +1094,19 @@ impl View for SearchPane {
             None => note("Sign in to search.", &palette),
             Some(store) => match &store.search {
                 Some(search) => {
-                    header.push(self.render_modes(search, store.file_search.as_ref(), appearance));
+                    header.push(self.render_modes(search, store.file_search.as_ref(), app));
                     match self.mode {
                         Mode::Messages => self.render_results(&store, search, &palette),
                         Mode::Files => {
-                            header.push(self.render_types(&palette));
+                            header.push(self.render_types(&palette, app));
                             let save = ml_file_views::view::save_label(app);
-                            self.render_files(&store, store.file_search.as_ref(), &palette, &save)
+                            self.render_files(
+                                &store,
+                                store.file_search.as_ref(),
+                                &palette,
+                                &save,
+                                appearance,
+                            )
                         }
                     }
                 }
@@ -1051,6 +1166,15 @@ impl TypedActionView for SearchPane {
                     }
                 }
             },
+            SearchAction::Press(item) => {
+                if self.shown_buttons(ctx).contains(item) {
+                    self.handle_action(&item.action(), ctx);
+                }
+            }
+            SearchAction::SearchToggle(toggle) => {
+                let toggle = *toggle;
+                self.search.update(ctx, |bar, ctx| bar.press(toggle, ctx));
+            }
             SearchAction::ShowMode(mode) => {
                 self.mode = *mode;
                 self.scroll_state.scroll_to(warpui::units::Pixels::zero());

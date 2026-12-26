@@ -403,6 +403,7 @@ impl HistoryPane {
                 SearchBarOptions {
                     placeholder: "Search messages, topics and dates".into(),
                     query_options: true,
+                    query_shortcuts: None,
                     toggle_groups: vec![
                         ToggleGroup {
                             toggles: vec![
@@ -411,18 +412,21 @@ impl HistoryPane {
                                     icon: Icon::MessageChatSquare,
                                     tooltip: "Match message text, authors and file names",
                                     on: true,
+                                    shortcut: None,
                                 },
                                 ToggleSpec {
                                     id: TOPICS_TOGGLE,
                                     icon: Icon::Hash,
                                     tooltip: "Match topic titles, topic names and dates",
                                     on: true,
+                                    shortcut: None,
                                 },
                                 ToggleSpec {
                                     id: FILES_TOGGLE,
                                     icon: Icon::Paperclip,
                                     tooltip: "Match the content of downloaded attachments",
                                     on: false,
+                                    shortcut: None,
                                 },
                             ],
                             keep_one_on: true,
@@ -433,6 +437,7 @@ impl HistoryPane {
                                 icon: Icon::FilterFunnel,
                                 tooltip: "Show only matching messages in the chat",
                                 on: false,
+                                shortcut: None,
                             }],
                             keep_one_on: false,
                         },

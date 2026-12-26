@@ -54,6 +54,8 @@ fn register_all(app: &mut App) {
     app.update(crate::channel_pane::init);
     app.update(crate::activity_pane::init);
     app.update(crate::chats_view::init);
+    app.update(crate::files_pane::init);
+    app.update(crate::search_pane::init);
     app.update(crate::history_pane::init);
     app.update(crate::edit_history::init);
     app.update(crate::settings_view::init);
@@ -238,6 +240,48 @@ fn the_tool_panel_pages_buttons_have_shortcuts_without_keys() {
                 assert_eq!(shortcut.default_keys, None, "{name}");
             }
             assert_eq!(find("chats:team_menu").group, group::CHATS);
+        });
+    });
+}
+
+#[test]
+fn the_files_and_search_pages_have_shortcuts_regex_and_case_with_keys() {
+    // ReportedIssues.md UI-002 step 4b: Alt+R and Alt+C as in VS Code, the rest without keys
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            let find = |name: &str| {
+                list.iter()
+                    .find(|shortcut| shortcut.name == name)
+                    .unwrap_or_else(|| panic!("{name}"))
+                    .clone()
+            };
+            let (regex, case) = if cfg!(target_os = "macos") {
+                ("cmd-alt-r", "cmd-alt-c")
+            } else {
+                ("alt-r", "alt-c")
+            };
+            assert_eq!(find("files_page:regex").default_keys, Some(keys(regex)));
+            assert_eq!(
+                find("files_page:case_sensitive").default_keys,
+                Some(keys(case))
+            );
+            for name in [
+                "files_page:match_names",
+                "files_page:match_content",
+                "files_page:active_chat",
+                "files_page:show_images",
+                "files_page:download_remaining",
+                "files_page:search_server",
+                "search_page:all_teams",
+                "search_page:show_files",
+                "search_page:spreadsheets",
+            ] {
+                let shortcut = find(name);
+                assert_eq!(shortcut.group, group::TOOL_PANEL, "{name}");
+                assert_eq!(shortcut.default_keys, None, "{name}");
+            }
         });
     });
 }

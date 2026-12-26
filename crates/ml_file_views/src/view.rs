@@ -869,6 +869,7 @@ impl FileView {
                 SearchBarOptions {
                     placeholder: format!("Go to line (1–{lines})").into(),
                     query_options: false,
+                    query_shortcuts: None,
                     toggle_groups: Vec::new(),
                 },
                 ctx,

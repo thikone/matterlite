@@ -320,6 +320,7 @@ impl EmojiPickerView {
                 SearchBarOptions {
                     placeholder: "Search emojis".into(),
                     query_options: false,
+                    query_shortcuts: None,
                     toggle_groups: Vec::new(),
                 },
                 ctx,

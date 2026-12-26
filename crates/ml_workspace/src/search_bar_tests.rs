@@ -74,10 +74,12 @@ mod view {
             icon: Icon::Search,
             tooltip: id,
             on,
+            shortcut: None,
         };
         SearchBarOptions {
             placeholder: "Search".into(),
             query_options: true,
+            query_shortcuts: None,
             toggle_groups: vec![
                 ToggleGroup {
                     toggles: vec![toggle("messages", true), toggle("files", false)],
@@ -232,6 +234,68 @@ mod view {
                 assert!(matcher.is_match("Build passed"));
                 assert!(!matcher.is_match("build passed"));
             });
+        });
+    }
+
+    #[test]
+    fn a_toggle_shortcut_acts_as_a_click_on_the_toggle() {
+        // ReportedIssues.md UI-002: the page passes its toggle shortcuts on to the bar
+        App::test((), |mut app| async move {
+            initialize_app(&mut app);
+            let bar = add_bar(&mut app);
+            bar.update(&mut app, |bar, ctx| {
+                // the last scope on stays on, as on a click
+                bar.press(BarToggle::Id("messages"), ctx);
+                bar.press(BarToggle::Id("filter"), ctx);
+                bar.press(BarToggle::Id("unknown"), ctx);
+                bar.press(BarToggle::Regex, ctx);
+                bar.press(BarToggle::CaseSensitive, ctx);
+            });
+            bar.read(&app, |bar, _| {
+                assert!(bar.is_toggle_on("messages"));
+                assert!(bar.is_toggle_on("filter"));
+                assert!(bar.regex_enabled() && bar.case_sensitive());
+            });
+        });
+    }
+
+    #[test]
+    fn a_page_gets_regex_and_case_keys_and_its_toggles_without() {
+        App::test((), |mut app| async move {
+            initialize_app(&mut app);
+            let mut options = scope_toggles();
+            options.query_shortcuts = Some(QueryShortcuts {
+                regex: "test_page:regex",
+                case_sensitive: "test_page:case_sensitive",
+            });
+            options.toggle_groups[1].toggles[0].shortcut = Some("test_page:filter");
+            let bindings =
+                shortcut_bindings(&options, "TestPage", "Test", |_| SearchBarAction::Clear);
+            assert_eq!(bindings.len(), 3);
+            app.update(|app| app.register_editable_bindings(bindings));
+            app.read(|app| {
+                let keys = |name| crate::keybindings::keys(app, name);
+                let regex = if cfg!(target_os = "macos") {
+                    "cmd-alt-r"
+                } else {
+                    "alt-r"
+                };
+                assert_eq!(
+                    keys("test_page:regex"),
+                    Some(vec![warpui::keymap::Keystroke::parse(regex).unwrap()])
+                );
+                assert_eq!(keys("test_page:filter"), None);
+                assert!(
+                    app.editable_bindings()
+                        .any(|lens| lens.name == "test_page:filter")
+                );
+            });
+            // a bar without the Regex and Case toggles has no keys for them
+            options.query_options = false;
+            assert_eq!(
+                shortcut_bindings(&options, "TestPage", "Test", |_| SearchBarAction::Clear).len(),
+                1
+            );
         });
     }
 }

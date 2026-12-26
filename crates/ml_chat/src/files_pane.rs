@@ -16,6 +16,9 @@ use std::time::Duration;
 
 use diesel::sqlite::SqliteConnection;
 use ml_editor::NavigationKey;
+use ml_workspace::keybindings::{self, group};
+use ml_workspace::search_bar::{BarToggle, QueryShortcuts, shortcut_bindings};
+use ml_workspace::tooltips::{button_tooltip, shortcut_tooltip, tooltip_button};
 use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView, ToggleGroup, ToggleSpec};
 use mm_cache::{ExplorerFile, TextCoverage};
 use mm_model::{ChannelId, FileId, FileInfo, PostId, UserId};
@@ -34,8 +37,10 @@ use warpui::elements::{
     Text, UniformList, UniformListState, Wrap,
 };
 use warpui::fonts::{Properties, Weight};
+use warpui::keymap::EditableBinding;
 use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::{
     AppContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView, View,
     ViewContext, ViewHandle,
@@ -83,6 +88,10 @@ pub enum FilesEvent {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum FilesAction {
+    /// A button with a shortcut, clicked or by its keys: what it does, while it is shown.
+    Press(FilesButton),
+    /// A search bar toggle's shortcut, passed on to the bar.
+    SearchToggle(BarToggle),
     Toggle(ChannelId),
     Open(usize),
     More(ChannelId),
@@ -147,45 +156,157 @@ pub struct FilesPane {
     server_state: MouseStateHandle,
 }
 
+/// The Files page's search bar: names, content and the active chat, with shortcuts.
+fn search_options() -> SearchBarOptions {
+    let toggle = |id, icon, tooltip, on, shortcut| ToggleSpec {
+        id,
+        icon,
+        tooltip,
+        on,
+        shortcut: Some(shortcut),
+    };
+    SearchBarOptions {
+        placeholder: "Search files".into(),
+        query_options: true,
+        query_shortcuts: Some(QueryShortcuts {
+            regex: "files_page:regex",
+            case_sensitive: "files_page:case_sensitive",
+        }),
+        toggle_groups: vec![
+            ToggleGroup {
+                toggles: vec![
+                    toggle(
+                        NAMES_TOGGLE,
+                        Icon::File,
+                        "Match file names",
+                        true,
+                        "files_page:match_names",
+                    ),
+                    toggle(
+                        CONTENT_TOGGLE,
+                        Icon::TextBlock,
+                        "Match the content of downloaded files",
+                        false,
+                        "files_page:match_content",
+                    ),
+                ],
+                keep_one_on: true,
+            },
+            ToggleGroup {
+                toggles: vec![toggle(
+                    ACTIVE_TOGGLE,
+                    Icon::MessageChatSquare,
+                    "Only files of the active chat",
+                    false,
+                    "files_page:active_chat",
+                )],
+                keep_one_on: false,
+            },
+        ],
+    }
+}
+
+/// A button of the Files page with a shortcut (ReportedIssues.md UI-002); the shortcut does what
+/// a click does while the button is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FilesButton {
+    Type(TypeFilter),
+    DownloadRemaining,
+    SearchServer,
+}
+
+impl FilesButton {
+    fn shortcut(self) -> &'static str {
+        match self {
+            FilesButton::Type(TypeFilter::All) => "files_page:show_all",
+            FilesButton::Type(TypeFilter::Documents) => "files_page:show_documents",
+            FilesButton::Type(TypeFilter::Images) => "files_page:show_images",
+            FilesButton::Type(TypeFilter::Text) => "files_page:show_code_and_text",
+            FilesButton::Type(TypeFilter::Archives) => "files_page:show_archives",
+            FilesButton::Type(TypeFilter::Media) => "files_page:show_media",
+            FilesButton::DownloadRemaining => "files_page:download_remaining",
+            FilesButton::SearchServer => "files_page:search_server",
+        }
+    }
+
+    /// What a click does.
+    fn description(self) -> String {
+        match self {
+            FilesButton::Type(TypeFilter::All) => "Show files of every type".to_owned(),
+            FilesButton::Type(kind) => format!("Show only {}", kind.label().to_lowercase()),
+            FilesButton::DownloadRemaining => {
+                "Download the files not on this computer yet and search their content".to_owned()
+            }
+            FilesButton::SearchServer => "Search the server's files for the query".to_owned(),
+        }
+    }
+
+    fn action(self) -> FilesAction {
+        match self {
+            FilesButton::Type(kind) => FilesAction::SetType(kind),
+            FilesButton::DownloadRemaining => FilesAction::DownloadRemaining,
+            FilesButton::SearchServer => FilesAction::SearchServer,
+        }
+    }
+}
+
+/// The Files page's shortcuts, without keys but Regex and Case sensitive (Alt+R, Alt+C).
+pub fn init(app: &mut AppContext) {
+    use warpui::keymap::macros::*;
+    let mut bindings = shortcut_bindings(
+        &search_options(),
+        "FilesPane",
+        group::TOOL_PANEL,
+        FilesAction::SearchToggle,
+    );
+    let buttons = TypeFilter::ALL
+        .map(FilesButton::Type)
+        .into_iter()
+        .chain([FilesButton::DownloadRemaining, FilesButton::SearchServer]);
+    bindings.extend(buttons.map(|item| {
+        EditableBinding::new(
+            item.shortcut(),
+            keybindings::described(item.description()),
+            FilesAction::Press(item),
+        )
+        .with_context_predicate(id!("FilesPane"))
+        .with_group(group::TOOL_PANEL)
+    }));
+    app.register_editable_bindings(bindings);
+}
+
 impl FilesPane {
+    /// The page's buttons with shortcuts shown now.
+    pub fn shown_buttons(&self, app: &AppContext) -> Vec<FilesButton> {
+        let mut shown: Vec<FilesButton> = TypeFilter::ALL.map(FilesButton::Type).into();
+        if self.offers_download(app) {
+            shown.push(FilesButton::DownloadRemaining);
+        }
+        if self.offers_server_search(app) {
+            shown.push(FilesButton::SearchServer);
+        }
+        shown
+    }
+
+    /// "Download & search remaining": a content query with files not downloaded yet.
+    fn offers_download(&self, app: &AppContext) -> bool {
+        let bar = self.search.as_ref(app);
+        let content_query = bar.is_toggle_on(CONTENT_TOGGLE) && !bar.query(app).trim().is_empty();
+        self.requested == 0 && content_query && files_explorer::has_remaining(&self.coverage)
+    }
+
+    /// "Search on server": a query the server hasn't been asked yet.
+    fn offers_server_search(&self, app: &AppContext) -> bool {
+        let query = self.search.as_ref(app).query(app).trim().to_owned();
+        !query.is_empty()
+            && self
+                .server
+                .as_ref()
+                .is_none_or(|(asked, _)| *asked != query)
+    }
+
     pub fn new(ctx: &mut ViewContext<Self>) -> Self {
-        let search = ctx.add_typed_action_view(|ctx| {
-            SearchBarView::new(
-                SearchBarOptions {
-                    placeholder: "Search files".into(),
-                    query_options: true,
-                    toggle_groups: vec![
-                        ToggleGroup {
-                            toggles: vec![
-                                ToggleSpec {
-                                    id: NAMES_TOGGLE,
-                                    icon: Icon::File,
-                                    tooltip: "Match file names",
-                                    on: true,
-                                },
-                                ToggleSpec {
-                                    id: CONTENT_TOGGLE,
-                                    icon: Icon::TextBlock,
-                                    tooltip: "Match the content of downloaded files",
-                                    on: false,
-                                },
-                            ],
-                            keep_one_on: true,
-                        },
-                        ToggleGroup {
-                            toggles: vec![ToggleSpec {
-                                id: ACTIVE_TOGGLE,
-                                icon: Icon::MessageChatSquare,
-                                tooltip: "Only files of the active chat",
-                                on: false,
-                            }],
-                            keep_one_on: false,
-                        },
-                    ],
-                },
-                ctx,
-            )
-        });
+        let search = ctx.add_typed_action_view(|ctx| SearchBarView::new(search_options(), ctx));
         ctx.subscribe_to_view(&search, |me, _, event, ctx| match event {
             SearchBarEvent::QueryChanged | SearchBarEvent::Cleared => {
                 me.requested = 0;
@@ -562,13 +683,21 @@ impl FilesPane {
         Session::handle(ctx).update(ctx, |session, _| session.set_ui_state(OPEN_KEY, json));
     }
 
-    fn render_chips(&self, palette: &Palette, accent: ColorU) -> Box<dyn Element> {
+    fn render_chips(
+        &self,
+        palette: &Palette,
+        accent: ColorU,
+        app: &AppContext,
+    ) -> Box<dyn Element> {
         let mut chips = Wrap::row().with_spacing(4.).with_run_spacing(4.);
         for (index, kind) in TypeFilter::ALL.into_iter().enumerate() {
             let chosen = kind == self.types;
             let palette = palette.clone();
+            let item = FilesButton::Type(kind);
+            let tip = shortcut_tooltip(app, &item.description(), item.shortcut());
+            let state = self.chip_states[index].clone();
             chips.add_child(
-                Hoverable::new(self.chip_states[index].clone(), move |mouse| {
+                tooltip_button(state, tip, ButtonTooltipPosition::Below, move |over| {
                     let mut chip = Container::new(
                         Text::new_inline(kind.label(), palette.font, palette.size - 3.)
                             .with_color(if chosen { accent } else { palette.text })
@@ -586,13 +715,13 @@ impl FilesPane {
                     );
                     if chosen {
                         chip = chip.with_background_color(fade(accent, 0.12));
-                    } else if mouse.is_hovered() {
+                    } else if over {
                         chip = chip.with_background_color(fade(palette.text, 0.06));
                     }
                     chip.finish()
                 })
                 .with_cursor(Cursor::PointingHand)
-                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(FilesAction::SetType(kind)))
+                .on_click(move |ctx, _, _| ctx.dispatch_typed_action(FilesAction::Press(item)))
                 .finish(),
             );
         }
@@ -611,22 +740,24 @@ impl FilesPane {
         let warning = theme.ui_error_color();
         let chat = theme.chat();
         let selected = self.selected;
-        let list = UniformList::new(self.list_state.clone(), lines.len(), move |range, _| {
-            let lines = lines.clone();
-            let mouse_states = mouse_states.clone();
-            let palette = palette.clone();
-            range.map(move |index| {
-                render_line(
-                    &lines[index],
-                    index,
-                    selected == Some(index),
-                    mouse_states[index].clone(),
-                    &palette,
-                    accent,
-                    warning,
-                    &chat,
-                )
-            })
+        let list = UniformList::new(self.list_state.clone(), lines.len(), move |range, app| {
+            // collected: the rows' tooltips need the app, which the list's iterator can't keep
+            range
+                .map(|index| {
+                    render_line(
+                        &lines[index],
+                        index,
+                        selected == Some(index),
+                        mouse_states[index].clone(),
+                        &palette,
+                        accent,
+                        warning,
+                        &chat,
+                        Appearance::as_ref(app),
+                    )
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
         });
         let text = theme.main_text_color(theme.background()).into_solid();
         Scrollable::vertical(
@@ -729,36 +860,37 @@ impl FilesPane {
             _ => {}
         }
         let (font, size, link) = (palette.font, palette.size - 3., palette.link);
-        let link_to = |state: &MouseStateHandle, label: &'static str, action: FilesAction| {
-            Hoverable::new(state.clone(), move |_| {
-                Text::new_inline(label, font, size)
-                    .with_color(link)
-                    .finish()
-            })
+        let link_to = |state: &MouseStateHandle, label: &'static str, item: FilesButton| {
+            let tip = shortcut_tooltip(app, &item.description(), item.shortcut());
+            tooltip_button(
+                state.clone(),
+                tip,
+                ButtonTooltipPosition::Above,
+                move |_| {
+                    Text::new_inline(label, font, size)
+                        .with_color(link)
+                        .finish()
+                },
+            )
             .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(FilesAction::Press(item)))
             .finish()
         };
         let mut links = Flex::row().with_spacing(12.);
         let mut any = false;
-        if self.requested == 0 && content_query && files_explorer::has_remaining(&self.coverage) {
+        if self.offers_download(app) {
             links.add_child(link_to(
                 &self.footer_state,
                 "Download & search remaining",
-                FilesAction::DownloadRemaining,
+                FilesButton::DownloadRemaining,
             ));
             any = true;
         }
-        if !query.is_empty()
-            && self
-                .server
-                .as_ref()
-                .is_none_or(|(asked, _)| *asked != query)
-        {
+        if self.offers_server_search(app) {
             links.add_child(link_to(
                 &self.server_state,
                 "Search on server",
-                FilesAction::SearchServer,
+                FilesButton::SearchServer,
             ));
             any = true;
         }
@@ -801,6 +933,7 @@ fn render_line(
     accent: ColorU,
     warning: ColorU,
     chat: &ml_themes::ChatColors,
+    appearance: &Appearance,
 ) -> Box<dyn Element> {
     let font = palette.font;
     let size = palette.size - 2.;
@@ -957,15 +1090,21 @@ fn render_line(
             let channel = channel.clone();
             let label = format!("Show {} more", files_explorer::thousands(*hidden as i64));
             let link = palette.link;
-            Hoverable::new(mouse_state, move |mouse| {
-                row_box(
-                    Text::new_inline(label.clone(), font, size - 1.)
-                        .with_color(link)
-                        .finish(),
-                    30.,
-                    mouse.is_hovered(),
-                )
-            })
+            let tip = button_tooltip(appearance, "Show the chat's other files", None);
+            tooltip_button(
+                mouse_state,
+                tip,
+                ButtonTooltipPosition::Above,
+                move |over| {
+                    row_box(
+                        Text::new_inline(label.clone(), font, size - 1.)
+                            .with_color(link)
+                            .finish(),
+                        30.,
+                        over,
+                    )
+                },
+            )
             .with_cursor(Cursor::PointingHand)
             .on_click(move |ctx, _, _| {
                 ctx.dispatch_typed_action(FilesAction::More(channel.clone()))
@@ -1008,7 +1147,7 @@ impl View for FilesPane {
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_child(ChildView::new(&self.search).finish())
-            .with_child(self.render_chips(&palette, accent))
+            .with_child(self.render_chips(&palette, accent, app))
             .with_child(Expanded::new(1., self.render_list(appearance)).finish())
             .with_child(self.render_footer(&palette, app))
             .finish();
@@ -1083,6 +1222,15 @@ impl TypedActionView for FilesPane {
                     images,
                 });
                 ctx.notify();
+            }
+            FilesAction::Press(item) => {
+                if self.shown_buttons(ctx).contains(item) {
+                    self.handle_action(&item.action(), ctx);
+                }
+            }
+            FilesAction::SearchToggle(toggle) => {
+                let toggle = *toggle;
+                self.search.update(ctx, |bar, ctx| bar.press(toggle, ctx));
             }
             FilesAction::SearchServer => {
                 let query = self.search.as_ref(ctx).query(ctx).trim().to_owned();
