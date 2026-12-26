@@ -87,6 +87,9 @@ pub fn init(app: &mut warpui::AppContext) {
     app.add_singleton_model(|_| unread_mark::UnreadMark::default());
     root_view::init(app);
     channel_view::init(app);
+    channel_pane::init(app);
+    activity_pane::init(app);
+    chats_view::init(app);
     history_pane::init(app);
     edit_history::init(app);
     settings_view::init(app);

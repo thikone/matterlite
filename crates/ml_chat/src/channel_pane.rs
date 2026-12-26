@@ -15,7 +15,9 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use ml_editor::{EditorView, Event as EditorEvent, SingleLineEditorOptions, TextOptions};
+use ml_workspace::keybindings::{self, group};
 use ml_workspace::settings_page::{dropdown_button, dropdown_menu, switch, with_dropdown_menu};
+use ml_workspace::tooltips::{button_tooltip, component_tooltip, shortcut_tooltip, tooltip_button};
 use mm_model::{ChannelId, FileInfo, PostId, TeamId};
 use mm_store::{BookmarkAction, StoreDelta};
 use mm_sync::{ChatMode, Command};
@@ -29,7 +31,9 @@ use warpui::elements::{
     Expanded, Flex, Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Shrinkable, Text,
 };
 use warpui::fonts::{Properties, Weight};
+use warpui::keymap::EditableBinding;
 use warpui::platform::Cursor;
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::ui_components::switch::SwitchStateHandle;
 use warpui::{
     AppContext, Element, Entity, SingletonEntity as _, TypedActionView, View, ViewContext,
@@ -49,6 +53,112 @@ const PADDING: f32 = 16.;
 /// Pinned posts listed (the server returns them all; a channel rarely has more).
 const MAX_PINNED: usize = 200;
 
+/// A button of the Channel page with a shortcut (ReportedIssues.md UI-002); the shortcut does
+/// what a click does while the button is shown.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageButton {
+    Section(Section),
+    Favorite,
+    Mute,
+    CopyLink,
+    Leave,
+    AddLink,
+    AttachFile,
+}
+
+impl PageButton {
+    /// Every button, for the shortcuts.
+    const ALL: [PageButton; 10] = [
+        PageButton::Section(Section::Info),
+        PageButton::Section(Section::Members),
+        PageButton::Section(Section::Pinned),
+        PageButton::Section(Section::Bookmarks),
+        PageButton::Favorite,
+        PageButton::Mute,
+        PageButton::CopyLink,
+        PageButton::Leave,
+        PageButton::AddLink,
+        PageButton::AttachFile,
+    ];
+
+    /// The name of the button's shortcut.
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            PageButton::Section(Section::Info) => "channel_page:show_info",
+            PageButton::Section(Section::Members) => "channel_page:show_members",
+            PageButton::Section(Section::Pinned) => "channel_page:show_pinned",
+            PageButton::Section(Section::Bookmarks) => "channel_page:show_bookmarks",
+            PageButton::Favorite => "channel_page:favorite",
+            PageButton::Mute => "channel_page:mute",
+            PageButton::CopyLink => "channel_page:copy_link",
+            PageButton::Leave => "channel_page:leave",
+            PageButton::AddLink => "channel_page:add_link",
+            PageButton::AttachFile => "channel_page:attach_file",
+        }
+    }
+
+    /// What the shortcut does, for the Shortcuts page and a section tab's tooltip.
+    fn description(self) -> String {
+        match self {
+            PageButton::Section(Section::Info) => "Show the channel's details",
+            PageButton::Section(Section::Members) => "Show the channel's members",
+            PageButton::Section(Section::Pinned) => "Show the channel's pinned messages",
+            PageButton::Section(Section::Bookmarks) => "Show the channel's bookmarks",
+            PageButton::Favorite => "Add the channel to Favorites or remove it",
+            PageButton::Mute => "Mute or unmute the channel",
+            PageButton::CopyLink => "Copy the channel's link",
+            PageButton::Leave => "Leave the channel (asks first)",
+            PageButton::AddLink => "Add a link to the channel's bookmarks",
+            PageButton::AttachFile => "Add a file to the channel's bookmarks",
+        }
+        .to_owned()
+    }
+
+    fn action(self) -> ChannelPaneAction {
+        match self {
+            PageButton::Section(section) => ChannelPaneAction::Show(section),
+            PageButton::Favorite => ChannelPaneAction::ToggleFavorite,
+            PageButton::Mute => ChannelPaneAction::ToggleMute,
+            PageButton::CopyLink => ChannelPaneAction::CopyLink,
+            PageButton::Leave => ChannelPaneAction::Leave,
+            PageButton::AddLink => ChannelPaneAction::AddLink,
+            PageButton::AttachFile => ChannelPaneAction::AttachFile,
+        }
+    }
+
+    /// The button's tooltip: `label`, what a click does, with the shortcut's keys.
+    fn tooltip(self, app: &AppContext, label: &str) -> button::Tooltip {
+        component_tooltip(app, label, Some(self.shortcut()))
+    }
+}
+
+/// The Channel page's shortcuts, without keys (ReportedIssues.md UI-002).
+pub fn init(app: &mut AppContext) {
+    use warpui::keymap::macros::*;
+    app.register_editable_bindings(PageButton::ALL.map(|item| {
+        EditableBinding::new(
+            item.shortcut(),
+            keybindings::described(item.description()),
+            ChannelPaneAction::Press(item),
+        )
+        .with_context_predicate(id!("ChannelPane"))
+        .with_group(group::TOOL_PANEL)
+    }));
+}
+
+/// A form button's tooltip: what a click does.
+fn plain_tooltip(label: &str) -> button::Tooltip {
+    button::Tooltip {
+        params: ui_components::tooltip::Params {
+            label: label.to_owned().into(),
+            options: ui_components::tooltip::Options {
+                keyboard_shortcut: None,
+            },
+        },
+        alignment: button::TooltipAlignment::Center,
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Section {
     Info,
@@ -67,6 +177,8 @@ enum BookmarkForm {
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChannelPaneAction {
     Show(Section),
+    /// A button with a shortcut, clicked or by its keys: what it does, while it is shown.
+    Press(PageButton),
     /// The chat's Sense mode (M9 step 2): its dropdown, and the mode chosen.
     OpenSenseMenu,
     CloseSenseMenu,
@@ -310,6 +422,50 @@ impl ChannelPane {
     }
 
     /// The section shown: Bookmarks falls back to Info when the server isn't licensed.
+    /// The page's buttons with shortcuts shown now: its sections, then the shown section's.
+    pub fn shown_buttons(&self, app: &AppContext) -> Vec<PageButton> {
+        let mut shown = vec![
+            PageButton::Section(Section::Info),
+            PageButton::Section(Section::Members),
+            PageButton::Section(Section::Pinned),
+        ];
+        if self.bookmarks_enabled(app) {
+            shown.push(PageButton::Section(Section::Bookmarks));
+        }
+        let Some(channel) = &self.channel else {
+            return shown;
+        };
+        let Some(store) = Session::as_ref(app)
+            .store()
+            .and_then(|store| store.read().ok())
+        else {
+            return shown;
+        };
+        match self.shown_section(app) {
+            Section::Info => {
+                if channel_info::favorite(&store, channel, self.team.as_ref()).is_some() {
+                    shown.push(PageButton::Favorite);
+                }
+                shown.extend([PageButton::Mute, PageButton::CopyLink]);
+                if channel_info::can_leave(&store, channel) && !self.confirm_leave {
+                    shown.push(PageButton::Leave);
+                }
+            }
+            Section::Bookmarks => {
+                let can_add = store.bookmark_permission(channel, BookmarkAction::Add)
+                    && store
+                        .bookmarks
+                        .get(channel)
+                        .is_none_or(|list| bookmarks::has_room(list));
+                if can_add && self.bookmark_form.is_none() {
+                    shown.extend([PageButton::AddLink, PageButton::AttachFile]);
+                }
+            }
+            Section::Members | Section::Pinned => {}
+        }
+        shown
+    }
+
     fn shown_section(&self, app: &AppContext) -> Section {
         if self.section == Section::Bookmarks && !self.bookmarks_enabled(app) {
             Section::Info
@@ -341,7 +497,10 @@ impl ChannelPane {
                 continue;
             }
             let active = section == shown;
-            let button = Hoverable::new(self.section_mouse_states[index].clone(), move |state| {
+            let item = PageButton::Section(section);
+            let tip = shortcut_tooltip(app, &item.description(), item.shortcut());
+            let state = self.section_mouse_states[index].clone();
+            let button = tooltip_button(state, tip, ButtonTooltipPosition::Below, move |over| {
                 // As wide bold as not, so the tabs don't move when one becomes active.
                 let mut container = Container::new(steady_text(
                     label,
@@ -355,13 +514,13 @@ impl ChannelPane {
                 .with_vertical_padding(6.);
                 if active {
                     container = container.with_border(Border::bottom(2.).with_border_color(accent));
-                } else if state.is_hovered() {
+                } else if over {
                     container = container.with_background_color(fade(text, 0.06));
                 }
                 container.finish()
             })
             .with_cursor(Cursor::PointingHand)
-            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(ChannelPaneAction::Show(section)))
+            .on_click(move |ctx, _, _| ctx.dispatch_typed_action(ChannelPaneAction::Press(item)))
             .finish();
             row.add_child(button);
         }
@@ -377,6 +536,7 @@ impl ChannelPane {
         label: String,
         primary: bool,
         action: ChannelPaneAction,
+        tooltip: button::Tooltip,
         appearance: &Appearance,
     ) -> Box<dyn Element> {
         let theme: &dyn button::Theme = if primary {
@@ -393,6 +553,7 @@ impl ChannelPane {
                     on_click: Some(Box::new(move |ctx, _, _| {
                         ctx.dispatch_typed_action(action.clone())
                     })),
+                    tooltip: Some(tooltip),
                     ..button::Options::default(appearance)
                 },
             },
@@ -558,20 +719,32 @@ impl ChannelPane {
             } else {
                 "Add to Favorites"
             };
+            let tip = if favorite.is_favorite {
+                "Remove the channel from Favorites"
+            } else {
+                "Add the channel to Favorites, at the top of the chat list"
+            };
             actions.add_child(self.button(
                 &self.buttons.favorite,
                 label.to_owned(),
                 false,
-                ChannelPaneAction::ToggleFavorite,
+                ChannelPaneAction::Press(PageButton::Favorite),
+                PageButton::Favorite.tooltip(app, tip),
                 appearance,
             ));
         }
         let muted = channel_info::is_muted(&store, channel);
+        let tip = if muted {
+            "Unmute the channel"
+        } else {
+            "Mute the channel: no notifications from it"
+        };
         actions.add_child(self.button(
             &self.buttons.mute,
             if muted { "Unmute" } else { "Mute" }.to_owned(),
             false,
-            ChannelPaneAction::ToggleMute,
+            ChannelPaneAction::Press(PageButton::Mute),
+            PageButton::Mute.tooltip(app, tip),
             appearance,
         ));
         actions.add_child(
@@ -584,7 +757,8 @@ impl ChannelPane {
                 }
                 .to_owned(),
                 false,
-                ChannelPaneAction::CopyLink,
+                ChannelPaneAction::Press(PageButton::CopyLink),
+                PageButton::CopyLink.tooltip(app, "Copy the channel's link"),
                 appearance,
             ),
         );
@@ -603,6 +777,7 @@ impl ChannelPane {
                             "Cancel".to_owned(),
                             false,
                             ChannelPaneAction::CancelLeave,
+                            component_tooltip(app, "Stay in the channel", None),
                             appearance,
                         ))
                         .with_child(self.button(
@@ -610,6 +785,7 @@ impl ChannelPane {
                             "Leave".to_owned(),
                             true,
                             ChannelPaneAction::ConfirmLeave,
+                            component_tooltip(app, "Leave the channel now", None),
                             appearance,
                         ))
                         .finish(),
@@ -619,7 +795,8 @@ impl ChannelPane {
                     &self.buttons.leave,
                     "Leave channel".to_owned(),
                     false,
-                    ChannelPaneAction::Leave,
+                    ChannelPaneAction::Press(PageButton::Leave),
+                    PageButton::Leave.tooltip(app, "Leave the channel (asks first)"),
                     appearance,
                 ));
             }
@@ -932,14 +1109,16 @@ impl ChannelPane {
                         &self.buttons.add_link,
                         "Add a link".into(),
                         false,
-                        ChannelPaneAction::AddLink,
+                        ChannelPaneAction::Press(PageButton::AddLink),
+                        PageButton::AddLink.tooltip(app, "Add a link to the bookmarks"),
                         appearance,
                     ))
                     .with_child(self.button(
                         &self.buttons.attach,
                         attach.into(),
                         false,
-                        ChannelPaneAction::AttachFile,
+                        ChannelPaneAction::Press(PageButton::AttachFile),
+                        PageButton::AttachFile.tooltip(app, "Add a file to the bookmarks"),
                         appearance,
                     ))
                     .finish(),
@@ -1014,11 +1193,24 @@ impl ChannelPane {
                 .map(|(key, label, action)| {
                     let (font, size, link, text) =
                         (palette.font, palette.size - 2., palette.link, palette.text);
-                    Hoverable::new(self.state(&format!("{}:{key}", row.id)), move |state| {
-                        Text::new_inline(label.clone(), font, size)
-                            .with_color(if state.is_hovered() { text } else { link })
-                            .finish()
-                    })
+                    let tip = match key {
+                        "copy" => "Copy the bookmark's link",
+                        "edit" => "Change the bookmark's name or address",
+                        "up" => "Move the bookmark up",
+                        "down" => "Move the bookmark down",
+                        _ => "Delete the bookmark (asks first)",
+                    };
+                    let tip = button_tooltip(appearance, tip, None);
+                    tooltip_button(
+                        self.state(&format!("{}:{key}", row.id)),
+                        tip,
+                        ButtonTooltipPosition::Above,
+                        move |over| {
+                            Text::new_inline(label.clone(), font, size)
+                                .with_color(if over { text } else { link })
+                                .finish()
+                        },
+                    )
                     .with_cursor(Cursor::PointingHand)
                     .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
                     .finish()
@@ -1126,6 +1318,7 @@ impl ChannelPane {
                         "Delete".into(),
                         true,
                         ChannelPaneAction::ConfirmDeleteBookmark,
+                        plain_tooltip("Delete the bookmark"),
                         appearance,
                     ))
                     .with_child(self.button(
@@ -1133,6 +1326,7 @@ impl ChannelPane {
                         "Cancel".into(),
                         false,
                         ChannelPaneAction::CancelDeleteBookmark,
+                        plain_tooltip("Keep the bookmark"),
                         appearance,
                     ))
                     .finish(),
@@ -1201,6 +1395,7 @@ impl ChannelPane {
                         "Save".into(),
                         true,
                         ChannelPaneAction::SaveBookmark,
+                        plain_tooltip("Save the bookmark"),
                         appearance,
                     ))
                     .with_child(self.button(
@@ -1208,6 +1403,7 @@ impl ChannelPane {
                         "Cancel".into(),
                         false,
                         ChannelPaneAction::CancelBookmarkForm,
+                        plain_tooltip("Close the form without saving"),
                         appearance,
                     ))
                     .finish(),
@@ -1603,6 +1799,11 @@ impl TypedActionView for ChannelPane {
                     session.set_sense_mode(&channel, mode, ctx)
                 });
                 ctx.notify();
+            }
+            ChannelPaneAction::Press(item) => {
+                if self.shown_buttons(ctx).contains(item) {
+                    self.handle_action(&item.action(), ctx);
+                }
             }
             ChannelPaneAction::Show(section) => {
                 self.section = *section;

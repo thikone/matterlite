@@ -23,6 +23,7 @@ serde_json.workspace = true
 serde_yaml.workspace = true
 settings.workspace = true
 settings_value = { workspace = true, features = ["derive"] }
+ui_components.workspace = true
 warp_core.workspace = true
 warpui.workspace = true
 

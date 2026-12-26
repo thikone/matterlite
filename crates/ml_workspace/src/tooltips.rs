@@ -45,6 +45,28 @@ pub fn shortcut_tooltip(app: &AppContext, label: &str, name: &str) -> Box<dyn El
     )
 }
 
+/// The tooltip of a `ui_components` button (which waits for the buttons' delay too): `label`,
+/// with the shortcut `name`'s keys when they are a single keystroke (it shows one).
+pub fn component_tooltip(
+    app: &AppContext,
+    label: &str,
+    name: Option<&str>,
+) -> ui_components::button::Tooltip {
+    let keys = name
+        .and_then(|name| keybindings::keys(app, name))
+        .filter(|keys| keys.len() == 1)
+        .and_then(|keys| keys.into_iter().next());
+    ui_components::button::Tooltip {
+        params: ui_components::tooltip::Params {
+            label: label.to_owned().into(),
+            options: ui_components::tooltip::Options {
+                keyboard_shortcut: keys,
+            },
+        },
+        alignment: ui_components::button::TooltipAlignment::Center,
+    }
+}
+
 /// A button its host draws, with `tooltip` at `position` after the buttons' delay. `draw` gets
 /// whether the pointer is over the button, at once, for its hover look.
 pub fn tooltip_button(

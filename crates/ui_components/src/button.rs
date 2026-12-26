@@ -31,6 +31,10 @@ impl crate::Component for Button {
             params.theme
         };
 
+        // MatterLite: the tooltip waits for the buttons' delay (ReportedIssues.md UI-002), off
+        // when it is `None`; the hover look follows the pointer at once (`State::from`)
+        let delay = warpui_core::ui_components::button::tooltip_delay();
+        let has_tooltip = params.options.tooltip.is_some() && delay.is_some();
         let mut hoverable = Hoverable::new(self.mouse_state.clone(), |mouse_state| {
             let size = params.options.size;
             let is_icon_button = matches!(params.content, Content::Icon(_));
@@ -136,7 +140,8 @@ impl crate::Component for Button {
             }
 
             let mut stack = stack::Stack::new().with_child(button.finish());
-            if mouse_state.is_hovered()
+            if has_tooltip
+                && mouse_state.is_hovered()
                 && let Some(tooltip) = params.options.tooltip
             {
                 stack.add_positioned_overlay_child(
@@ -152,6 +157,9 @@ impl crate::Component for Button {
             stack.finish()
         });
 
+        if has_tooltip && let Some(delay) = delay.filter(|delay| !delay.is_zero()) {
+            hoverable = hoverable.with_hover_in_delay(delay);
+        }
         if !params.options.disabled
             && let Some(on_click) = params.options.on_click
         {
@@ -176,7 +184,8 @@ impl From<&MouseState> for State {
         if mouse_state.is_clicked() {
             return Self::Pressed;
         }
-        if mouse_state.is_hovered() {
+        // MatterLite: where the pointer is now, not the hover after the tooltip's delay
+        if mouse_state.is_mouse_over_element() {
             return Self::Hovered;
         }
         Self::Default

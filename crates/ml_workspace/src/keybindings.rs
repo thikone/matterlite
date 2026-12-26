@@ -45,17 +45,19 @@ pub mod group {
     pub const PANES: &str = "Split panes";
     pub const CHATS: &str = "Chats";
     pub const CHAT: &str = "Chat";
+    pub const TOOL_PANEL: &str = "Tool panel";
     pub const CALENDAR: &str = "Calendar";
     pub const FILE_VIEWER: &str = "File viewer";
     pub const TEXT_EDITING: &str = "Text editing";
 }
 
-pub const GROUPS: [&str; 8] = [
+pub const GROUPS: [&str; 9] = [
     group::WINDOW,
     group::TABS,
     group::PANES,
     group::CHATS,
     group::CHAT,
+    group::TOOL_PANEL,
     group::CALENDAR,
     group::FILE_VIEWER,
     group::TEXT_EDITING,

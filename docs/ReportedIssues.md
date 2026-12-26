@@ -759,6 +759,20 @@ Step 3, the chat (`crates/ml_chat/src/channel_view.rs` unless named):
 - Tests: `the_chat_buttons_have_shortcuts_without_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
 - Not tested: live in the app, and on the Linux VM.
 
+Step 4a, the tool panel and its Chats, Activity and Channel pages (step 4b: History, Files, Search and the search bar's toggles):
+- The other button kind, `ui_components::button::Button` (the Channel page's, later the dialogs'), waits for the delay too and shows its hover look at once (`crates/ui_components/src/button.rs`); `component_tooltip` gives it a tooltip with a shortcut's keys (`crates/ml_workspace/src/tooltips.rs`).
+- The tool panel's tab buttons show their keys as bound now, not a fixed "Alt+N", and its close button its shortcut (`crates/ml_workspace/src/tool_panel.rs`).
+- The Chats page's team button, with more than one team: "Switch to another team", shortcut `chats:team_menu` (`chats_view.rs`).
+- The Activity page's section tabs: what each shows, shortcuts `activity_page:show_*` (`activity_pane.rs`; user decision: page tabs get tooltips and shortcuts).
+- The Channel page (`channel_pane.rs`):
+  - its section tabs, `channel_page:show_*`;
+  - Add to or Remove from Favorites, Mute or Unmute, Copy link, Leave channel, Add a link and Attach a file, `channel_page:*`; `ChannelPane::shown_buttons` decides when their shortcuts act, as the file view's header does;
+  - the form buttons (Leave or Cancel, Save or Cancel, Delete or Cancel) and a bookmark's Copy, Edit, ↑, ↓ and Delete get tooltips only (user decisions).
+- A new Tool panel group on the Shortcuts page holds the pages' shortcuts, without keys; they act while the page has the keyboard.
+- The rows and cards of the pages (chats, threads, members, pinned messages, bookmarks themselves, category headers) aren't buttons and are unchanged.
+- Tests: `the_tool_panel_pages_buttons_have_shortcuts_without_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts, and the groups come in the page's order.
+- Not tested: live in the app (the Channel page's guards included), and on the Linux VM.
+
 ### Verification
 Pending.
 

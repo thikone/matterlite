@@ -51,6 +51,9 @@ fn register_all(app: &mut App) {
     app.update(ml_workspace::init);
     app.update(crate::root_view::init);
     app.update(crate::channel_view::init);
+    app.update(crate::channel_pane::init);
+    app.update(crate::activity_pane::init);
+    app.update(crate::chats_view::init);
     app.update(crate::history_pane::init);
     app.update(crate::edit_history::init);
     app.update(crate::settings_view::init);
@@ -201,6 +204,40 @@ fn the_chat_buttons_have_shortcuts_without_keys() {
                 assert_eq!(shortcut.group, group::CHAT);
                 assert_eq!(shortcut.default_keys, None, "{name}");
             }
+        });
+    });
+}
+
+#[test]
+fn the_tool_panel_pages_buttons_have_shortcuts_without_keys() {
+    // ReportedIssues.md UI-002 step 4a
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            let find = |name: &str| {
+                list.iter()
+                    .find(|shortcut| shortcut.name == name)
+                    .unwrap_or_else(|| panic!("{name}"))
+                    .clone()
+            };
+            for name in [
+                "channel_page:show_info",
+                "channel_page:show_bookmarks",
+                "channel_page:favorite",
+                "channel_page:mute",
+                "channel_page:copy_link",
+                "channel_page:leave",
+                "channel_page:add_link",
+                "channel_page:attach_file",
+                "activity_page:show_threads",
+                "activity_page:show_scheduled",
+            ] {
+                let shortcut = find(name);
+                assert_eq!(shortcut.group, group::TOOL_PANEL, "{name}");
+                assert_eq!(shortcut.default_keys, None, "{name}");
+            }
+            assert_eq!(find("chats:team_menu").group, group::CHATS);
         });
     });
 }

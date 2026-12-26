@@ -7,6 +7,7 @@
 use std::rc::Rc;
 
 use ml_themes::ChatColors;
+use ml_workspace::tooltips::{shortcut_tooltip, tooltip_button};
 use ml_workspace::{SearchBarEvent, SearchBarOptions, SearchBarView};
 use mm_model::{CategoryId, ChannelId, TeamId};
 use mm_store::StoreDelta;
@@ -25,6 +26,7 @@ use warpui::elements::{
 };
 use warpui::fonts::{FamilyId, Properties, Weight};
 use warpui::platform::Cursor;
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::{
     AppContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView, View,
     ViewContext, ViewHandle,
@@ -32,6 +34,21 @@ use warpui::{
 
 use crate::chats::{self, ChannelIcon, ChannelRow, Presence, Row, TeamEntry};
 use crate::session::{Session, SessionEvent};
+
+/// The shortcut of the team button: opens the team menu (ReportedIssues.md UI-002).
+const TEAM_MENU: &str = "chats:team_menu";
+
+/// The Chats page's shortcuts.
+pub fn init(app: &mut AppContext) {
+    use warpui::keymap::macros::*;
+    app.register_editable_bindings([warpui::keymap::EditableBinding::new(
+        TEAM_MENU,
+        ml_workspace::keybindings::described("Open the team menu, to switch teams"),
+        ChatsAction::ToggleTeamMenu,
+    )
+    .with_context_predicate(id!("ChatsView"))
+    .with_group(ml_workspace::keybindings::group::CHATS)]);
+}
 
 const ROW_HEIGHT: f32 = 28.;
 const TEAM_HEADER_HEIGHT: f32 = 40.;
@@ -281,13 +298,14 @@ impl ChatsView {
             .map_or_else(|| "No team".to_owned(), |team| team.name.clone())
     }
 
-    fn render_team_header(&self, chat: &ChatColors, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_team_header(&self, chat: &ChatColors, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
         let font = appearance.ui_font_family();
         let others = chats::other_teams_unread(&self.teams, self.team.as_ref());
         let name = self.team_name();
         let chat = *chat;
         let several = self.teams.len() > 1;
-        let button = Hoverable::new(self.team_button_mouse_state.clone(), move |state| {
+        let draw = move |over: bool| {
             let mut row = Flex::row()
                 .with_cross_axis_alignment(CrossAxisAlignment::Center)
                 .with_child(
@@ -311,11 +329,19 @@ impl ChatsView {
                 .with_horizontal_padding(6.)
                 .with_vertical_padding(4.)
                 .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
-            if state.is_hovered() && several {
+            if over && several {
                 container = container.with_background_color(fade(chat.sidebar_header_text, 0.12));
             }
             container.finish()
-        })
+        };
+        let state = self.team_button_mouse_state.clone();
+        // a button only with more teams; no tooltip over its open menu (ReportedIssues.md UI-002)
+        let button = if several && !self.team_menu_open {
+            let tip = shortcut_tooltip(app, "Switch to another team", TEAM_MENU);
+            tooltip_button(state, tip, ButtonTooltipPosition::Below, draw)
+        } else {
+            Hoverable::new(state, move |state| draw(state.is_mouse_over_element()))
+        }
         .with_cursor(Cursor::PointingHand)
         .on_click(|ctx, _, _| ctx.dispatch_typed_action(ChatsAction::ToggleTeamMenu))
         .finish();
@@ -683,7 +709,7 @@ impl View for ChatsView {
         let column = Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(self.render_team_header(&chat, appearance))
+            .with_child(self.render_team_header(&chat, app))
             .with_child(filter)
             .with_child(Shrinkable::new(1., self.render_list(appearance)).finish());
         let content = Container::new(column.finish())

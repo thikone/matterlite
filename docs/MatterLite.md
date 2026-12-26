@@ -1193,7 +1193,8 @@ A button shows what a click does and its shortcut once the pointer has rested on
 The button's hover look shows at once; other tooltips, such as the tabs' after 700 ms, keep their own timing.
 WarpUI's `Button` waits for the delay itself, and `ml_workspace::tooltips::tooltip_button` does the same for a button its view draws.
 Each button's action is a shortcut on Settings › Keyboard shortcuts, without keys unless one is known (Ctrl/Cmd+U for Attach files).
-The buttons get them area by area (ReportedIssues.md, Plan); done so far: the composer, the file viewer and the chat.
+The buttons get them area by area (ReportedIssues.md, Plan); done so far: the composer, the file viewer, the chat, and of the tool panel its tab and close buttons and the Chats, Activity and Channel pages.
+The pages' shortcuts are in a Tool panel group and act while the page has the keyboard.
 A message's own buttons (the post toolbar, quick reactions, the `+` chip) have tooltips; their shortcuts come with message selection (ReportedIssues.md CHAT-004).
 Buttons Esc does the same as (closing a thread, the edit history, the panel) show Esc.
 Reaction chips and "(edited)" keep their immediate tooltips (who reacted, when), and links (Load, Retry, Delete) have none.

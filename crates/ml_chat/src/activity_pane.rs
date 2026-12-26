@@ -27,6 +27,9 @@ use warpui::{
     ViewContext,
 };
 
+use ml_workspace::tooltips::{shortcut_tooltip, tooltip_button};
+use warpui::ui_components::button::ButtonTooltipPosition;
+
 use crate::chats_view::fade;
 use crate::clip_width::ClipWidth;
 use crate::message::{MessageRenderer, Palette, Target};
@@ -54,6 +57,44 @@ const SECTIONS: [(Section, &str); 5] = [
     (Section::Drafts, "Drafts"),
     (Section::Scheduled, "Scheduled"),
 ];
+
+impl Section {
+    /// The name of the shortcut that shows the section (ReportedIssues.md UI-002).
+    pub fn shortcut(self) -> &'static str {
+        match self {
+            Section::Threads => "activity_page:show_threads",
+            Section::Mentions => "activity_page:show_mentions",
+            Section::Saved => "activity_page:show_saved",
+            Section::Drafts => "activity_page:show_drafts",
+            Section::Scheduled => "activity_page:show_scheduled",
+        }
+    }
+
+    /// What the section's tab shows, for its tooltip and the Shortcuts page.
+    fn description(self) -> &'static str {
+        match self {
+            Section::Threads => "Show the threads you follow",
+            Section::Mentions => "Show the messages that mention you",
+            Section::Saved => "Show your saved messages",
+            Section::Drafts => "Show your drafts",
+            Section::Scheduled => "Show your scheduled messages",
+        }
+    }
+}
+
+/// The Activity page's shortcuts, without keys: one per section.
+pub fn init(app: &mut AppContext) {
+    use warpui::keymap::macros::*;
+    app.register_editable_bindings(SECTIONS.map(|(section, _)| {
+        warpui::keymap::EditableBinding::new(
+            section.shortcut(),
+            ml_workspace::keybindings::described(section.description()),
+            ActivityAction::Show(section),
+        )
+        .with_context_predicate(id!("ActivityPane"))
+        .with_group(ml_workspace::keybindings::group::TOOL_PANEL)
+    }));
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ActivityAction {
@@ -173,7 +214,8 @@ impl ActivityPane {
         self.row_states.borrow_mut().entry(key).or_default().clone()
     }
 
-    fn render_sections(&self, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_sections(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let text = theme.main_text_color(theme.background()).into_solid();
         let font = appearance.ui_font_family();
@@ -182,7 +224,9 @@ impl ActivityPane {
         let mut row = Flex::row().with_spacing(2.);
         for (index, (section, label)) in SECTIONS.into_iter().enumerate() {
             let active = section == self.section;
-            let button = Hoverable::new(self.section_states[index].clone(), move |state| {
+            let tip = shortcut_tooltip(app, section.description(), section.shortcut());
+            let state = self.section_states[index].clone();
+            let button = tooltip_button(state, tip, ButtonTooltipPosition::Below, move |over| {
                 // As wide bold as not, so the tabs don't move when one becomes active.
                 let mut container = Container::new(steady_text(
                     label,
@@ -196,7 +240,7 @@ impl ActivityPane {
                 .with_vertical_padding(6.);
                 if active {
                     container = container.with_border(Border::bottom(2.).with_border_color(accent));
-                } else if state.is_hovered() {
+                } else if over {
                     container = container.with_background_color(fade(text, 0.06));
                 }
                 container.finish()
@@ -700,7 +744,7 @@ impl View for ActivityPane {
         Flex::column()
             .with_main_axis_size(MainAxisSize::Max)
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_child(self.render_sections(appearance))
+            .with_child(self.render_sections(app))
             .with_child(Shrinkable::new(1., scrollable).finish())
             .finish()
     }

@@ -5359,6 +5359,7 @@ dependencies = [
  "settings",
  "settings_value",
  "tempfile",
+ "ui_components",
  "warp_core",
  "warpui",
  "warpui_extras",

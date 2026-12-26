@@ -348,8 +348,9 @@ impl ToolPanel {
         &self,
         tab: ToolPanelTab,
         mouse_state: MouseStateHandle,
-        appearance: &Appearance,
+        app: &AppContext,
     ) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
         let active = tab == self.active_tab;
         let icon_color = if active {
@@ -357,11 +358,12 @@ impl ToolPanel {
         } else {
             theme.sub_text_color(theme.background())
         };
-        let tooltip = appearance
-            .ui_builder()
-            .tool_tip_with_sublabel(tab.title().to_string(), format!("Alt+{}", tab.number()))
-            .build()
-            .finish();
+        // the keys as bound now (ReportedIssues.md UI-002)
+        let tooltip = crate::tooltips::shortcut_tooltip(
+            app,
+            &format!("Show or hide the {} panel", tab.title()),
+            tab.binding_name(),
+        );
         let size = |styles: UiComponentStyles| UiComponentStyles {
             height: Some(TOOLBELT_BUTTON_SIZE),
             width: Some(TOOLBELT_BUTTON_SIZE),
@@ -441,13 +443,14 @@ impl ToolPanel {
         stack.finish()
     }
 
-    fn render_close_button(&self, appearance: &Appearance) -> Box<dyn Element> {
+    fn render_close_button(&self, app: &AppContext) -> Box<dyn Element> {
+        let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
-        let tooltip = appearance
-            .ui_builder()
-            .tool_tip("Close panel".to_string())
-            .build()
-            .finish();
+        let tooltip = crate::tooltips::shortcut_tooltip(
+            app,
+            "Close the tool panel",
+            crate::keybindings::TOOL_PANEL,
+        );
         icon_button_with_color(
             appearance,
             Icon::X,
@@ -545,15 +548,16 @@ impl View for ToolPanel {
     fn render(&self, app: &AppContext) -> Box<dyn Element> {
         let appearance = Appearance::as_ref(app);
 
-        let toolbelt =
-            Flex::row()
-                .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                .with_spacing(4.)
-                .with_main_axis_size(MainAxisSize::Min)
-                .with_children(self.button_mouse_states.iter().map(|(tab, state)| {
-                    self.render_toolbelt_button(*tab, state.clone(), appearance)
-                }))
-                .finish();
+        let toolbelt = Flex::row()
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_spacing(4.)
+            .with_main_axis_size(MainAxisSize::Min)
+            .with_children(
+                self.button_mouse_states
+                    .iter()
+                    .map(|(tab, state)| self.render_toolbelt_button(*tab, state.clone(), app)),
+            )
+            .finish();
 
         let header = Container::new(
             ConstrainedBox::new(
@@ -566,7 +570,7 @@ impl View for ToolPanel {
                         Flex::row()
                             .with_cross_axis_alignment(CrossAxisAlignment::Center)
                             .with_spacing(2.)
-                            .with_child(self.render_close_button(appearance))
+                            .with_child(self.render_close_button(app))
                             .finish(),
                     )
                     .finish(),
