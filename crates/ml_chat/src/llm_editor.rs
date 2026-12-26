@@ -171,6 +171,18 @@ impl LlmEditor {
                 content: button::Content::Label(label.to_owned().into()),
                 theme,
                 options: button::Options {
+                    // what a click does and its key (ReportedIssues.md UI-002)
+                    tooltip: match action {
+                        LlmEditorAction::Cancel => Some(
+                            button::Tooltip::plain("Close without saving")
+                                .with_keys(warpui::keymap::Keystroke::parse("escape").ok()),
+                        ),
+                        LlmEditorAction::Save => Some(
+                            button::Tooltip::plain("Save the language model's setup")
+                                .with_keys(warpui::keymap::Keystroke::parse("enter").ok()),
+                        ),
+                        _ => None,
+                    },
                     on_click: Some(Box::new(move |ctx, _, _| ctx.dispatch_typed_action(action))),
                     ..button::Options::default(appearance)
                 },

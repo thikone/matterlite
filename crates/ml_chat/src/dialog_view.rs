@@ -588,6 +588,11 @@ impl View for InteractiveDialog {
                         on_click: Some(Box::new(|ctx, _, _| {
                             ctx.dispatch_typed_action(DialogAction::Cancel)
                         })),
+                        // ReportedIssues.md UI-002
+                        tooltip: Some(
+                            button::Tooltip::plain("Close the dialog without sending it")
+                                .with_keys(warpui::keymap::Keystroke::parse("escape").ok()),
+                        ),
                         ..button::Options::default(appearance)
                     },
                 },
@@ -602,6 +607,10 @@ impl View for InteractiveDialog {
                         on_click: Some(Box::new(|ctx, _, _| {
                             ctx.dispatch_typed_action(DialogAction::Submit)
                         })),
+                        tooltip: Some(
+                            button::Tooltip::plain("Send the answers to the integration")
+                                .with_keys(warpui::keymap::Keystroke::parse("enter").ok()),
+                        ),
                         ..button::Options::default(appearance)
                     },
                 },

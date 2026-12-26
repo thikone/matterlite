@@ -589,6 +589,7 @@ impl LoginView {
                 theme,
                 options: button::Options {
                     disabled: self.busy,
+                    tooltip: Some(login_tooltip(&action, label)),
                     on_click: Some(Box::new(move |ctx, _, _| {
                         ctx.dispatch_typed_action(action.clone())
                     })),
@@ -646,6 +647,10 @@ impl LoginView {
                     theme: &button::themes::Secondary,
                     options: button::Options {
                         disabled: self.busy,
+                        tooltip: Some(button::Tooltip::plain(&format!(
+                            "Sign in with {} in the browser",
+                            provider.label
+                        ))),
                         on_click: Some(Box::new(move |ctx, _, _| {
                             ctx.dispatch_typed_action(LoginAction::Sso(index))
                         })),
@@ -663,6 +668,9 @@ impl LoginView {
                         theme: &button::themes::Naked,
                         options: button::Options {
                             disabled: self.busy,
+                            tooltip: Some(button::Tooltip::plain(
+                                "Sign in with a personal access token instead",
+                            )),
                             size: button::Size::Small,
                             on_click: Some(Box::new(|ctx, _, _| {
                                 ctx.dispatch_typed_action(LoginAction::UseToken)
@@ -942,6 +950,9 @@ impl LoginView {
                     theme: &button::themes::Naked,
                     options: button::Options {
                         disabled: self.busy,
+                        tooltip: Some(button::Tooltip::plain(
+                            "Delete the account's data on this computer (asks first)",
+                        )),
                         size: button::Size::Small,
                         on_click: Some(Box::new(move |ctx, _, _| {
                             ctx.dispatch_typed_action(LoginAction::AskDeleteAccount(index))
@@ -1022,6 +1033,7 @@ impl LoginView {
                 theme: &button::themes::Naked,
                 options: button::Options {
                     size: button::Size::Small,
+                    tooltip: Some(button::Tooltip::plain("Close the notice")),
                     on_click: Some(Box::new(|ctx, _, _| {
                         ctx.dispatch_typed_action(LoginAction::DismissNotice)
                     })),
@@ -1091,6 +1103,32 @@ fn now_ms() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as i64)
+}
+
+/// A sign-in button's tooltip (ReportedIssues.md UI-002): what a click does, and Enter or Esc
+/// when the fields take them for it.
+fn login_tooltip(action: &LoginAction, label: &str) -> button::Tooltip {
+    let key = |name: &str| warpui::keymap::Keystroke::parse(name).ok();
+    match action {
+        LoginAction::CancelAdding => {
+            button::Tooltip::plain("Stop adding an account").with_keys(key("escape"))
+        }
+        LoginAction::Back => button::Tooltip::plain("Go back a step").with_keys(key("escape")),
+        LoginAction::Continue => button::Tooltip::plain("Check the server and go on to signing in")
+            .with_keys(key("enter")),
+        LoginAction::LogIn if label == "Verify" => {
+            button::Tooltip::plain("Check the code and sign in").with_keys(key("enter"))
+        }
+        LoginAction::LogIn => button::Tooltip::plain("Sign in").with_keys(key("enter")),
+        LoginAction::OpenBrowser => {
+            button::Tooltip::plain("Open the server's sign-in page in the browser again")
+        }
+        LoginAction::CancelDelete => button::Tooltip::plain("Keep the account"),
+        LoginAction::ConfirmDelete => {
+            button::Tooltip::plain("Delete the account's data on this computer")
+        }
+        _ => button::Tooltip::plain(label),
+    }
 }
 
 impl Entity for LoginView {
@@ -1243,3 +1281,7 @@ impl TypedActionView for LoginView {
 fn delete_account(dir: PathBuf, ctx: &mut ViewContext<LoginView>) {
     Session::handle(ctx).update(ctx, |session, ctx| session.delete_account(&dir, ctx));
 }
+
+#[cfg(test)]
+#[path = "login_view_tests.rs"]
+mod tests;

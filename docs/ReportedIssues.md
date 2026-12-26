@@ -816,6 +816,15 @@ Step 6, Settings and the theme dialogs, tooltips only (user decisions: no new sh
 - Tests: none new (text only); the existing ones pass.
 - Not tested: live in the app, and on the Linux VM.
 
+Step 7, dialogs and sign-in, tooltips only (their buttons are form buttons, as decided for the pages' forms), with Esc or Enter where the dialog takes them:
+- The window's dialogs (`root_view.rs`, `dialog_tooltip`): log out with or without the local data, pause or resume sync, the server change's two answers, discard edits, delete a theme or a message, open an executable, restore a version, a notice's OK; Cancel shows Esc.
+- The dialogs' close button (`crates/ui_components/src/dialog.rs`): "Close", with the dialog's Esc.
+- The sign-in screen (`login_view.rs`, `login_tooltip`): Continue and Log in (or Verify) with Enter, Back and Cancel with Esc, Open the browser again, the SSO providers' buttons, Use an access token, an account's Delete… and the confirmation's Delete and Cancel, a notice's close.
+- The account form (`account_form.rs`), an integration's dialog (`dialog_view.rs`), the label editor (`label_editor.rs`) and the language model's setup (`llm_editor.rs`): Cancel with Esc and the confirming button with Enter.
+- Their fields, choices and checkboxes are form controls, unchanged.
+- Tests: `sign_in_tooltips_say_what_a_click_does_and_the_fields_keys` (`crates/ml_chat/src/login_view_tests.rs`).
+- Not tested: live in the app, and on the Linux VM.
+
 ### Verification
 Pending.
 

@@ -119,6 +119,11 @@ impl Component for Dialog {
                     options: button::Options {
                         keystroke: options.dismiss_keystroke.clone(),
                         on_click: Some(Box::new(move |ctx, app, _| on_dismiss(ctx, app))),
+                        // MatterLite: what a click does, with the keys (ReportedIssues.md UI-002)
+                        tooltip: Some(
+                            button::Tooltip::plain("Close")
+                                .with_keys(options.dismiss_keystroke.clone()),
+                        ),
                         ..button::Options::default(appearance)
                     },
                 },

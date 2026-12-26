@@ -3596,6 +3596,12 @@ impl RootView {
         } else {
             &button::themes::Secondary
         };
+        // what a click does (ReportedIssues.md UI-002); Esc closes the dialog, as Cancel
+        let tooltip = button::Tooltip::plain(dialog_tooltip(&action)).with_keys(
+            matches!(action, RootAction::CloseDialog)
+                .then(|| warpui::keymap::Keystroke::parse("escape").ok())
+                .flatten(),
+        );
         button.render(
             appearance,
             button::Params {
@@ -3604,6 +3610,7 @@ impl RootView {
                 options: button::Options {
                     disabled,
                     on_click: Some(Box::new(move |ctx, _, _| ctx.dispatch_typed_action(action))),
+                    tooltip: Some(tooltip),
                     ..button::Options::default(appearance)
                 },
             },
@@ -3693,6 +3700,34 @@ fn account_entry(active: &Active, shown: Option<&str>) -> ml_workspace::AccountE
 }
 
 /// The account button: initials and a connection dot.
+/// What a click on a dialog's button does, for its tooltip.
+fn dialog_tooltip(action: &RootAction) -> &'static str {
+    match action {
+        RootAction::CloseDialog => "Close without doing anything",
+        RootAction::LogOut { delete_data: true } => {
+            "Sign out and delete the account's messages and files on this computer"
+        }
+        RootAction::LogOut { .. } => {
+            "Sign out; this computer keeps the account's messages and files"
+        }
+        RootAction::ResolveServerChange(ServerChange::KeepCache) => {
+            "Keep the messages saved on this computer and go on syncing"
+        }
+        RootAction::ResolveServerChange(_) => {
+            "Put the saved messages aside and sync the server from the start"
+        }
+        RootAction::DismissNotice => "Close the notice",
+        RootAction::DiscardAndClose => "Drop the changes and close the file",
+        RootAction::DeleteTheme => "Delete the theme's file",
+        RootAction::OpenFile => "Open the file with its app",
+        RootAction::DeletePost => "Delete the message on the server",
+        RootAction::RestoreVersion => "Make this version the message's text again",
+        RootAction::PauseSync => "Stop syncing until you resume it",
+        RootAction::ResumeSync => "Sync again",
+        _ => "",
+    }
+}
+
 fn account_badge(active: &Active, session: &Session) -> AccountBadge {
     use ml_workspace::AccountMark;
     let user = &active.user;

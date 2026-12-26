@@ -186,6 +186,15 @@ impl AccountForm {
                 theme,
                 options: button::Options {
                     on_click: Some(Box::new(move |ctx, _, _| ctx.dispatch_typed_action(action))),
+                    // what a click does and its key (ReportedIssues.md UI-002)
+                    tooltip: Some(match action {
+                        AccountFormAction::Cancel => {
+                            button::Tooltip::plain("Close without changing anything")
+                                .with_keys(warpui::keymap::Keystroke::parse("escape").ok())
+                        }
+                        AccountFormAction::Submit => button::Tooltip::plain(self.action)
+                            .with_keys(warpui::keymap::Keystroke::parse("enter").ok()),
+                    }),
                     ..button::Options::default(appearance)
                 },
             },

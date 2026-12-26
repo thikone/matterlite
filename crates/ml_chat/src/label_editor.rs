@@ -472,6 +472,18 @@ impl LabelEditor {
                 content: button::Content::Label(label.to_owned().into()),
                 theme,
                 options: button::Options {
+                    // what a click does and its key (ReportedIssues.md UI-002)
+                    tooltip: match action {
+                        LabelEditorAction::Cancel => Some(
+                            button::Tooltip::plain("Close without saving")
+                                .with_keys(warpui::keymap::Keystroke::parse("escape").ok()),
+                        ),
+                        LabelEditorAction::Save => Some(
+                            button::Tooltip::plain("Save the labels")
+                                .with_keys(warpui::keymap::Keystroke::parse("enter").ok()),
+                        ),
+                        _ => None,
+                    },
                     on_click: Some(Box::new(move |ctx, _, _| {
                         ctx.dispatch_typed_action(action.clone())
                     })),
