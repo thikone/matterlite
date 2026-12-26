@@ -349,3 +349,33 @@ fn the_tab_bar_and_window_buttons_have_shortcuts_without_keys() {
         });
     });
 }
+
+#[test]
+fn every_calendar_level_has_a_shortcut_week_on_ctrl_0() {
+    // ReportedIssues.md UI-002 step 8: the level buttons' shortcuts
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            let find = |name: &str| {
+                list.iter()
+                    .find(|shortcut| shortcut.name == name)
+                    .unwrap_or_else(|| panic!("{name}"))
+                    .clone()
+            };
+            assert_eq!(
+                find("calendar:week_level").default_keys,
+                Some(keys("cmdorctrl-0"))
+            );
+            for name in [
+                "calendar:month_level",
+                "calendar:year_level",
+                "calendar:all_level",
+            ] {
+                let shortcut = find(name);
+                assert_eq!(shortcut.group, group::CALENDAR, "{name}");
+                assert_eq!(shortcut.default_keys, None, "{name}");
+            }
+        });
+    });
+}

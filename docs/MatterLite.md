@@ -1193,7 +1193,8 @@ A button shows what a click does and its shortcut once the pointer has rested on
 The button's hover look shows at once; other tooltips, such as the tabs' after 700 ms, keep their own timing.
 WarpUI's `Button` waits for the delay itself, and `ml_workspace::tooltips::tooltip_button` does the same for a button its view draws.
 Each button's action is a shortcut on Settings › Keyboard shortcuts, without keys unless one is known (Ctrl/Cmd+U for Attach files).
-The buttons get them area by area (ReportedIssues.md, Plan); done so far: the composer, the file viewer, the chat, the tab bar and the window buttons, Settings, the theme dialogs, the dialogs and sign-in (tooltips only), and of the tool panel its tab and close buttons, the search bar's toggles and the Chats, Activity, Channel, History, Files and Search pages.
+Every area has them (ReportedIssues.md UI-002, built area by area): the composer, the file viewer, the chat, the tool panel and its pages, the search bar's toggles, the tab bar and the window buttons, the Calendar's level buttons and the image viewer; Settings, the theme dialogs, the dialogs and sign-in have tooltips only.
+The Calendar's days and MapWrap's segments are drawn cells with their own tooltips, not buttons.
 The account button shows its status at once and, after the delay, what a click does; a tab's close button shows Ctrl/Cmd+W on the active tab only; the window's Close shows Alt+F4 on Windows.
 The search bar's Regex and Case-sensitive toggles are on Alt+R and Alt+C (Cmd+Alt+R and Cmd+Alt+C on macOS), as in VS Code's find bar; a page's toggle shortcuts work anywhere on the page.
 The pages' shortcuts are in a Tool panel group and act while the page has the keyboard.

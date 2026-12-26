@@ -142,6 +142,11 @@ impl Component for Lightbox {
                     on_click: Some(Box::new(move |ctx, app, _| {
                         on_dismiss_for_button(ctx, app);
                     })),
+                    // MatterLite: what a click does, with the keys (ReportedIssues.md UI-002)
+                    tooltip: Some(
+                        button::Tooltip::plain("Close the image")
+                            .with_keys(params.options.dismiss_keystroke.clone()),
+                    ),
                     keystroke: params.options.dismiss_keystroke,
                     ..button::Options::default(appearance)
                 },
@@ -238,6 +243,10 @@ impl Component for Lightbox {
                             on_click: Some(Box::new(move |ctx, app, _| {
                                 on_nav(NavigationDirection::Previous, ctx, app);
                             })),
+                            tooltip: Some(
+                                button::Tooltip::plain("Previous image")
+                                    .with_keys(Keystroke::parse("left").ok()),
+                            ),
                             ..button::Options::default(appearance)
                         },
                     },
@@ -266,6 +275,10 @@ impl Component for Lightbox {
                             on_click: Some(Box::new(move |ctx, app, _| {
                                 on_nav(NavigationDirection::Next, ctx, app);
                             })),
+                            tooltip: Some(
+                                button::Tooltip::plain("Next image")
+                                    .with_keys(Keystroke::parse("right").ok()),
+                            ),
                             ..button::Options::default(appearance)
                         },
                     },

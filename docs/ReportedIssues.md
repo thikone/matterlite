@@ -691,7 +691,7 @@ Pending.
 ## UI-002: Buttons have no tooltips with their shortcuts
 
 - Reported: 2026-12-24
-- Status: In progress
+- Status: Fixed
 
 ### Description
 Buttons should have tooltips with short description and assosiated keyboard shortcut if exists - like action buttons when editing a file or snippet.txt.
@@ -824,6 +824,17 @@ Step 7, dialogs and sign-in, tooltips only (their buttons are form buttons, as d
 - Their fields, choices and checkboxes are form controls, unchanged.
 - Tests: `sign_in_tooltips_say_what_a_click_does_and_the_fields_keys` (`crates/ml_chat/src/login_view_tests.rs`).
 - Not tested: live in the app, and on the Linux VM.
+
+Step 8, the Calendar, MapWrap and the image viewer:
+- The Calendar's level buttons in History's toolbar (Week, Month, Year, All, `history_pane.rs`): what each shows, with the keys; Week keeps `calendar:week_level` on Ctrl/Cmd+0, and `calendar:month_level`, `calendar:year_level` and `calendar:all_level` are new, without keys, while the Calendar is shown.
+- The image viewer (`crates/ui_components/src/lightbox.rs`): Close the image (Esc), Previous image (←) and Next image (→).
+- The Calendar's days and MapWrap's segments and gaps are drawn cells with their own tooltips (what is there, when the pointer rests), not buttons, and are unchanged.
+- Tests: `every_calendar_level_has_a_shortcut_week_on_ctrl_0` (`crates/ml_chat/src/settings_shortcuts_tests.rs`).
+- Not tested: live in the app, and on the Linux VM.
+
+Left for later:
+- A message's own buttons (the post toolbar, quick reactions, the `+` chip) get their shortcuts with CHAT-004, for the selected message (step 3).
+- The file viewer's find bar has the delayed tooltips but no Regex and Case keys (step 4b).
 
 ### Verification
 Pending.

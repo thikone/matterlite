@@ -2033,7 +2033,7 @@ impl HistoryPane {
         let font = palette.font;
         let size = palette.size - 2.;
         let (text, muted) = (palette.text, palette.muted);
-        // `item`: the button's shortcut and tooltip, if it has them (not the Calendar's levels yet)
+        // the page's buttons and the Calendar's levels have a shortcut and a tooltip
         let button = |state: &MouseStateHandle, label: String, on: bool, action: HistoryAction| {
             let item = HistoryButton::ALL
                 .into_iter()
@@ -2063,22 +2063,21 @@ impl HistoryPane {
                 }
                 container.finish()
             };
-            let (hoverable, action) = match item {
-                Some(item) => (
-                    tooltip_button(
-                        state.clone(),
-                        item.tooltip(app),
-                        ButtonTooltipPosition::Below,
-                        draw,
-                    ),
-                    HistoryAction::Press(item),
-                ),
-                None => (
-                    Hoverable::new(state.clone(), move |mouse| {
-                        draw(mouse.is_mouse_over_element())
-                    }),
-                    action,
-                ),
+            let tip = match (item, &action) {
+                (Some(item), _) => Some(item.tooltip(app)),
+                (None, HistoryAction::SetLevel(level)) => Some(shortcut_tooltip(
+                    app,
+                    level_description(*level),
+                    level_shortcut(*level),
+                )),
+                _ => None,
+            };
+            let action = item.map_or(action, HistoryAction::Press);
+            let hoverable = match tip {
+                Some(tip) => tooltip_button(state.clone(), tip, ButtonTooltipPosition::Below, draw),
+                None => Hoverable::new(state.clone(), move |mouse| {
+                    draw(mouse.is_mouse_over_element())
+                }),
             };
             hoverable
                 .with_cursor(Cursor::PointingHand)
@@ -2592,6 +2591,26 @@ fn level_key(channel: &ChannelId) -> String {
 }
 
 /// The Calendar's keys (MatterLite-Calendar.md §14), while it is shown.
+/// The name of the shortcut of a Calendar level's button (ReportedIssues.md UI-002).
+fn level_shortcut(level: Level) -> &'static str {
+    match level {
+        Level::Week => "calendar:week_level",
+        Level::Month => "calendar:month_level",
+        Level::Year => "calendar:year_level",
+        Level::All => "calendar:all_level",
+    }
+}
+
+/// What a Calendar level's button shows, for its tooltip and the Shortcuts page.
+fn level_description(level: Level) -> &'static str {
+    match level {
+        Level::Week => "Show the Calendar's days week by week",
+        Level::Month => "Show the Calendar month by month",
+        Level::Year => "Show the Calendar year by year",
+        Level::All => "Show the Calendar's whole history",
+    }
+}
+
 pub(crate) fn init(app: &mut AppContext) {
     use ml_workspace::keybindings::{self, group};
     use warpui::keymap::macros::*;
@@ -2678,7 +2697,7 @@ pub(crate) fn init(app: &mut AppContext) {
             "cmdorctrl--",
         ),
         binding(
-            "calendar:week_level",
+            level_shortcut(Level::Week),
             "Calendar week level",
             HistoryAction::SetLevel(Level::Week),
             "cmdorctrl-0",
@@ -2704,6 +2723,16 @@ pub(crate) fn init(app: &mut AppContext) {
         .with_group(group::CALENDAR)
         .with_key_binding("cmdorctrl-shift-G"),
     ]);
+    // the other levels' buttons, without keys (ReportedIssues.md UI-002)
+    app.register_editable_bindings([Level::Month, Level::Year, Level::All].map(|level| {
+        EditableBinding::new(
+            level_shortcut(level),
+            keybindings::described(level_description(level)),
+            HistoryAction::SetLevel(level),
+        )
+        .with_context_predicate(calendar())
+        .with_group(group::CALENDAR)
+    }));
     app.register_fixed_bindings([FixedBinding::new(
         "escape",
         HistoryAction::ClearRange,
