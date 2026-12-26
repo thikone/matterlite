@@ -810,6 +810,8 @@ pub enum EditorAction {
     /// Markdown formatting of the selection (ReportedIssues.md COMP-003), in an editor whose
     /// host sets [`MARKDOWN_FORMATTING`] in its keymap context.
     Format(MarkdownMode),
+    /// Show or hide the host's formatting bar: emits [`Event::ToggleFormattingBar`].
+    ToggleFormattingBar,
 }
 
 /// The keymap context flag of editors that take the formatting keys (the message editors).
@@ -4867,6 +4869,8 @@ pub enum Event {
     ExCommand,
     /// The Vim mode or pending keys may have changed (for a mode badge).
     VimStatusUpdate,
+    /// The formatting bar's key (ReportedIssues.md COMP-003): the host shows or hides it.
+    ToggleFormattingBar,
 }
 
 impl Entity for EditorView {
@@ -5037,6 +5041,7 @@ impl TypedActionView for EditorView {
             Menu(item) => self.choose_text_menu_item(*item, ctx),
             CloseMenu => self.close_text_menu(ctx),
             Format(mode) => self.format_markdown(*mode, ctx),
+            ToggleFormattingBar => ctx.emit(Event::ToggleFormattingBar),
             SetMarkedText {
                 marked_text,
                 selected_range,

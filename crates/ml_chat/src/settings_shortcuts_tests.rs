@@ -408,6 +408,13 @@ fn the_formatting_shortcuts_have_the_webapps_keys_and_reach_the_composer() {
             );
             assert_eq!(find("formatting:heading").default_keys, None);
             assert_eq!(find("formatting:code").group, group::TEXT_EDITING);
+            // the bar's "Aa" button, and the chat passes its keys on too (step 2b)
+            assert_eq!(
+                find(crate::formatting_bar::TOGGLE_BAR).default_keys,
+                Some(keys("cmdorctrl-alt-t"))
+            );
+            let toggle = keys("cmdorctrl-alt-t").remove(0);
+            assert!(crate::composer_view::is_formatting_key(ctx, &toggle));
             // the chat passes Ctrl/Cmd+Alt keys on when they are formatting keys
             let link = keys("cmdorctrl-alt-k").remove(0);
             assert!(crate::composer_view::is_formatting_key(ctx, &link));

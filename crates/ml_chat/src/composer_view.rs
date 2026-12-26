@@ -43,6 +43,7 @@ use crate::chats_view::{fade, icon};
 use crate::composer::{
     self, EnterKey, EnterPrefs, OnEnter, TypingThrottle, length_error, max_post_size,
 };
+use crate::formatting_bar::{FormattingAction, FormattingBar, Place, TOGGLE_BAR};
 use crate::session::{Session, SessionEvent, UploadEvent};
 
 /// The shortcuts of the composer's buttons, in the chat (`ChannelView`).
@@ -113,6 +114,8 @@ pub struct ComposerView {
     snippet_state: MouseStateHandle,
     /// The send button (ReportedIssues.md COMP-003).
     send_state: MouseStateHandle,
+    /// The formatting bar.
+    formatting: FormattingBar,
     /// The text isn't blank, as last drawn: the send button redraws when it changes.
     has_text: bool,
     send_as_file_state: MouseStateHandle,
@@ -150,6 +153,8 @@ pub enum ComposerAction {
     TakeCommand(usize),
     /// The send button (ReportedIssues.md COMP-003): the message as it is, as Enter sends it.
     Send,
+    /// A formatting bar button.
+    Formatting(FormattingAction),
 }
 
 impl ComposerView {
@@ -162,6 +167,14 @@ impl ComposerView {
         // A draft deleted elsewhere (the Activity tab) empties its composer.
         ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
             SessionEvent::DraftsChanged => me.on_drafts_changed(ctx),
+            // the formatting bar's preference
+            SessionEvent::Changed(deltas)
+                if deltas
+                    .iter()
+                    .any(|delta| matches!(delta, mm_store::StoreDelta::PreferencesChanged)) =>
+            {
+                ctx.notify()
+            }
             SessionEvent::Upload(event) => me.on_upload(event, ctx),
             SessionEvent::CommandDone {
                 channel,
@@ -206,6 +219,10 @@ impl ComposerView {
             label: String::new(),
             snippet_state: MouseStateHandle::default(),
             send_state: MouseStateHandle::default(),
+            formatting: FormattingBar::new(
+                format!("ml_chat:composer:{}", ctx.view_id()),
+                ctx.window_id(),
+            ),
             has_text: false,
             send_as_file_state: MouseStateHandle::default(),
             chip_states: HashMap::new(),
@@ -686,6 +703,9 @@ impl ComposerView {
             EditorEvent::Paste => self.on_paste(ctx),
             EditorEvent::Search { term, .. } => ctx.emit(ComposerEvent::Search(term.clone())),
             EditorEvent::VimStatusUpdate => ctx.notify(),
+            EditorEvent::ToggleFormattingBar => {
+                self.on_formatting(FormattingAction::ToggleBar, ctx)
+            }
             EditorEvent::Navigate(NavigationKey::Up)
                 if self.blocked.is_none() && self.editor.as_ref(ctx).is_empty(ctx) =>
             {
@@ -847,6 +867,30 @@ impl ComposerView {
             return;
         };
         self.send_message(channel, text, max, ctx);
+    }
+
+    /// Where the formatting bar is, for its preference.
+    fn place(&self) -> Place {
+        if self.root.is_empty() {
+            Place::Channel
+        } else {
+            Place::ThreadComposer
+        }
+    }
+
+    fn on_formatting(&mut self, action: FormattingAction, ctx: &mut ViewContext<Self>) {
+        match action {
+            FormattingAction::Format(mode) => {
+                self.formatting.menu_open = false;
+                self.editor
+                    .update(ctx, |editor, ctx| editor.format_markdown(mode, ctx));
+                ctx.focus(&self.editor);
+            }
+            FormattingAction::ToggleBar => FormattingBar::toggle(self.place(), ctx),
+            FormattingAction::OpenMore => self.formatting.menu_open = true,
+            FormattingAction::CloseMore => self.formatting.menu_open = false,
+        }
+        ctx.notify();
     }
 
     /// The send button: the accent's fill while there is something to send, faded otherwise, and
@@ -1333,12 +1377,21 @@ pub fn init(app: &mut AppContext) {
             None => binding,
         }
     }));
+    app.register_editable_bindings([warpui::keymap::EditableBinding::new(
+        TOGGLE_BAR,
+        ml_workspace::keybindings::described("Show or hide the formatting bar"),
+        ml_editor::EditorAction::ToggleFormattingBar,
+    )
+    .with_context_predicate(id!("EditorView") & id!(ml_editor::MARKDOWN_FORMATTING))
+    .with_group(ml_workspace::keybindings::group::TEXT_EDITING)
+    .with_key_binding("cmdorctrl-alt-t")]);
 }
 
 /// Whether `keystroke` is a formatting shortcut's keys as bound now: the chat passes it on to
 /// its composer although it holds Ctrl+Alt (ReportedIssues.md COMP-002).
 pub fn is_formatting_key(app: &AppContext, keystroke: &warpui::keymap::Keystroke) -> bool {
-    FORMATTING.iter().any(|(_, name, _, _)| {
+    let names = FORMATTING.iter().map(|(_, name, _, _)| *name);
+    names.chain([TOGGLE_BAR]).any(|name| {
         ml_workspace::keybindings::keys(app, name)
             .is_some_and(|keys| keys.as_slice() == [keystroke.clone()])
     })
@@ -1423,8 +1476,22 @@ impl View for ComposerView {
                 let mut row = Flex::row()
                     .with_main_axis_size(MainAxisSize::Max)
                     .with_spacing(8.)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center)
-                    .with_child(Expanded::new(1., Empty::new().finish()).finish());
+                    .with_cross_axis_alignment(CrossAxisAlignment::Center);
+                // the formatting bar at the left, its "Aa" button first at the right
+                let bar = self.formatting.info(self.place(), app);
+                if bar.shown {
+                    row.add_child(self.formatting.render_buttons(
+                        &bar,
+                        ComposerAction::Formatting,
+                        appearance,
+                    ));
+                }
+                row.add_child(Expanded::new(1., Empty::new().finish()).finish());
+                row.add_child(self.formatting.render_toggle(
+                    &bar,
+                    ComposerAction::Formatting,
+                    appearance,
+                ));
                 if let Some(label) = self.vim_badge(app) {
                     row.add_child(
                         Text::new_inline(label, appearance.monospace_font_family(), size - 2.)
@@ -1472,13 +1539,15 @@ impl View for ComposerView {
                     .with_child(text_box)
                     .with_child(row.finish())
                     .finish();
-                Container::new(field)
+                let field = Container::new(field)
                     .with_horizontal_padding(12.)
                     .with_padding_top(10.)
                     .with_padding_bottom(6.)
                     .with_border(Border::all(1.).with_border_color(border))
                     .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)))
-                    .finish()
+                    .finish();
+                // its width decides how many formatting buttons fit
+                warpui::elements::SavePosition::new(field, &self.formatting.position_id).finish()
             }
         };
         let mut column = Flex::column()
@@ -1631,6 +1700,7 @@ impl warpui::TypedActionView for ComposerView {
             }
             ComposerAction::NewSnippet => ctx.emit(ComposerEvent::NewSnippet),
             ComposerAction::Send => self.send_now(ctx),
+            ComposerAction::Formatting(action) => self.on_formatting(*action, ctx),
             ComposerAction::OpenChip(client_id) => {
                 let info = self.channel.as_ref().and_then(|channel| {
                     self.attachments

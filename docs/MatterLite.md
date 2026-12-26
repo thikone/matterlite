@@ -1665,6 +1665,9 @@ everywhere).
 - Formatting keys, the webapp's (ReportedIssues.md COMP-003), in the composer, the thread's composer and a message being edited: Bold Ctrl/Cmd+B, Italic Ctrl/Cmd+I, Strikethrough Shift+Alt+X, Link Ctrl/Cmd+Alt+K, Code Ctrl/Cmd+Alt+C, Quote Shift+Alt+9, Bulleted list Shift+Alt+8, Numbered list Shift+Alt+7, Heading without keys; on the Shortcuts page under Text editing.
   They add the Markdown around the selection or on its lines, or take it away, as the webapp's `applyMarkdown` (`ml_editor::markdown_format`, a port), in one step to undo.
   The editors that take them set `MARKDOWN_FORMATTING` in their keymap context; the chat passes Ctrl+Alt keys on to its composer when they are formatting keys.
+- The formatting bar (ReportedIssues.md COMP-003, `ml_chat::formatting_bar`), in the composer and under a message being edited: the nine buttons with Mattermost's icons at the left of the button row, and at its right the "Aa" button (Ctrl/Cmd+Alt+T) that shows or hides them.
+  As many buttons show as fit the editor's width by the webapp's rule (9, 5, 2 or 1); the rest are in a ⋯ menu.
+  Whether the bar shows is the webapp's preference (`advanced_text_editor`: `post`, `comment` for a thread's composer, `edit` for an edit in a thread), saved to the server, so the webapp and MatterLite share it; it shows unless hidden, as there.
 - `warp_editor` (Warp's `crates/editor`) is a different editor: the one behind Warp's code
   and notebook editors. It stays in the workspace for the file viewers (§14) and is not used
   by the composer.

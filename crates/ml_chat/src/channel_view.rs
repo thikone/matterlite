@@ -61,6 +61,7 @@ use crate::composer_view::{ComposerAction, ComposerEvent, ComposerView, editor_o
 use crate::embed_cards::{self, ActionState, EmbedAction, EmbedView, Extras};
 use crate::emoji_picker::{EmojiPickerView, PickerEvent};
 use crate::file_cards::{self, CardFiles, CardStyle, FileCard, Transfer};
+use crate::formatting_bar::{BarInfo, FormattingAction, FormattingBar, Place};
 use crate::history_pane::ChatFilter;
 use crate::message::{
     CustomEmoji, MessageRenderer, OnClick, Palette, Target, emoji_image, fixed_width,
@@ -135,6 +136,8 @@ pub enum ChannelAction {
     /// The edit's Save and Cancel buttons.
     SaveEdit,
     CancelEdit,
+    /// The edit's formatting bar.
+    EditFormatting(FormattingAction),
     /// A shortcut of a composer button: the chat's composer does what the button does.
     Composer(ComposerAction),
     Load(HoleKind),
@@ -575,6 +578,10 @@ struct Editing {
     hint: &'static str,
     /// The text is too long to save.
     error: Option<String>,
+    /// Its formatting bar (ReportedIssues.md COMP-003), and what drawing it needs from the app,
+    /// read when the view renders.
+    formatting: FormattingBar,
+    bar: BarInfo,
 }
 
 pub struct ChannelView {
@@ -3609,13 +3616,40 @@ fn edit_box(
     } else {
         style.palette.link
     };
+    // the formatting bar under the text, as in the composer (ReportedIssues.md COMP-003)
+    let bar = &editing.bar;
+    let mut tools = Flex::row()
+        .with_main_axis_size(MainAxisSize::Max)
+        .with_spacing(8.)
+        .with_cross_axis_alignment(CrossAxisAlignment::Center);
+    if bar.shown {
+        tools.add_child(editing.formatting.render_buttons(
+            bar,
+            ChannelAction::EditFormatting,
+            appearance,
+        ));
+    }
+    tools.add_child(Expanded::new(1., Empty::new().finish()).finish());
+    tools.add_child(editing.formatting.render_toggle(
+        bar,
+        ChannelAction::EditFormatting,
+        appearance,
+    ));
     let field = Container::new(
-        ConstrainedBox::new(ChildView::new(editor).finish())
-            .with_max_height(MAX_EDIT_HEIGHT)
+        Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(6.)
+            .with_child(
+                ConstrainedBox::new(ChildView::new(editor).finish())
+                    .with_max_height(MAX_EDIT_HEIGHT)
+                    .finish(),
+            )
+            .with_child(tools.finish())
             .finish(),
     )
     .with_horizontal_padding(10.)
-    .with_vertical_padding(8.)
+    .with_padding_top(8.)
+    .with_padding_bottom(4.)
     .with_border(Border::all(1.).with_border_color(border))
     .with_corner_radius(CornerRadius::with_all(Radius::Pixels(6.)));
     let (note, color) = match &editing.error {
@@ -3653,10 +3687,13 @@ fn edit_box(
             ChannelAction::SaveEdit,
         ))
         .finish();
+    let field =
+        warpui::elements::SavePosition::new(field.finish(), &editing.formatting.position_id)
+            .finish();
     Flex::column()
         .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
         .with_spacing(4.)
-        .with_child(field.finish())
+        .with_child(field)
         .with_child(footer)
         .finish()
 }
@@ -4014,7 +4051,10 @@ impl View for ChannelView {
             menu: self.menu.as_ref().map(|menu| menu.post.clone()),
             picker: self.picking.as_ref().map(|(post, _, _)| post.clone()),
             thread: self.root().is_some(),
-            editing: self.editing.clone(),
+            editing: self.editing.clone().map(|mut editing| {
+                editing.bar = editing.formatting.info(self.edit_place(), app);
+                editing
+            }),
             editor: self.edit_editor.clone(),
             topic_menu: self.topic_menu.as_ref().map(|menu| menu.post().clone()),
             naming: self.naming.clone(),
@@ -4260,6 +4300,7 @@ impl TypedActionView for ChannelView {
             ChannelAction::JumpToSegment => self.jump_to_segment(ctx),
             ChannelAction::SaveEdit => self.save_edit_now(ctx),
             ChannelAction::CancelEdit => self.stop_edit(ctx),
+            ChannelAction::EditFormatting(action) => self.on_edit_formatting(*action, ctx),
             ChannelAction::Composer(action) => {
                 let action = action.clone();
                 self.composer
@@ -4670,6 +4711,11 @@ impl ChannelView {
             original,
             hint,
             error: None,
+            formatting: FormattingBar::new(
+                format!("ml_chat:edit:{}", ctx.view_id()),
+                ctx.window_id(),
+            ),
+            bar: BarInfo::default(),
         });
         if let Some(chat) = self.chat() {
             let index = self
@@ -4694,6 +4740,9 @@ impl ChannelView {
                 self.save_edit(EnterKey::CtrlOrCmd, ctx)
             }
             EditorEvent::Escape => self.stop_edit(ctx),
+            EditorEvent::ToggleFormattingBar => {
+                self.on_edit_formatting(FormattingAction::ToggleBar, ctx)
+            }
             EditorEvent::Edited(origin) if origin.is_user() => {
                 let Some(editing) = &mut self.editing else {
                     return;
@@ -4740,6 +4789,35 @@ impl ChannelView {
             OnEnter::Send(message) => message,
         };
         self.save_edited(message, ctx);
+    }
+
+    /// Where the edit's formatting bar is, for its preference: in a thread or a channel.
+    fn edit_place(&self) -> Place {
+        if self.root().is_some() {
+            Place::ThreadEdit
+        } else {
+            Place::Channel
+        }
+    }
+
+    fn on_edit_formatting(&mut self, action: FormattingAction, ctx: &mut ViewContext<Self>) {
+        match action {
+            FormattingAction::Format(mode) => {
+                if let Some(editing) = &mut self.editing {
+                    editing.formatting.menu_open = false;
+                }
+                self.edit_editor
+                    .update(ctx, |editor, ctx| editor.format_markdown(mode, ctx));
+                ctx.focus(&self.edit_editor);
+            }
+            FormattingAction::ToggleBar => FormattingBar::toggle(self.edit_place(), ctx),
+            FormattingAction::OpenMore | FormattingAction::CloseMore => {
+                if let Some(editing) = &mut self.editing {
+                    editing.formatting.menu_open = action == FormattingAction::OpenMore;
+                }
+            }
+        }
+        ctx.notify();
     }
 
     /// The Save button: the text as it is, whatever Enter would do with it.

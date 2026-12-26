@@ -450,6 +450,15 @@ Step 2a, the formatting keys (step 2b: the Show/Hide formatting toggle and the b
 - Tests: `the_webapps_cases_give_the_webapps_results` and three more (`crates/ml_editor/src/markdown_format_tests.rs`), `formatting_changes_the_selection_in_place_as_one_undo_step` (`EditorView_tests.rs`), `the_formatting_shortcuts_have_the_webapps_keys_and_reach_the_composer` (`settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
 - Not tested: live in the app; on macOS, where Alt+Shift types other characters (the keys may not reach the bindings), and on the Linux VM.
 
+Step 2b, the formatting bar (`crates/ml_chat/src/formatting_bar.rs`):
+- The composer's button row (`composer_view.rs`) and the in-place edit's (`edit_box` in `channel_view.rs`) have the bar's buttons at the left, while it shows, and the "Aa" button at the right: "Show formatting" or "Hide formatting", with Ctrl/Cmd+Alt+T (`formatting:toggle_bar`, `EditorAction::ToggleFormattingBar`).
+- Each button has Mattermost's icon (`assets/matterlite/svg`, user decision; `PROVENANCE.md`) and a tooltip with its name and keys, and formats the editor's selection.
+- As many buttons show as fit the editor's width by the webapp's thresholds (9, 5, 2 or 1, narrower in a thread, `fitting`), the width from the editor box's position in the last frame; the rest are in a ⋯ menu with their icons and keys (user decision).
+- Whether the bar shows is the webapp's preference (`advanced_text_editor`: `post`, `comment` or `edit`, as `getFormattingBarPreferenceName`), saved with `Command::SavePreferences`; shown unless the preference hides it, as in the webapp; the composer redraws when preferences change.
+- The chat passes Ctrl/Cmd+Alt+T on to its composer too.
+- Tests: `the_bar_shows_as_many_buttons_as_the_webapp_for_the_width` (`crates/ml_chat/src/formatting_bar_tests.rs`); the formatting shortcuts' test checks the toggle's keys.
+- Not tested: live in the app (the bar, the ⋯ menu, the preference shared with the webapp), and on the Linux VM.
+
 ### Verification
 Pending.
 

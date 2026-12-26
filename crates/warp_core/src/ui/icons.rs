@@ -50,8 +50,19 @@ pub enum Icon {
     DotsHorizontal,
     LinkExternal,
     FaceSmile,
-    // MatterLite: the composer's send button (ReportedIssues.md COMP-003).
+    // MatterLite: the composer's send button and formatting bar (ReportedIssues.md COMP-003),
+    // the formatting icons Mattermost's (Material Design Icons).
     Send,
+    FormatBold,
+    FormatItalic,
+    FormatStrikethrough,
+    FormatHeading,
+    FormatLink,
+    FormatCode,
+    FormatQuote,
+    FormatBulletedList,
+    FormatNumberedList,
+    FormatLetterCase,
     // MatterLite: the tab bar's settings button (M9).
     Settings,
     // MatterLite: the theme tools (M9 step 6).
@@ -106,6 +117,16 @@ impl From<Icon> for &'static str {
             Icon::Archive => "matterlite/svg/archive.svg",
             Icon::FaceSmile => "matterlite/svg/face-smile.svg",
             Icon::Send => "matterlite/svg/send.svg",
+            Icon::FormatBold => "matterlite/svg/format-bold.svg",
+            Icon::FormatItalic => "matterlite/svg/format-italic.svg",
+            Icon::FormatStrikethrough => "matterlite/svg/format-strikethrough.svg",
+            Icon::FormatHeading => "matterlite/svg/format-header.svg",
+            Icon::FormatLink => "matterlite/svg/link-variant.svg",
+            Icon::FormatCode => "matterlite/svg/code-tags.svg",
+            Icon::FormatQuote => "matterlite/svg/format-quote.svg",
+            Icon::FormatBulletedList => "matterlite/svg/format-list-bulleted.svg",
+            Icon::FormatNumberedList => "matterlite/svg/format-list-numbered.svg",
+            Icon::FormatLetterCase => "matterlite/svg/format-letter-case.svg",
         }
     }
 }

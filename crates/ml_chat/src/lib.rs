@@ -29,6 +29,7 @@ mod file_cards;
 mod files_explorer;
 mod files_pane;
 mod format;
+mod formatting_bar;
 pub mod history;
 mod history_pane;
 mod label_editor;
