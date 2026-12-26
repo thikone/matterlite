@@ -23,6 +23,9 @@ use warpui::fonts::{FamilyId, Properties, Weight};
 use warpui::image_cache::CacheOption;
 use warpui::platform::Cursor;
 
+use ml_workspace::tooltips::tooltip_button;
+use warpui::ui_components::button::ButtonTooltipPosition;
+
 use crate::chats_view::{fade, icon};
 
 /// The largest image shown in the timeline.
@@ -302,12 +305,14 @@ fn detail(card: &FileCard) -> (String, bool) {
     }
 }
 
-/// A card; `on_open` and `on_cancel` are dispatched on click.
+/// A card; `on_open` and `on_cancel` are dispatched on click. `cancel_tooltip`: the cancel
+/// button's, while downloading.
 pub(crate) fn render_card(
     card: &FileCard,
     style: CardStyle,
     state: MouseStateHandle,
     cancel_state: MouseStateHandle,
+    cancel_tooltip: Box<dyn Element>,
     on_open: impl Fn(&mut warpui::EventContext) + 'static,
     on_cancel: impl Fn(&mut warpui::EventContext) + 'static,
 ) -> Box<dyn Element> {
@@ -372,14 +377,12 @@ pub(crate) fn render_card(
     let kind = card.kind;
     let name = card.info.name.clone();
     let cancel = downloading.then(|| {
-        Hoverable::new(cancel_state, move |mouse| {
-            let color = if mouse.is_hovered() {
-                style.text
-            } else {
-                style.muted
-            };
-            icon(Icon::X, color, small)
-        })
+        tooltip_button(
+            cancel_state,
+            cancel_tooltip,
+            ButtonTooltipPosition::Above,
+            move |over| icon(Icon::X, if over { style.text } else { style.muted }, small),
+        )
         .with_cursor(Cursor::PointingHand)
         .on_click(move |ctx, _, _| on_cancel(ctx))
         .finish()

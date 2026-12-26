@@ -67,6 +67,8 @@ use crate::message::{
 };
 use crate::session::FileEvent;
 use ml_workspace::icon_button_with_color;
+use ml_workspace::tooltips::{button_tooltip, esc_label, shortcut_tooltip, tooltip_button};
+use warpui::ui_components::button::ButtonTooltipPosition;
 
 use crate::post_menu::{
     PickerAnchor, PostAction, PostMenu, PostMenuHost, PostMenuItem, ToolbarState, ToolbarStates,
@@ -260,6 +262,11 @@ pub(crate) fn init(app: &mut AppContext) {
             .with_group(group::CHAT)
             .with_key_binding(keys)
     };
+    let unbound = |name: &'static str, description: &str, action: ChannelAction| {
+        EditableBinding::new(name, keybindings::described(description), action)
+            .with_context_predicate(id!("ChannelView"))
+            .with_group(group::CHAT)
+    };
     app.register_editable_bindings([
         binding(
             "chat:previous_segment",
@@ -279,6 +286,32 @@ pub(crate) fn init(app: &mut AppContext) {
             ChannelAction::JumpToNewest,
             "cmdorctrl-end",
         ),
+        // the chat's buttons (ReportedIssues.md UI-002), without keys
+        unbound(
+            TOGGLE_FOLLOW,
+            "Follow or stop following the thread",
+            ChannelAction::ToggleFollow,
+        ),
+        unbound(
+            OPEN_THREAD_BESIDE,
+            "Open the right panel's thread beside the chat",
+            ChannelAction::OpenBeside,
+        ),
+        unbound(
+            OPEN_THREAD_IN_TAB,
+            "Open the right panel's thread in a tab",
+            ChannelAction::OpenInTab,
+        ),
+        unbound(
+            JUMP_TO_DAY,
+            "Go to the first message of the day at the top",
+            ChannelAction::JumpToDay,
+        ),
+        unbound(
+            JUMP_TO_SEGMENT,
+            "Go to the first message of the segment at the top (Sense)",
+            ChannelAction::JumpToSegment,
+        ),
         // the composer's buttons (ReportedIssues.md COMP-004); Ctrl/Cmd+U as in the webapp
         EditableBinding::new(
             crate::composer_view::NEW_TEXT_FILE,
@@ -295,6 +328,13 @@ pub(crate) fn init(app: &mut AppContext) {
         ),
     ]);
 }
+
+/// The names of the chat's button shortcuts (ReportedIssues.md UI-002).
+const TOGGLE_FOLLOW: &str = "chat:toggle_follow";
+const OPEN_THREAD_BESIDE: &str = "chat:open_thread_beside";
+const OPEN_THREAD_IN_TAB: &str = "chat:open_thread_in_tab";
+const JUMP_TO_DAY: &str = "chat:jump_to_day";
+const JUMP_TO_SEGMENT: &str = "chat:jump_to_segment";
 
 /// A chat open in a tab.
 struct Chat {
@@ -2295,14 +2335,7 @@ impl ChannelView {
             return None;
         }
         let theme = appearance.theme();
-        let tooltip = appearance
-            .ui_builder()
-            .tool_tip(match keybindings::label(app, "panes:close") {
-                Some(keys) => format!("Close pane ({keys})"),
-                None => "Close pane".to_owned(),
-            })
-            .build()
-            .finish();
+        let tooltip = shortcut_tooltip(app, "Close the pane", "panes:close");
         Some(
             icon_button_with_color(
                 appearance,
@@ -2352,42 +2385,44 @@ impl ChannelView {
             );
         if let Some(following) = self.following {
             let label = if following { "Following" } else { "Follow" };
+            let tip = if following {
+                "Stop following the thread"
+            } else {
+                "Follow the thread: you're notified of its replies"
+            };
+            let tip = shortcut_tooltip(app, tip, TOGGLE_FOLLOW);
             row.add_child(
-                Hoverable::new(self.follow_state.clone(), move |state| {
-                    let mut chip = Container::new(
-                        Text::new_inline(label, font, size - 1.)
-                            .with_color(link)
-                            .with_style(Properties::default().weight(Weight::Bold))
-                            .finish(),
-                    )
-                    .with_horizontal_padding(10.)
-                    .with_vertical_padding(4.)
-                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
-                    chip = if following {
-                        chip.with_background_color(fade(
-                            link,
-                            if state.is_hovered() { 0.16 } else { 0.08 },
-                        ))
-                    } else {
-                        chip.with_border(Border::all(1.).with_border_color(fade(link, 0.6)))
-                            .with_background_color(fade(
-                                link,
-                                if state.is_hovered() { 0.08 } else { 0. },
-                            ))
-                    };
-                    chip.finish()
-                })
+                tooltip_button(
+                    self.follow_state.clone(),
+                    tip,
+                    ButtonTooltipPosition::Below,
+                    move |over| {
+                        let mut chip = Container::new(
+                            Text::new_inline(label, font, size - 1.)
+                                .with_color(link)
+                                .with_style(Properties::default().weight(Weight::Bold))
+                                .finish(),
+                        )
+                        .with_horizontal_padding(10.)
+                        .with_vertical_padding(4.)
+                        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+                        chip = if following {
+                            chip.with_background_color(fade(link, if over { 0.16 } else { 0.08 }))
+                        } else {
+                            chip.with_border(Border::all(1.).with_border_color(fade(link, 0.6)))
+                                .with_background_color(fade(link, if over { 0.08 } else { 0. }))
+                        };
+                        chip.finish()
+                    },
+                )
                 .with_cursor(Cursor::PointingHand)
                 .on_click(|ctx, _, _| ctx.dispatch_typed_action(ChannelAction::ToggleFollow))
                 .finish(),
             );
         }
         if self.mode == ChatMode::Panel {
-            let tooltip = appearance
-                .ui_builder()
-                .tool_tip("Open beside the chat".to_owned())
-                .build()
-                .finish();
+            let tooltip =
+                shortcut_tooltip(app, "Open the thread beside the chat", OPEN_THREAD_BESIDE);
             row.add_child(
                 icon_button_with_color(
                     appearance,
@@ -2402,11 +2437,7 @@ impl ChannelView {
                 .with_cursor(Cursor::PointingHand)
                 .finish(),
             );
-            let tooltip = appearance
-                .ui_builder()
-                .tool_tip("Open in tab".to_owned())
-                .build()
-                .finish();
+            let tooltip = shortcut_tooltip(app, "Open the thread in a tab", OPEN_THREAD_IN_TAB);
             row.add_child(
                 icon_button_with_color(
                     appearance,
@@ -2421,11 +2452,7 @@ impl ChannelView {
                 .with_cursor(Cursor::PointingHand)
                 .finish(),
             );
-            let tooltip = appearance
-                .ui_builder()
-                .tool_tip("Close (Esc)".to_owned())
-                .build()
-                .finish();
+            let tooltip = button_tooltip(appearance, "Close the thread", Some(esc_label()));
             row.add_child(
                 icon_button_with_color(
                     appearance,
@@ -3261,12 +3288,14 @@ fn jump_button(
     mouse_state: &MouseStateHandle,
     label: String,
     action: ChannelAction,
+    tooltip: (Box<dyn Element>, ButtonTooltipPosition),
     style: &RowStyle,
 ) -> Box<dyn Element> {
     let chat_colors = style.chat;
     let (font, size) = (style.font, style.size);
-    Hoverable::new(mouse_state.clone(), move |state| {
-        let background = if state.is_hovered() {
+    let (tooltip, position) = tooltip;
+    tooltip_button(mouse_state.clone(), tooltip, position, move |over| {
+        let background = if over {
             chat_colors.button_bg
         } else {
             fade(chat_colors.button_bg, 0.9)
@@ -3439,6 +3468,7 @@ fn render_post(
         };
         let view = EmbedView {
             post,
+            appearance,
             palette: &style.palette,
             custom_emoji: &shared.custom_emoji,
             on_click: click_handler(),
@@ -3487,6 +3517,7 @@ fn render_post(
                 card_style,
                 state,
                 cancel_state,
+                button_tooltip(appearance, "Cancel the download", None),
                 move |ctx| {
                     ctx.dispatch_typed_action(ChannelAction::OpenFile {
                         post: post.clone(),
@@ -3506,7 +3537,7 @@ fn render_post(
             chips.add_child(reaction_chip(shared, style, data, chip, side, appearance));
         }
         if add_chip {
-            chips.add_child(add_reaction_chip(shared, style, &post.id, side));
+            chips.add_child(add_reaction_chip(shared, style, &post.id, side, appearance));
         }
         content.add_child(chips.finish());
     }
@@ -3771,6 +3802,7 @@ fn add_reaction_chip(
     style: &RowStyle,
     post: &PostId,
     side: f32,
+    appearance: &Appearance,
 ) -> Box<dyn Element> {
     let state = shared
         .chips
@@ -3779,8 +3811,9 @@ fn add_reaction_chip(
         .or_default()
         .clone();
     let (text, muted) = (style.text, style.muted);
-    let chip = Hoverable::new(state, move |state| {
-        let (background, border, color) = if state.is_hovered() {
+    let tip = button_tooltip(appearance, "Add a reaction", None);
+    let chip = tooltip_button(state, tip, ButtonTooltipPosition::Above, move |over| {
+        let (background, border, color) = if over {
             (fade(text, 0.1), fade(text, 0.3), text)
         } else {
             (fade(text, 0.06), fade(text, 0.06), muted)
@@ -4006,6 +4039,10 @@ impl View for ChannelView {
                     &self.jump_mouse_state,
                     "Jump to newest ↓".to_owned(),
                     ChannelAction::JumpToNewest,
+                    (
+                        shortcut_tooltip(app, "Go to the newest message", "chat:jump_to_newest"),
+                        ButtonTooltipPosition::Above,
+                    ),
                     &style,
                 ),
                 warpui::elements::OffsetPositioning::offset_from_parent(
@@ -4026,6 +4063,10 @@ impl View for ChannelView {
                     &self.day_mouse_state,
                     format!("↑ {label}"),
                     ChannelAction::JumpToDay,
+                    (
+                        shortcut_tooltip(app, "Go to the day's first message", JUMP_TO_DAY),
+                        ButtonTooltipPosition::Below,
+                    ),
                     &style,
                 ));
             }
@@ -4038,6 +4079,10 @@ impl View for ChannelView {
                     &self.segment_mouse_state,
                     format!("↑ {title}"),
                     ChannelAction::JumpToSegment,
+                    (
+                        shortcut_tooltip(app, "Go to the segment's first message", JUMP_TO_SEGMENT),
+                        ButtonTooltipPosition::Below,
+                    ),
                     &style,
                 ));
             }
@@ -4219,6 +4264,9 @@ impl TypedActionView for ChannelView {
                 self.files.transfers.remove(file);
                 self.refresh_soon(ctx);
             }
+            // the buttons are in the right panel's thread header
+            ChannelAction::OpenInTab if self.mode != ChatMode::Panel => {}
+            ChannelAction::OpenBeside if self.mode != ChatMode::Panel => {}
             ChannelAction::OpenInTab => {
                 if let Some(root) = self.root().cloned() {
                     ctx.emit(ChannelEvent::OpenInTab(root));

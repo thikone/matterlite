@@ -35,7 +35,7 @@ The issues are fixed one at a time, each in its own commit, the small ones first
     8. Calendar, MapWrap and the image viewer.
 12. COMP-003.
 13. CHAT-002.
-14. CHAT-004, which reuses CHAT-002's copy and save formats.
+14. CHAT-004, which reuses CHAT-002's copy and save formats; with it, the shortcuts of a message's own buttons (UI-002 step 3).
 
 # Issues list
 
@@ -53,6 +53,7 @@ The issues are fixed one at a time, each in its own commit, the small ones first
 - [UI-002](#ui-002-buttons-have-no-tooltips-with-their-shortcuts): Buttons have no tooltips with their shortcuts.
 - [CHAT-003](#chat-003-hovering-other-messages-while-a-menu-is-open-moves-the-menu): Hovering other messages while a menu is open moves the menu.
 - [CHAT-004](#chat-004-messages-cannot-be-selected): Messages cannot be selected.
+- Action bar on message hover might appear clipped for the last message in view - add some spacer above composer, this also improves readability as it would better separate composer from chat.
 
 ## UI-001: Example of UI issue
 
@@ -741,6 +742,21 @@ Step 2, the file view (`crates/ml_file_views/src/view.rs`):
 - Shortcuts in the File viewer group: Save as on Ctrl/Cmd+S, now while viewing too (user decision); Rename on F2 (user decision); the others without keys.
 - `docs/MatterLite.md` §10.5 (a row) and §14.2.
 - Tests: `a_header_button_and_its_shortcut_act_only_while_the_button_is_shown` (`crates/ml_file_views/src/view_tests.rs`); the default shortcuts still have no conflicts.
+- Not tested: live in the app, and on the Linux VM.
+
+Step 3, the chat (`crates/ml_chat/src/channel_view.rs` unless named):
+- Tooltips saying what a click does, with the keys:
+  - the thread header: Follow or Following, and in the right panel Open the thread beside the chat, Open the thread in a tab, Close the thread (Esc);
+  - a split pane's close button (`panes:close`);
+  - the buttons over the timeline: Jump to newest (`chat:jump_to_newest`), the day's start and the segment's start;
+  - the post toolbar: Add a reaction, Reply in the thread, More actions, and each quick reaction, "React with :name:" (`crates/ml_chat/src/post_menu.rs`); the `+` chip after the reactions;
+  - a file card's cancel button (`file_cards.rs`) and a link preview's remove button (`embed_cards.rs`); integrations' buttons show their own label and have none (user decision: card buttons get tooltips only);
+  - the edit history's close button (Esc, `edit_history.rs`) and the right panel's (Esc, `crates/ml_workspace/src/right_panel.rs`).
+- New shortcuts in the Chat group, without keys: `chat:toggle_follow`, `chat:open_thread_beside`, `chat:open_thread_in_tab` (in the right panel only, where their buttons are), `chat:jump_to_day`, `chat:jump_to_segment` (only while their buttons are shown).
+- A message's own buttons (the toolbar, quick reactions, the `+` chip) get their shortcuts with CHAT-004, for the selected message (user decision).
+- Reaction chips and "(edited)" keep their immediate tooltips, and the timeline's links stay without (user decision: they aren't buttons).
+- `esc_label` (`crates/ml_workspace/src/tooltips.rs`) gives Esc as tooltips show it.
+- Tests: `the_chat_buttons_have_shortcuts_without_keys` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
 - Not tested: live in the app, and on the Linux VM.
 
 ### Verification

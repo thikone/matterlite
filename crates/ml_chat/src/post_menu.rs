@@ -16,14 +16,16 @@ use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warp_core::ui::menu::{MenuItem, render_menu};
 use warpui::elements::{
-    Border, Container, CornerRadius, CrossAxisAlignment, Dismiss, Flex, Hoverable,
-    MouseStateHandle, ParentElement, Radius, SavePosition,
+    Border, Container, CornerRadius, CrossAxisAlignment, Dismiss, Flex, MouseStateHandle,
+    ParentElement, Radius, SavePosition,
 };
 use warpui::platform::Cursor;
 use warpui::ui_components::components::UiComponent as _;
 use warpui::{Action, Element, EventContext};
 
 use ml_workspace::icon_button_with_color;
+use ml_workspace::tooltips::{button_tooltip, tooltip_button};
+use warpui::ui_components::button::ButtonTooltipPosition;
 
 const MENU_WIDTH: f32 = 220.;
 
@@ -496,16 +498,22 @@ pub fn render_toolbar<A: Action + Clone>(
     for ((name, image), state) in toolbar.quick.into_iter().zip(&states.quick) {
         let post = post.clone();
         let wrap = host.wrap;
+        let tip = button_tooltip(appearance, &format!("React with :{name}:"), None);
         let emoji = name;
-        let button = Hoverable::new(state.clone(), move |state| {
-            let mut button = Container::new(image)
-                .with_uniform_padding(4.)
-                .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
-            if state.is_hovered() {
-                button = button.with_background(hover);
-            }
-            button.finish()
-        })
+        let button = tooltip_button(
+            state.clone(),
+            tip,
+            ButtonTooltipPosition::Above,
+            move |over| {
+                let mut button = Container::new(image)
+                    .with_uniform_padding(4.)
+                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)));
+                if over {
+                    button = button.with_background(hover);
+                }
+                button.finish()
+            },
+        )
         .on_click(move |ctx, _, _| {
             ctx.dispatch_typed_action(wrap(PostAction::ToggleReaction {
                 post: post.clone(),
@@ -527,7 +535,7 @@ pub fn render_toolbar<A: Action + Clone>(
         );
         // Not over the open picker.
         if !toolbar.picker_open {
-            react = react.with_tooltip(tooltip("Add Reaction"));
+            react = react.with_tooltip(tooltip("Add a reaction"));
         }
         let react = react
             .build()
@@ -544,7 +552,7 @@ pub fn render_toolbar<A: Action + Clone>(
         let wrap = host.wrap;
         let reply =
             icon_button_with_color(appearance, Icon::Reply, false, states.reply.clone(), color)
-                .with_tooltip(tooltip("Reply"))
+                .with_tooltip(tooltip("Reply in the thread"))
                 .build()
                 .on_click(move |ctx, _, _| {
                     ctx.dispatch_typed_action(wrap(PostAction::Reply { post: post.clone() }))
@@ -561,7 +569,7 @@ pub fn render_toolbar<A: Action + Clone>(
         states.more.clone(),
         color,
     )
-    .with_tooltip(tooltip("More"))
+    .with_tooltip(tooltip("More actions"))
     .build()
     .on_click(move |ctx, _, _| {
         let action = host.open_below_more(ctx, post.clone());

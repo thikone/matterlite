@@ -164,11 +164,11 @@ impl EditHistoryView {
         let size = appearance.ui_font_size();
         let text = theme.main_text_color(theme.background()).into_solid();
         let muted = theme.sub_text_color(theme.background()).into_solid();
-        let tooltip = appearance
-            .ui_builder()
-            .tool_tip("Close (Esc)".to_owned())
-            .build()
-            .finish();
+        let tooltip = ml_workspace::tooltips::button_tooltip(
+            appearance,
+            "Close the edit history",
+            Some(ml_workspace::tooltips::esc_label()),
+        );
         let close = icon_button_with_color(
             appearance,
             Icon::X,

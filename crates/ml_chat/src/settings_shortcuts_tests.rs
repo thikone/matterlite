@@ -181,3 +181,26 @@ fn the_composer_buttons_have_shortcuts_attach_on_ctrl_u() {
         });
     });
 }
+
+#[test]
+fn the_chat_buttons_have_shortcuts_without_keys() {
+    // ReportedIssues.md UI-002 step 3
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            for name in [
+                "chat:toggle_follow",
+                "chat:open_thread_beside",
+                "chat:open_thread_in_tab",
+                "chat:jump_to_day",
+                "chat:jump_to_segment",
+            ] {
+                let shortcut = list.iter().find(|shortcut| shortcut.name == name);
+                let shortcut = shortcut.unwrap_or_else(|| panic!("{name}"));
+                assert_eq!(shortcut.group, group::CHAT);
+                assert_eq!(shortcut.default_keys, None, "{name}");
+            }
+        });
+    });
+}

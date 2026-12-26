@@ -29,6 +29,10 @@ use warpui::platform::Cursor;
 use warpui::text_layout::ClipConfig;
 use warpui::{Element, EventContext};
 
+use ml_workspace::tooltips::{button_tooltip, tooltip_button};
+use warp_core::ui::appearance::Appearance;
+use warpui::ui_components::button::ButtonTooltipPosition;
+
 use crate::chats_view::{fade, icon};
 use crate::message::{CustomEmoji, MessageRenderer, OnClick, Palette, Target};
 
@@ -152,6 +156,7 @@ pub enum ActionState {
 /// What drawing a post's previews needs besides them.
 pub(crate) struct EmbedView<'a> {
     pub post: &'a Post,
+    pub appearance: &'a Appearance,
     pub palette: &'a Palette,
     pub custom_emoji: &'a CustomEmoji,
     pub on_click: OnClick,
@@ -355,18 +360,14 @@ impl EmbedView<'_> {
             let on_action = self.on_action.clone();
             let post = self.post.id.clone();
             let (muted, text_color) = (self.palette.muted, self.palette.text);
+            let tip = button_tooltip(self.appearance, "Remove the link preview", None);
             top.add_child(
-                Hoverable::new((self.state)("remove"), move |mouse| {
-                    icon(
-                        Icon::X,
-                        if mouse.is_hovered() {
-                            text_color
-                        } else {
-                            muted
-                        },
-                        small,
-                    )
-                })
+                tooltip_button(
+                    (self.state)("remove"),
+                    tip,
+                    ButtonTooltipPosition::Above,
+                    move |over| icon(Icon::X, if over { text_color } else { muted }, small),
+                )
                 .with_cursor(Cursor::PointingHand)
                 .on_click(move |ctx, _, _| on_action(EmbedAction::RemovePreview(post.clone()), ctx))
                 .finish(),

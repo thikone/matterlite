@@ -30,6 +30,12 @@ pub fn button_tooltip(
     }
 }
 
+/// Esc as tooltips show it, for a button Esc does the same as (a fixed key).
+pub fn esc_label() -> String {
+    let esc = warpui::keymap::Keystroke::parse("escape").expect("escape parses");
+    keybindings::keystroke_label(&esc, cfg!(target_os = "macos"))
+}
+
 /// A button's tooltip with the keys of the shortcut `name` as bound now, if it has any.
 pub fn shortcut_tooltip(app: &AppContext, label: &str, name: &str) -> Box<dyn Element> {
     button_tooltip(

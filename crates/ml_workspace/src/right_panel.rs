@@ -87,6 +87,11 @@ impl View for RightPanel {
             self.close_mouse_state.clone(),
             theme.sub_text_color(theme.background()),
         )
+        .with_tooltip({
+            let esc = crate::tooltips::esc_label();
+            let tooltip = crate::tooltips::button_tooltip(appearance, "Close the panel", Some(esc));
+            move || tooltip
+        })
         .build()
         .on_click(|ctx, _, _| ctx.dispatch_typed_action(WorkspaceAction::ToggleRightPanel))
         .with_cursor(Cursor::PointingHand)
