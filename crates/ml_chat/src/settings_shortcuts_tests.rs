@@ -164,3 +164,20 @@ fn a_recorded_key_is_saved_and_esc_cancels() {
         assert!(app.key_bindings_dispatching_enabled(window));
     });
 }
+
+#[test]
+fn the_composer_buttons_have_shortcuts_attach_on_ctrl_u() {
+    // ReportedIssues.md COMP-004: listed on the Shortcuts page, Attach files with the webapp's key
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            let find = |name: &str| list.iter().find(|shortcut| shortcut.name == name).cloned();
+            let attach = find(crate::composer_view::ATTACH_FILES).unwrap();
+            assert_eq!(attach.group, group::CHAT);
+            assert_eq!(attach.default_keys, Some(keys("cmdorctrl-u")));
+            let new_file = find(crate::composer_view::NEW_TEXT_FILE).unwrap();
+            assert_eq!(new_file.keys, None);
+        });
+    });
+}

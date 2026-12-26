@@ -3,6 +3,8 @@
 // Original: Copyright (C) 2020-2026 Denver Technologies, Inc.
 
 use std::borrow::Cow;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use pathfinder_geometry::vector::vec2f;
 
@@ -15,6 +17,28 @@ use crate::geometry::vector::Vector2F;
 use crate::platform::Cursor;
 use crate::ui_components::components::{UiComponent, UiComponentStyles};
 use crate::ui_components::text::Span;
+
+/// MatterLite: the delay before a button's tooltip shows, in milliseconds; [`TOOLTIPS_OFF`]: no
+/// tooltips. The app sets it from its Appearance settings (ReportedIssues.md UI-002); until then
+/// tooltips show at once, as in Warp.
+static TOOLTIP_DELAY_MS: AtomicU64 = AtomicU64::new(0);
+const TOOLTIPS_OFF: u64 = u64::MAX;
+
+/// Sets the delay before buttons' tooltips show, for every button; `None` turns them off.
+pub fn set_tooltip_delay(delay: Option<Duration>) {
+    let ms = delay.map_or(TOOLTIPS_OFF, |delay| {
+        delay.as_millis().min(u128::from(TOOLTIPS_OFF - 1)) as u64
+    });
+    TOOLTIP_DELAY_MS.store(ms, Ordering::Relaxed);
+}
+
+/// The delay before buttons' tooltips show; `None`: they are off.
+pub fn tooltip_delay() -> Option<Duration> {
+    match TOOLTIP_DELAY_MS.load(Ordering::Relaxed) {
+        TOOLTIPS_OFF => None,
+        ms => Some(Duration::from_millis(ms)),
+    }
+}
 
 /// Enum specifying relative alignment of the text and icon within
 /// a button.  "First" is used instead of left/right to make this
@@ -132,12 +156,25 @@ pub enum ButtonTooltipPosition {
 
 impl UiComponent for Button {
     type ElementType = Hoverable;
-    fn build(self) -> Hoverable {
+    fn build(mut self) -> Hoverable {
         let disabled = self.disabled;
         let cursor = self.cursor;
+        // MatterLite: the tooltip waits for the buttons' delay; the hover styles don't, as they
+        // follow the pointer (`is_mouse_over_element`)
+        let delay = match (self.render_tooltip_fn.is_some(), tooltip_delay()) {
+            (false, _) => None,
+            (true, None) => {
+                self.render_tooltip_fn = None;
+                None
+            }
+            (true, Some(delay)) => Some(delay).filter(|delay| !delay.is_zero()),
+        };
         let mut hoverable = Hoverable::new(self.hover_state.clone(), |state| {
             self.render_inner_button(state)
         });
+        if let Some(delay) = delay {
+            hoverable = hoverable.with_hover_in_delay(delay);
+        }
         if let Some(cursor) = cursor {
             hoverable = hoverable.with_cursor(cursor);
         }
@@ -397,44 +434,7 @@ impl Button {
             let mut stack = Stack::new();
             stack.add_child(container);
             let tooltip = render_tooltip_fn();
-            let tooltip_offset = match self.tooltip_position {
-                ButtonTooltipPosition::Above => OffsetPositioning::offset_from_parent(
-                    vec2f(0., -8.),
-                    ParentOffsetBounds::WindowByPosition,
-                    ParentAnchor::TopMiddle,
-                    ChildAnchor::BottomMiddle,
-                ),
-                ButtonTooltipPosition::Below => OffsetPositioning::offset_from_parent(
-                    vec2f(0., 8.),
-                    ParentOffsetBounds::WindowByPosition,
-                    ParentAnchor::BottomMiddle,
-                    ChildAnchor::TopMiddle,
-                ),
-                ButtonTooltipPosition::AboveLeft => OffsetPositioning::offset_from_parent(
-                    vec2f(0., -8.),
-                    ParentOffsetBounds::WindowByPosition,
-                    ParentAnchor::TopLeft,
-                    ChildAnchor::BottomLeft,
-                ),
-                ButtonTooltipPosition::BelowLeft => OffsetPositioning::offset_from_parent(
-                    vec2f(0., 8.),
-                    ParentOffsetBounds::WindowByPosition,
-                    ParentAnchor::BottomLeft,
-                    ChildAnchor::TopLeft,
-                ),
-                ButtonTooltipPosition::AboveRight => OffsetPositioning::offset_from_parent(
-                    vec2f(0., -8.),
-                    ParentOffsetBounds::WindowByPosition,
-                    ParentAnchor::TopRight,
-                    ChildAnchor::BottomRight,
-                ),
-                ButtonTooltipPosition::BelowRight => OffsetPositioning::offset_from_parent(
-                    vec2f(0., 8.),
-                    ParentOffsetBounds::WindowByPosition,
-                    ParentAnchor::BottomRight,
-                    ChildAnchor::TopRight,
-                ),
-            };
+            let tooltip_offset = tooltip_positioning(self.tooltip_position);
             stack.add_positioned_overlay_child(tooltip, tooltip_offset);
             return stack.finish();
         }
@@ -445,5 +445,48 @@ impl Button {
     pub fn set_clicked_styles(mut self, styles: Option<UiComponentStyles>) -> Self {
         self.clicked_styles = styles;
         self
+    }
+}
+
+/// Where a button's tooltip goes, relative to the button (MatterLite: shared with buttons their
+/// hosts draw, ReportedIssues.md UI-002).
+pub fn tooltip_positioning(position: ButtonTooltipPosition) -> OffsetPositioning {
+    match position {
+        ButtonTooltipPosition::Above => OffsetPositioning::offset_from_parent(
+            vec2f(0., -8.),
+            ParentOffsetBounds::WindowByPosition,
+            ParentAnchor::TopMiddle,
+            ChildAnchor::BottomMiddle,
+        ),
+        ButtonTooltipPosition::Below => OffsetPositioning::offset_from_parent(
+            vec2f(0., 8.),
+            ParentOffsetBounds::WindowByPosition,
+            ParentAnchor::BottomMiddle,
+            ChildAnchor::TopMiddle,
+        ),
+        ButtonTooltipPosition::AboveLeft => OffsetPositioning::offset_from_parent(
+            vec2f(0., -8.),
+            ParentOffsetBounds::WindowByPosition,
+            ParentAnchor::TopLeft,
+            ChildAnchor::BottomLeft,
+        ),
+        ButtonTooltipPosition::BelowLeft => OffsetPositioning::offset_from_parent(
+            vec2f(0., 8.),
+            ParentOffsetBounds::WindowByPosition,
+            ParentAnchor::BottomLeft,
+            ChildAnchor::TopLeft,
+        ),
+        ButtonTooltipPosition::AboveRight => OffsetPositioning::offset_from_parent(
+            vec2f(0., -8.),
+            ParentOffsetBounds::WindowByPosition,
+            ParentAnchor::TopRight,
+            ChildAnchor::BottomRight,
+        ),
+        ButtonTooltipPosition::BelowRight => OffsetPositioning::offset_from_parent(
+            vec2f(0., 8.),
+            ParentOffsetBounds::WindowByPosition,
+            ParentAnchor::BottomRight,
+            ChildAnchor::TopRight,
+        ),
     }
 }

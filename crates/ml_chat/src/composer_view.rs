@@ -21,6 +21,7 @@ use ml_editor::{
     EditOrigin, EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent,
     InteractionState, NavigationKey, PropagateAndNoOpNavigationKeys, TextOptions,
 };
+use ml_workspace::tooltips::{shortcut_tooltip, tooltip_button};
 use mm_model::{ChannelId, ChannelType, PostId};
 use mm_sync::Command;
 use warp_core::ui::appearance::Appearance;
@@ -31,6 +32,7 @@ use warpui::elements::{
     Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text, Wrap,
 };
 use warpui::platform::Cursor;
+use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::{
     AppContext, Element, Entity, FocusContext, SingletonEntity as _, View, ViewContext, ViewHandle,
 };
@@ -41,6 +43,10 @@ use crate::composer::{
     self, EnterKey, EnterPrefs, OnEnter, TypingThrottle, length_error, max_post_size,
 };
 use crate::session::{Session, SessionEvent, UploadEvent};
+
+/// The shortcuts of the composer's buttons, in the chat (`ChannelView`).
+pub const NEW_TEXT_FILE: &str = "chat:new_text_file";
+pub const ATTACH_FILES: &str = "chat:attach_files";
 
 /// The composer grows with its text up to this height, then scrolls.
 const MAX_EDITOR_HEIGHT: f32 = 240.;
@@ -206,6 +212,13 @@ impl ComposerView {
     }
 
     /// Whether files can be attached here (the server allows them, the chat takes posts).
+    /// New text file or Attach files from a shortcut: as the button, when the composer shows it.
+    pub fn press(&mut self, action: ComposerAction, ctx: &mut ViewContext<Self>) {
+        if self.can_attach(ctx) {
+            warpui::TypedActionView::handle_action(self, &action, ctx);
+        }
+    }
+
     fn can_attach(&self, app: &AppContext) -> bool {
         self.channel.is_some()
             && self.blocked.is_none()
@@ -1223,27 +1236,34 @@ impl View for ComposerView {
                     );
                 }
                 if self.can_attach(app) {
-                    row.add_child(
-                        Hoverable::new(self.snippet_state.clone(), move |state| {
-                            icon(
-                                Icon::TextBlock,
-                                if state.is_hovered() { text } else { muted },
-                                size + 2.,
+                    // ReportedIssues.md COMP-004: what a click does and the shortcut
+                    let button =
+                        |state: &MouseStateHandle, glyph: Icon, label: &str, name: &str| {
+                            tooltip_button(
+                                state.clone(),
+                                shortcut_tooltip(app, label, name),
+                                ButtonTooltipPosition::AboveRight,
+                                move |over| icon(glyph, if over { text } else { muted }, size + 2.),
                             )
-                        })
-                        .with_cursor(Cursor::PointingHand)
+                            .with_cursor(Cursor::PointingHand)
+                        };
+                    row.add_child(
+                        button(
+                            &self.snippet_state,
+                            Icon::TextBlock,
+                            "New text file, attached to the message",
+                            NEW_TEXT_FILE,
+                        )
                         .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::NewSnippet))
                         .finish(),
                     );
                     row.add_child(
-                        Hoverable::new(self.attach_state.clone(), move |state| {
-                            icon(
-                                Icon::Paperclip,
-                                if state.is_hovered() { text } else { muted },
-                                size + 2.,
-                            )
-                        })
-                        .with_cursor(Cursor::PointingHand)
+                        button(
+                            &self.attach_state,
+                            Icon::Paperclip,
+                            "Attach files",
+                            ATTACH_FILES,
+                        )
                         .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::Attach))
                         .finish(),
                     );

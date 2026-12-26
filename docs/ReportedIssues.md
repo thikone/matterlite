@@ -24,7 +24,15 @@ The issues are fixed one at a time, each in its own commit, the small ones first
     - Done: the post, files, MapWrap topic, team, tab, ⚙ and account menus and History's menus use `render_menu` (`crates/warp_core/src/ui/menu.rs`); History's focus list keeps its scrolling rows in the shared card (`menu_card`).
     - One spacing for all of them, and a bar on the left marks the current choice, in place of History's "• " and highlighted row (user decisions).
     - The team menu's bar takes the theme accent, as the account menu's does.
-11. UI-002 with COMP-004, area by area.
+11. UI-002 with COMP-004, area by area, one commit each (user decision):
+    1. The base (the delay setting, delayed button tooltips, a shortcut per button) and the composer (COMP-004).
+    2. The file view.
+    3. The chat: its header, the post toolbar, threads and the right panel.
+    4. The tool panel's pages.
+    5. The tab bar and the window buttons.
+    6. Settings and themes.
+    7. Dialogs and sign-in.
+    8. Calendar, MapWrap and the image viewer.
 12. COMP-003.
 13. CHAT-002.
 14. CHAT-004, which reuses CHAT-002's copy and save formats.
@@ -487,7 +495,7 @@ Pending.
 ## COMP-004: The composer buttons have no tooltips
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 Add tooltips for buttons in composer - attach new text file and attach file.
@@ -510,7 +518,15 @@ Add tooltips for buttons in composer - attach new text file and attach file.
 None.
 
 ### Resolution
-Pending.
+- The two buttons show a tooltip above them after the buttons' delay (UI-002): "New text file, attached to the message" and "Attach files", each with its shortcut's keys when it has some (`ComposerView::render` in `crates/ml_chat/src/composer_view.rs`, with `tooltip_button` and `shortcut_tooltip` from `crates/ml_workspace/src/tooltips.rs`).
+- Each button's action is a shortcut in the chat, its composer included (`ChannelAction::Composer` in `crates/ml_chat/src/channel_view.rs`; user decision), in the Chat group of the Shortcuts page:
+  - `chat:attach_files`, Ctrl/Cmd+U by default, as in the webapp;
+  - `chat:new_text_file`, without keys (user decision: keys only where one is known).
+  - Either does nothing while the composer can't attach files, as its button isn't there then (`ComposerView::press`).
+- `docs/MatterLite.md` §10.5 (a row and Button tooltips) and §14.2.
+- Tests: `the_composer_buttons_have_shortcuts_attach_on_ctrl_u` (`crates/ml_chat/src/settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
+- Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+- Not tested: live in the app (the tooltip's place and delay), and on the Linux VM.
 
 ### Verification
 Pending.
@@ -674,7 +690,7 @@ Pending.
 ## UI-002: Buttons have no tooltips with their shortcuts
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: In progress
 
 ### Description
 Buttons should have tooltips with short description and assosiated keyboard shortcut if exists - like action buttons when editing a file or snippet.txt.
@@ -707,7 +723,17 @@ Buttons should have tooltips with short description and assosiated keyboard shor
 None.
 
 ### Resolution
-Pending.
+Built area by area, in the steps of the plan.
+
+Step 1, the base and the composer:
+- The delay: `appearance.tooltips.button_delay_ms`, 2000 ms by default, 0 to 5000 in 100 ms steps, 0 turning the tooltips off (user decision), on Settings › Appearance › Tooltips (`crates/ml_themes/src/display.rs`, `crates/ml_chat/src/settings_pages.rs`).
+- Every WarpUI `Button` with a tooltip waits for it (`set_tooltip_delay` and `Button::build` in `crates/warpui_core/src/ui_components/button.rs`); its hover look doesn't, as it follows the pointer at once.
+  - So the buttons that showed a tooltip at once (the tab bar's, the post toolbar's, the panels' icon buttons and the others built on `Button`) wait for the delay from now on.
+- A button a view draws itself gets the same tooltip with `tooltip_button`, and the tooltip text with `button_tooltip` or `shortcut_tooltip` (`crates/ml_workspace/src/tooltips.rs`); the tab bar's icon buttons use `button_tooltip` too.
+- The tab tooltips keep their 700 ms (they are on tabs, not buttons).
+- The composer's buttons: COMP-004.
+- Tests: `a_tooltip_delay_of_0_turns_button_tooltips_off` (`crates/ml_themes/src/display.rs`) and `the_button_tooltip_delay_is_on_the_appearance_page` (`crates/ml_chat/src/settings_pages_tests.rs`).
+- Not tested: live in the app, and on the Linux VM.
 
 ### Verification
 Pending.

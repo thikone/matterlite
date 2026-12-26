@@ -15,7 +15,8 @@ use enum_iterator::Sequence;
 use ml_editor::vim_registers::VimSettings;
 use ml_editor::{CursorBlink, CursorDisplayType, EditorSettings, SelectionSettings};
 use ml_themes::display::{
-    BUNDLED_MONOSPACE, DEFAULT_ZOOM, DisplaySettings, MONOSPACE_SIZES, ZOOM_LEVELS,
+    BUNDLED_MONOSPACE, BUTTON_TOOLTIP_DELAYS, BUTTON_TOOLTIP_STEP, DEFAULT_ZOOM, DisplaySettings,
+    MONOSPACE_SIZES, ZOOM_LEVELS,
 };
 use ml_themes::{ThemeChooserMode, ThemeKind, ThemeSettings};
 use ml_workspace::settings_page::search_terms_match;
@@ -158,6 +159,7 @@ pub enum SettingKey {
     CursorBlink,
     MaxOpenTabs,
     AwayAfter,
+    ButtonTooltipDelay,
     // Tabs (M9 step 8b).
     NewTabPlacement,
     TabCloseButton,
@@ -822,6 +824,23 @@ fn appearance_page(app: &AppContext) -> Vec<Section> {
             )],
         },
         Section {
+            title: "Tooltips",
+            rows: vec![row(
+                SettingKey::ButtonTooltipDelay,
+                "Button tooltip delay (ms)",
+                "appearance.tooltips.button_delay_ms",
+                Control::Number {
+                    value: usize::from(
+                        (*display.button_tooltip_delay.value())
+                            .clamp(BUTTON_TOOLTIP_DELAYS.0, BUTTON_TOOLTIP_DELAYS.1),
+                    ),
+                    min: usize::from(BUTTON_TOOLTIP_DELAYS.0),
+                    max: usize::from(BUTTON_TOOLTIP_DELAYS.1),
+                    step: usize::from(BUTTON_TOOLTIP_STEP),
+                },
+            )],
+        },
+        Section {
             title: "Text",
             rows: vec![
                 row(
@@ -1339,6 +1358,16 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
                 value.saturating_sub(1)
             };
             set!(DisplaySettings, monospace_font_size, value.clamp(min, max));
+        }
+        (SettingKey::ButtonTooltipDelay, Change::Step(up)) => {
+            let value = *DisplaySettings::as_ref(app).button_tooltip_delay.value();
+            let (min, max) = BUTTON_TOOLTIP_DELAYS;
+            let value = if up {
+                value.saturating_add(BUTTON_TOOLTIP_STEP)
+            } else {
+                value.saturating_sub(BUTTON_TOOLTIP_STEP)
+            };
+            set!(DisplaySettings, button_tooltip_delay, value.clamp(min, max));
         }
         (SettingKey::CursorBlink, Change::Toggle) => {
             let blink = *EditorSettings::as_ref(app).cursor_blink.value();

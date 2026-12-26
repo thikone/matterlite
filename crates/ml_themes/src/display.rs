@@ -2,8 +2,9 @@
 // Modelled on warp-terminal `app/src/window_settings.rs` (`zoom_level`, its steps) and
 // `app/src/settings/font.rs` (`font_name`, `font_size`) @ 5bb7bcc6a; the code is new.
 
-//! The window's zoom and the monospace font (M9 step 1b): settings, and the model that
-//! applies them to the app's zoom factor and to [`Appearance`].
+//! The window's zoom, the monospace font (M9 step 1b) and the buttons' tooltip delay
+//! (ReportedIssues.md UI-002): settings, and the model that applies them to the app's zoom
+//! factor, to [`Appearance`] and to WarpUI's buttons.
 
 use settings::Setting as _;
 use warpui::{AppContext, Entity, ModelContext, SingletonEntity};
@@ -19,6 +20,10 @@ pub const DEFAULT_ZOOM: u16 = 100;
 /// The bundled monospace font, the default.
 pub const BUNDLED_MONOSPACE: &str = "Hack";
 pub const MONOSPACE_SIZES: (u16, u16) = (8, 32);
+/// The buttons' tooltip delay, in milliseconds: its range and step; 0 turns the tooltips off.
+pub const BUTTON_TOOLTIP_DELAYS: (u16, u16) = (0, 5000);
+pub const BUTTON_TOOLTIP_STEP: u16 = 100;
+pub const DEFAULT_BUTTON_TOOLTIP_DELAY: u16 = 2000;
 
 mod display_settings {
     use settings::SupportedPlatforms;
@@ -49,6 +54,14 @@ mod display_settings {
             toml_path: "appearance.text.font_size",
             description: "The size of the monospace font, in points (8 to 32).",
         },
+        button_tooltip_delay: ButtonTooltipDelay {
+            type: u16,
+            default: super::DEFAULT_BUTTON_TOOLTIP_DELAY,
+            supported_platforms: SupportedPlatforms::ALL,
+            private: false,
+            toml_path: "appearance.tooltips.button_delay_ms",
+            description: "How long the pointer rests on a button before its tooltip shows what it does and its shortcut, in milliseconds (0 to 5000); 0 turns these tooltips off.",
+        },
     ]);
 }
 
@@ -71,6 +84,16 @@ pub fn next_zoom(level: u16, up: bool) -> Option<u16> {
     } else {
         ZOOM_LEVELS.iter().rev().copied().find(|step| *step < level)
     }
+}
+
+/// The buttons' tooltip delay as WarpUI's buttons take it: `None` for 0 (off).
+pub fn button_tooltip_delay(app: &AppContext) -> Option<std::time::Duration> {
+    tooltip_delay_of(*DisplaySettings::as_ref(app).button_tooltip_delay.value())
+}
+
+fn tooltip_delay_of(ms: u16) -> Option<std::time::Duration> {
+    let ms = ms.clamp(BUTTON_TOOLTIP_DELAYS.0, BUTTON_TOOLTIP_DELAYS.1);
+    (ms > 0).then(|| std::time::Duration::from_millis(u64::from(ms)))
 }
 
 /// Zooms in or out one level, saving it.
@@ -112,10 +135,12 @@ impl Display {
                 DisplaySettingsChangedEvent::ZoomLevel { .. } => apply_zoom(ctx),
                 DisplaySettingsChangedEvent::MonospaceFontName { .. }
                 | DisplaySettingsChangedEvent::MonospaceFontSize { .. } => apply_font(ctx),
+                DisplaySettingsChangedEvent::ButtonTooltipDelay { .. } => apply_tooltip_delay(ctx),
             },
         );
         apply_zoom(ctx);
         apply_font(ctx);
+        apply_tooltip_delay(ctx);
         Self
     }
 }
@@ -123,6 +148,10 @@ impl Display {
 fn apply_zoom(app: &mut AppContext) {
     let factor = f32::from(zoom_level(app)) / 100.;
     app.set_zoom_factor(factor);
+}
+
+fn apply_tooltip_delay(app: &mut AppContext) {
+    warpui::ui_components::button::set_tooltip_delay(button_tooltip_delay(app));
 }
 
 fn apply_font(app: &mut AppContext) {
@@ -162,5 +191,14 @@ mod tests {
         assert_eq!(next_zoom(50, false), None);
         assert_eq!(clamp_zoom(20), 50);
         assert_eq!(clamp_zoom(900), 350);
+    }
+
+    #[test]
+    fn a_tooltip_delay_of_0_turns_button_tooltips_off() {
+        // ReportedIssues.md UI-002
+        use std::time::Duration;
+        assert_eq!(tooltip_delay_of(0), None);
+        assert_eq!(tooltip_delay_of(2000), Some(Duration::from_millis(2000)));
+        assert_eq!(tooltip_delay_of(9000), Some(Duration::from_millis(5000)));
     }
 }

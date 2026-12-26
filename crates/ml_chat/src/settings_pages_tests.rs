@@ -451,6 +451,37 @@ fn the_idle_time_before_activity_stops_is_on_the_chats_page() {
 }
 
 #[test]
+fn the_button_tooltip_delay_is_on_the_appearance_page() {
+    // ReportedIssues.md UI-002: 2000 ms by default, in 100 ms steps from 0 (off) to 5000
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        initialize_app(&mut app, &dir.path().join("settings.toml"));
+        let delay = |app: &App| match find_row(
+            app,
+            SettingsPage::Appearance,
+            SettingKey::ButtonTooltipDelay,
+        )
+        .control
+        {
+            Control::Number { value, .. } => value,
+            control => panic!("{control:?}"),
+        };
+        assert_eq!(delay(&app), 2000);
+        app.update(|app| apply(SettingKey::ButtonTooltipDelay, Change::Step(true), app));
+        assert_eq!(delay(&app), 2100);
+        for _ in 0..100 {
+            app.update(|app| apply(SettingKey::ButtonTooltipDelay, Change::Step(false), app));
+        }
+        assert_eq!(delay(&app), 0);
+        app.read(|app| assert_eq!(ml_themes::display::button_tooltip_delay(app), None));
+        for _ in 0..100 {
+            app.update(|app| apply(SettingKey::ButtonTooltipDelay, Change::Step(true), app));
+        }
+        assert_eq!(delay(&app), 5000);
+    });
+}
+
+#[test]
 fn the_idle_time_steps_by_more_as_it_grows() {
     let ups: Vec<usize> = std::iter::successors(Some(10), |&secs| {
         Some(away_after_step(secs, true)).filter(|&next| next != secs)

@@ -1170,6 +1170,7 @@ the file viewer's editing keys are fixed.
 | `Alt+↑/↓`, `Alt+Shift+↑/↓` | Previous/next chat in the list, previous/next unread |
 | `Ctrl/Cmd+F` | Focus the History search bar for the active chat |
 | `Ctrl/Cmd+Shift+F` | Server-wide Search tab |
+| `Ctrl/Cmd+U` | Attach files to the message in the chat's composer, as in the webapp; "New text file" has a shortcut without keys (ReportedIssues.md COMP-004) |
 | `Esc` | Mark the active chat read / close the right panel / close the file shown, asking first about changes (outside Vim) |
 | `↑` in empty composer | Edit last own message |
 | Typing, `Ctrl/Cmd` combinations and editing keys in the chat itself (no field or menu has the keyboard) | Go to the composer, at its cursor: text, `Ctrl/Cmd+V`, `+A`, `+X`, `+Z`, Backspace, Delete, arrows, Home, End; not Enter (it would send the draft), Tab or `Ctrl+Alt` (AltGr on Windows and Linux, which types text) (ReportedIssues.md COMP-002) |
@@ -1185,6 +1186,13 @@ The text menu is `ml_editor::text_menu`.
 **Menus.** All menus share one look (`warp_core::ui::menu`): the same card, rows and spacing, a mark before an item and a badge and its keys after it.
 A bar on the left marks the current choice: the shown account, the team, History's "Show:" filter and its focus.
 History's focus menu stays a scrolling list of topics, in the same card.
+
+**Button tooltips** (ReportedIssues.md UI-002).
+A button shows what a click does and its shortcut once the pointer has rested on it for the delay on Settings › Appearance › Tooltips (`appearance.tooltips.button_delay_ms`: 0 to 5000 ms in 100 ms steps, 2000 by default; 0 turns them off).
+The button's hover look shows at once; other tooltips, such as the tabs' after 700 ms, keep their own timing.
+WarpUI's `Button` waits for the delay itself, and `ml_workspace::tooltips::tooltip_button` does the same for a button its view draws.
+Each button's action is a shortcut on Settings › Keyboard shortcuts, without keys unless one is known (Ctrl/Cmd+U for Attach files).
+The buttons get them area by area (ReportedIssues.md, Plan); done so far: the composer.
 
 ### 10.6 Tool panel: mapping the webapp's panes
 
@@ -1760,7 +1768,7 @@ Dirty state, "unsaved changes" prompts and external-change detection come from
 
 **Sending**
 
-- Attach via button or file dialog, drag-and-drop onto the channel, or paste an image from the
+- Attach via button (Ctrl/Cmd+U) or file dialog, drag-and-drop onto the channel, or paste an image from the
   clipboard (WarpUI clipboard). Attachments show as chips above the composer, with upload
   progress (`client_ids` correlate each file to its upload, `WebApp §5.6`).
 - Click an attachment chip **before sending** to open it in the same viewer/editor and

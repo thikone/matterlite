@@ -57,7 +57,7 @@ use warpui::{
 use crate::chats::{ChannelIcon, channel_icon as icon_kind};
 use crate::chats_view::{channel_icon, fade, icon};
 use crate::composer::{self, EnterKey, EnterPrefs, OnEnter};
-use crate::composer_view::{ComposerEvent, ComposerView, editor_options};
+use crate::composer_view::{ComposerAction, ComposerEvent, ComposerView, editor_options};
 use crate::embed_cards::{self, ActionState, EmbedAction, EmbedView, Extras};
 use crate::emoji_picker::{EmojiPickerView, PickerEvent};
 use crate::file_cards::{self, CardFiles, CardStyle, FileCard, Transfer};
@@ -130,6 +130,8 @@ const SCROLLBAR: warpui::elements::ScrollbarWidth = warpui::elements::ScrollbarW
 #[derive(Clone, Debug, PartialEq)]
 pub enum ChannelAction {
     Click(Target),
+    /// A shortcut of a composer button: the chat's composer does what the button does.
+    Composer(ComposerAction),
     Load(HoleKind),
     /// "Load" in a gap between loaded stretches: the posts before the one below it.
     LoadGap(PostId),
@@ -276,6 +278,20 @@ pub(crate) fn init(app: &mut AppContext) {
             "Jump to the newest message",
             ChannelAction::JumpToNewest,
             "cmdorctrl-end",
+        ),
+        // the composer's buttons (ReportedIssues.md COMP-004); Ctrl/Cmd+U as in the webapp
+        EditableBinding::new(
+            crate::composer_view::NEW_TEXT_FILE,
+            keybindings::described("New text file, attached to the message"),
+            ChannelAction::Composer(ComposerAction::NewSnippet),
+        )
+        .with_context_predicate(id!("ChannelView"))
+        .with_group(group::CHAT),
+        binding(
+            crate::composer_view::ATTACH_FILES,
+            "Attach files",
+            ChannelAction::Composer(ComposerAction::Attach),
+            "cmdorctrl-u",
         ),
     ]);
 }
@@ -4156,6 +4172,11 @@ impl TypedActionView for ChannelView {
             ChannelAction::Topic(action) => self.on_topic_action(action, ctx),
             ChannelAction::JumpToDay => self.jump_to_day(ctx),
             ChannelAction::JumpToSegment => self.jump_to_segment(ctx),
+            ChannelAction::Composer(action) => {
+                let action = action.clone();
+                self.composer
+                    .update(ctx, |composer, ctx| composer.press(action, ctx));
+            }
             ChannelAction::JumpToNewest => {
                 self.jump_to_bottom(ctx);
                 // Opened at the first unread post: the newest page may not be loaded yet.

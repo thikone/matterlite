@@ -371,17 +371,8 @@ fn tab_bar_icon_button(
     } else {
         theme.sub_text_color(theme.background())
     };
-    let tooltip = label.map(|label| match shortcut {
-        Some(shortcut) => appearance
-            .ui_builder()
-            .tool_tip_with_sublabel(label.to_owned(), shortcut.to_owned())
-            .build()
-            .finish(),
-        None => appearance
-            .ui_builder()
-            .tool_tip(label.to_owned())
-            .build()
-            .finish(),
+    let tooltip = label.map(|label| {
+        crate::tooltips::button_tooltip(appearance, label, shortcut.map(str::to_owned))
     });
     let mut button = icon_button_with_color(appearance, icon, active, mouse_state.clone(), color);
     if active {
