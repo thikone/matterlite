@@ -16,6 +16,8 @@ use crate::platform::keyboard::KeyCode;
 
 type Handler = Box<dyn FnMut(&mut EventContext, &AppContext, Vector2F) -> DispatchEventResult>;
 type KeyHandler = Box<dyn FnMut(&mut EventContext, &AppContext, &Keystroke) -> DispatchEventResult>;
+/// MatterLite: text typed while no text field took it (`Event::TypedCharacters`).
+type TypedHandler = Box<dyn FnMut(&mut EventContext, &AppContext, &str) -> DispatchEventResult>;
 /// The wheel's delta, whether it is in pixels (`precise`, a trackpad) or in lines, and the
 /// modifiers.
 type ScrollHandler = Box<
@@ -67,6 +69,7 @@ pub struct EventHandler {
     mouse_dragged: Option<RefCell<Handler>>,
     scroll_wheel: Option<RefCell<ScrollHandler>>,
     keydown: Option<RefCell<KeyHandler>>,
+    typed_characters: Option<RefCell<TypedHandler>>,
     modifier_state_changed: Option<RefCell<ModifierStateChangedHandler>>,
     origin: Option<Point>,
     // This is a short-term solution for properly handling events on stacks. A stack will always
@@ -94,6 +97,7 @@ impl EventHandler {
             mouse_dragged: None,
             scroll_wheel: None,
             keydown: None,
+            typed_characters: None,
             modifier_state_changed: None,
             origin: None,
             child_max_z_index: None,
@@ -111,6 +115,16 @@ impl EventHandler {
         F: 'static + FnMut(&mut EventContext, &AppContext, &Keystroke) -> DispatchEventResult,
     {
         self.keydown = Some(RefCell::new(Box::new(callback)));
+        self
+    }
+
+    /// MatterLite: text typed that no descendant took (ReportedIssues.md COMP-002: the chat
+    /// passes it to its composer).
+    pub fn on_typed_characters<F>(mut self, callback: F) -> Self
+    where
+        F: 'static + FnMut(&mut EventContext, &AppContext, &str) -> DispatchEventResult,
+    {
+        self.typed_characters = Some(RefCell::new(Box::new(callback)));
         self
     }
 
@@ -342,6 +356,14 @@ impl Element for EventHandler {
             Some(Event::KeyDown { keystroke, .. }) => {
                 if let Some(callback) = self.keydown.as_ref() {
                     return match callback.borrow_mut()(ctx, app, keystroke) {
+                        DispatchEventResult::PropagateToParent => false,
+                        DispatchEventResult::StopPropagation => true,
+                    };
+                }
+            }
+            Some(Event::TypedCharacters { chars }) => {
+                if let Some(callback) = self.typed_characters.as_ref() {
+                    return match callback.borrow_mut()(ctx, app, chars) {
                         DispatchEventResult::PropagateToParent => false,
                         DispatchEventResult::StopPropagation => true,
                     };

@@ -1172,6 +1172,7 @@ the file viewer's editing keys are fixed.
 | `Ctrl/Cmd+Shift+F` | Server-wide Search tab |
 | `Esc` | Mark the active chat read / close the right panel / close the file shown, asking first about changes (outside Vim) |
 | `↑` in empty composer | Edit last own message |
+| Typing, `Ctrl/Cmd` combinations and editing keys in the chat itself (no field or menu has the keyboard) | Go to the composer, at its cursor: text, `Ctrl/Cmd+V`, `+A`, `+X`, `+Z`, Backspace, Delete, arrows, Home, End; not Enter (it would send the draft), Tab or `Ctrl+Alt` (AltGr on Windows and Linux, which types text) (ReportedIssues.md COMP-002) |
 
 ### 10.6 Tool panel: mapping the webapp's panes
 

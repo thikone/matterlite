@@ -243,6 +243,19 @@ impl ComposerView {
             .collect()
     }
 
+    /// Text typed in the chat while it had the keyboard (ReportedIssues.md COMP-002): the
+    /// composer takes the keyboard and the text, at its cursor.
+    pub fn take_text(&mut self, text: &str, ctx: &mut ViewContext<Self>) {
+        ctx.focus(&self.editor);
+        self.editor
+            .update(ctx, |editor, ctx| editor.type_text(text, ctx));
+    }
+
+    /// The composer's text field, for keys the chat passes on to it.
+    pub fn editor(&self) -> &ViewHandle<EditorView> {
+        &self.editor
+    }
+
     /// The thread this composer replies in; empty: the chat.
     pub fn root(&self) -> &PostId {
         &self.root

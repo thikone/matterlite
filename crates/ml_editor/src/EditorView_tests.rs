@@ -229,3 +229,38 @@ fn test_placeholder_and_buffer_text() {
         });
     });
 }
+
+#[test]
+fn text_and_keys_from_another_view_act_as_if_typed_here() {
+    // ReportedIssues.md COMP-002: typing in the chat goes to its composer
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let (window, editor) = app.add_window(WindowStyle::NotStealFocus, |ctx| {
+            EditorView::single_line(Default::default(), ctx)
+        });
+        editor.update(&mut app, |editor, ctx| {
+            editor.user_insert("hello world", ctx);
+            // the cursor kept where it was: after "hello"
+            editor.select_ranges_by_byte_offset([ByteOffset::from(5)..ByteOffset::from(5)], ctx);
+            editor.type_text(",", ctx);
+        });
+        editor.read(&app, |editor, ctx| {
+            assert_eq!(editor.buffer_text(ctx), "hello, world");
+        });
+        // a shortcut of the field, sent to it without the keyboard: select all, then text
+        let select_all = if cfg!(target_os = "macos") {
+            "cmd-a"
+        } else {
+            "ctrl-a"
+        };
+        let keystroke = warpui::keymap::Keystroke::parse(select_all).unwrap();
+        let handled = app
+            .dispatch_keystroke(window, &[editor.id()], &keystroke, false)
+            .unwrap();
+        assert!(handled);
+        editor.update(&mut app, |editor, ctx| editor.type_text("bye", ctx));
+        editor.read(&app, |editor, ctx| {
+            assert_eq!(editor.buffer_text(ctx), "bye");
+        });
+    });
+}

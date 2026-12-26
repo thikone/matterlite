@@ -138,3 +138,48 @@ fn a_hole_knows_the_loaded_posts_on_both_sides() {
         (Some("b".to_owned()), Some("y".to_owned()))
     );
 }
+
+#[test]
+fn keys_the_chat_doesnt_use_go_to_the_composer_but_enter_and_tab() {
+    // ReportedIssues.md COMP-002
+    use super::super::goes_to_composer;
+    let key = |text: &str| warpui::keymap::Keystroke::parse(text).unwrap();
+    for text in [
+        "ctrl-v",
+        "ctrl-a",
+        "ctrl-x",
+        "ctrl-z",
+        "cmd-v",
+        "backspace",
+        "delete",
+        "shift-left",
+        "home",
+        "end",
+        "up",
+    ] {
+        assert!(goes_to_composer(&key(text)), "{text}");
+    }
+    // plain keys come as text; Enter would send the draft; Tab moves between controls
+    for text in [
+        "a",
+        "shift-A",
+        "space",
+        "enter",
+        "ctrl-enter",
+        "tab",
+        "shift-tab",
+        "f5",
+        "escape",
+    ] {
+        assert!(!goes_to_composer(&key(text)), "{text}");
+    }
+    // Ctrl+Alt is AltGr on Windows and Linux: what it types comes as text
+    assert_eq!(
+        goes_to_composer(&key("ctrl-alt-q")),
+        cfg!(target_os = "macos")
+    );
+    assert_eq!(
+        goes_to_composer(&key("alt-shift-X")),
+        !cfg!(target_os = "macos")
+    );
+}

@@ -46,12 +46,12 @@ use warpui::elements::{
 };
 use warpui::fonts::{FamilyId, Properties, Weight};
 use warpui::image_cache::CacheOption;
-use warpui::keymap::{EditableBinding, FixedBinding};
+use warpui::keymap::{EditableBinding, FixedBinding, Keystroke};
 use warpui::platform::Cursor;
 use warpui::ui_components::components::UiComponent as _;
 use warpui::{
     AppContext, Element, Entity, FocusContext, SingletonEntity as _, TypedActionView, View,
-    ViewContext, ViewHandle,
+    ViewContext, ViewHandle, WeakViewHandle,
 };
 
 use crate::chats::{ChannelIcon, channel_icon as icon_kind};
@@ -143,6 +143,11 @@ pub enum ChannelAction {
     JumpToSegment,
     /// `Esc`: mark the chat read now.
     MarkRead,
+    /// A key the chat doesn't use, pressed while it had the keyboard: the composer takes it
+    /// (ReportedIssues.md COMP-002).
+    KeyToComposer(Keystroke),
+    /// Text typed while the chat had the keyboard: the composer takes it, at its cursor.
+    TextToComposer(String),
     /// "Show all" in the filter banner.
     ClearFilter,
     /// A click in the chat: it takes the keyboard (PageUp/PageDown, Esc).
@@ -308,6 +313,27 @@ struct TopJumps {
     /// Its segment, when the segment's divider (or first message, without dividers) isn't
     /// wholly on screen: the title and first post.
     segment: Option<(String, PostId)>,
+}
+
+/// Whether a key the chat didn't use, pressed while it had the keyboard, goes on to its
+/// composer (ReportedIssues.md COMP-002): Ctrl or Cmd combinations, Alt ones but on macOS,
+/// and the editing keys. Not Enter, which would send the draft, nor Tab, which moves between
+/// controls; not Ctrl+Alt on Windows and Linux, where it is AltGr and types characters, nor
+/// plain keys: what they type comes as text, which goes on too.
+fn goes_to_composer(keystroke: &Keystroke) -> bool {
+    let mac = cfg!(target_os = "macos");
+    if matches!(keystroke.key.as_str(), "enter" | "tab")
+        || (keystroke.ctrl && keystroke.alt && !mac)
+    {
+        return false;
+    }
+    keystroke.cmd
+        || keystroke.ctrl
+        || (keystroke.alt && !mac)
+        || matches!(
+            keystroke.key.as_str(),
+            "backspace" | "delete" | "left" | "right" | "up" | "down" | "home" | "end"
+        )
 }
 
 /// The loads the holes near the screen ask for, the first of each.
@@ -547,6 +573,8 @@ pub struct ChannelView {
     /// The next focus of this view stays on the timeline (a click in it) instead of moving
     /// on to the composer.
     focus_timeline: bool,
+    /// This view, for the root element's key handlers to see whether it has the keyboard.
+    handle: WeakViewHandle<Self>,
     hover: Rc<RefCell<HashMap<PostId, MouseStateHandle>>>,
     toolbar: Rc<ToolbarStates>,
     menu: Option<PostMenu>,
@@ -765,6 +793,7 @@ impl ChannelView {
             stale: false,
             refresh_queued: false,
             focus_timeline: false,
+            handle: ctx.handle(),
             hover,
             toolbar,
             menu: None,
@@ -4050,10 +4079,33 @@ impl View for ChannelView {
                     .finish(),
             )
             .finish();
+        // Keys and text the chat itself has the keyboard for, with no menu open, go on to the
+        // composer (ReportedIssues.md COMP-002); a field of the chat that has the keyboard (the
+        // composer, an edit, a name) takes its own.
+        let quiet = self.menu.is_some() || self.picking.is_some() || self.topic_menu.is_some();
+        let takes = {
+            let me = self.handle.clone();
+            move |app: &AppContext| !quiet && me.upgrade(app).is_some_and(|me| me.is_focused(app))
+        };
+        let takes_text = takes.clone();
         let handled = EventHandler::new(column)
             .on_left_mouse_down(|ctx, _, _| {
                 ctx.dispatch_typed_action(ChannelAction::Focus);
                 DispatchEventResult::PropagateToParent
+            })
+            .on_keydown(move |ctx, app, keystroke| {
+                if !goes_to_composer(keystroke) || !takes(app) {
+                    return DispatchEventResult::PropagateToParent;
+                }
+                ctx.dispatch_typed_action(ChannelAction::KeyToComposer(keystroke.clone()));
+                DispatchEventResult::StopPropagation
+            })
+            .on_typed_characters(move |ctx, app, text| {
+                if !takes_text(app) {
+                    return DispatchEventResult::PropagateToParent;
+                }
+                ctx.dispatch_typed_action(ChannelAction::TextToComposer(text.to_owned()));
+                DispatchEventResult::StopPropagation
             })
             .finish();
         // Files dropped on the chat are attached to its composer.
@@ -4168,6 +4220,21 @@ impl TypedActionView for ChannelView {
             ChannelAction::Focus => {
                 self.focus_timeline = true;
                 ctx.focus_self();
+            }
+            ChannelAction::TextToComposer(text) => {
+                self.composer
+                    .update(ctx, |composer, ctx| composer.take_text(text, ctx));
+            }
+            ChannelAction::KeyToComposer(keystroke) => {
+                // the composer's field with the keyboard, then the key as if pressed there:
+                // its shortcuts (paste, select all, cut, the editing keys) take it
+                let editor = self.composer.as_ref(ctx).editor().clone();
+                ctx.focus(&editor);
+                let window = ctx.window_id();
+                let chain = ctx.view_ancestors(window, editor.id());
+                if let Err(error) = ctx.dispatch_keystroke(window, &chain, keystroke, false) {
+                    log::warn!("passing {keystroke:?} to the composer: {error:#}");
+                }
             }
             ChannelAction::Retry(pending) => {
                 Session::as_ref(ctx).send(Command::RetryPost(pending.clone()))

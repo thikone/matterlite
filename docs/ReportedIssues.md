@@ -300,7 +300,7 @@ Pending.
 ## COMP-002: Typing outside the composer does not go to the composer
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: Fixed
 
 ### Description
 Move back to composer on typing text automatically and don't miss first typed character.
@@ -336,7 +336,19 @@ Move back to composer on typing text automatically and don't miss first typed ch
 None.
 
 ### Resolution
-Pending.
+- The chat view's root element passes keys and text on to the composer while the chat view itself has the keyboard (after a click on a message or on MapWrap) and no menu or picker is open (`ChannelView::render` in `crates/ml_chat/src/channel_view.rs`); a field of the chat with the keyboard (the composer, an edit, a name) and other panes keep theirs.
+  - Typed text: the composer takes the keyboard and the text, at its cursor, so the first character isn't lost (`ChannelAction::TextToComposer`, `ComposerView::take_text` in `composer_view.rs`, `EditorView::type_text` in `crates/ml_editor/src/EditorView.rs`, Vim mode included).
+  - Keys: a key no shortcut of the chat takes is sent on to the composer's text field as if pressed there, so its shortcuts take it: Ctrl/Cmd+V, +A, +X, +Z and the others, Backspace, Delete, the arrows, Home and End (`ChannelAction::KeyToComposer`, `goes_to_composer`; user decision).
+  - Not passed on: Enter, which would send the draft, and Tab, which moves between controls (user decision).
+  - Ctrl+Alt on Windows and Linux is AltGr, which types characters on many keyboards: those keys aren't claimed, and what they type comes as text, which goes on (user decision). The composer's Ctrl+Alt shortcuts (COMP-003's formatting keys) are to be sent on when COMP-003 adds them.
+  - Keys the chat uses stay with it: Esc, PageUp/PageDown and the others bound to the chat are matched before this.
+- WarpUI's `EventHandler` gets an `on_typed_characters` callback for text no descendant took (`crates/warpui_core/src/elements/gui/event_handler.rs`).
+- `docs/MatterLite.md` §10.5: a row in the keyboard table.
+- Tests:
+  - `text_and_keys_from_another_view_act_as_if_typed_here` (`crates/ml_editor/src/EditorView_tests.rs`): text goes in at the kept cursor, and a shortcut sent to a field without the keyboard acts;
+  - `keys_the_chat_doesnt_use_go_to_the_composer_but_enter_and_tab` (`crates/ml_chat/src/channel_map_tests.rs`).
+- Tested: `cargo fmt`, `cargo clippy -D warnings` and `cargo test --workspace` on Windows.
+- Not tested: live in the app, and on the Linux VM.
 
 ### Verification
 Pending.

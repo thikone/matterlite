@@ -2755,6 +2755,17 @@ impl EditorView {
         );
     }
 
+    /// Text typed while another view had the keyboard, as if typed here (ReportedIssues.md
+    /// COMP-002): inserted at the cursor, or taken by Vim in Vim mode.
+    pub fn type_text(&mut self, text: &str, ctx: &mut ViewContext<Self>) {
+        let action = if self.vim_mode(ctx).is_some() {
+            EditorAction::VimUserInsert(UserInput::new(text))
+        } else {
+            EditorAction::UserInsert(UserInput::new(text))
+        };
+        self.handle_action(&action, ctx);
+    }
+
     pub fn user_insert(&mut self, text: &str, ctx: &mut ViewContext<Self>) {
         let should_autocomplete_symbols =
             self.autocomplete_symbols_allowed && self.autocomplete_symbols_setting;
