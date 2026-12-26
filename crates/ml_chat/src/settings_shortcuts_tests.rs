@@ -56,6 +56,7 @@ fn register_all(app: &mut App) {
     app.update(crate::chats_view::init);
     app.update(crate::files_pane::init);
     app.update(crate::search_pane::init);
+    app.update(crate::composer_view::init);
     app.update(crate::history_pane::init);
     app.update(crate::edit_history::init);
     app.update(crate::settings_view::init);
@@ -376,6 +377,42 @@ fn every_calendar_level_has_a_shortcut_week_on_ctrl_0() {
                 assert_eq!(shortcut.group, group::CALENDAR, "{name}");
                 assert_eq!(shortcut.default_keys, None, "{name}");
             }
+        });
+    });
+}
+
+#[test]
+fn the_formatting_shortcuts_have_the_webapps_keys_and_reach_the_composer() {
+    // ReportedIssues.md COMP-003 step 2
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            let find = |name: &str| {
+                list.iter()
+                    .find(|shortcut| shortcut.name == name)
+                    .unwrap_or_else(|| panic!("{name}"))
+                    .clone()
+            };
+            assert_eq!(
+                find("formatting:bold").default_keys,
+                Some(keys("cmdorctrl-b"))
+            );
+            assert_eq!(
+                find("formatting:link").default_keys,
+                Some(keys("cmdorctrl-alt-k"))
+            );
+            assert_eq!(
+                find("formatting:quote").default_keys,
+                Some(keys("shift-alt-("))
+            );
+            assert_eq!(find("formatting:heading").default_keys, None);
+            assert_eq!(find("formatting:code").group, group::TEXT_EDITING);
+            // the chat passes Ctrl/Cmd+Alt keys on when they are formatting keys
+            let link = keys("cmdorctrl-alt-k").remove(0);
+            assert!(crate::composer_view::is_formatting_key(ctx, &link));
+            let other = keys("cmdorctrl-alt-j").remove(0);
+            assert!(!crate::composer_view::is_formatting_key(ctx, &other));
         });
     });
 }

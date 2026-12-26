@@ -4195,7 +4195,8 @@ impl View for ChannelView {
                 DispatchEventResult::PropagateToParent
             })
             .on_keydown(move |ctx, app, keystroke| {
-                if !goes_to_composer(keystroke) || !takes(app) {
+                let formatting = crate::composer_view::is_formatting_key(app, keystroke);
+                if !(goes_to_composer(keystroke) || formatting) || !takes(app) {
                     return DispatchEventResult::PropagateToParent;
                 }
                 ctx.dispatch_typed_action(ChannelAction::KeyToComposer(keystroke.clone()));

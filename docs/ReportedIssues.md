@@ -439,6 +439,17 @@ Step 1, the layout and the send button:
 - Tests: none new; the composer view needs a signed-in session, which the tests don't build.
 - Not tested: live in the app, and on the Linux VM.
 
+Step 2a, the formatting keys (step 2b: the Show/Hide formatting toggle and the bar):
+- `crates/ml_editor/src/markdown_format.rs`: the webapp's `applyMarkdown` ported to Rust (Bold, Italic, Strikethrough, Heading, Link, Code, Quote, Bulleted and Numbered list), adding the Markdown or taking it away as the webapp does; its 32 test cases pass (`markdown_format_tests.rs`).
+  - Two changes: a selection starting with a line break no longer repeats the text before it, and the offsets stay within the text and on its characters.
+- `EditorAction::Format` and `EditorView::format_markdown`: the changed part of the text is replaced as a paste is (no closing bracket added), one step to undo, and the selection follows the webapp's (a link's `url` selected).
+- The shortcuts, the webapp's keys (`FORMATTING` and `init` in `composer_view.rs`), in the Text editing group, in editors that set `MARKDOWN_FORMATTING`: the composer, the thread's and the in-place edit (`editor_options`).
+  - Shift+Alt+9, 8 and 7 are bound as the symbols a US keyboard types with them (`shift-alt-(`, `*`, `&`), which the Shortcuts page shows as 9, 8 and 7.
+- The chat passes a Ctrl+Alt key on to its composer when it is a formatting shortcut's, as bound now (`is_formatting_key`; COMP-002's open point).
+- `PROVENANCE.md`: two rows; `docs/MatterLite.md` §13.
+- Tests: `the_webapps_cases_give_the_webapps_results` and three more (`crates/ml_editor/src/markdown_format_tests.rs`), `formatting_changes_the_selection_in_place_as_one_undo_step` (`EditorView_tests.rs`), `the_formatting_shortcuts_have_the_webapps_keys_and_reach_the_composer` (`settings_shortcuts_tests.rs`); the default shortcuts still have no conflicts.
+- Not tested: live in the app; on macOS, where Alt+Shift types other characters (the keys may not reach the bindings), and on the Linux VM.
+
 ### Verification
 Pending.
 

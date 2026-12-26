@@ -17,6 +17,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use ml_editor::markdown_format::MarkdownMode;
 use ml_editor::{
     EditOrigin, EditorOptions, EditorView, EnterAction, EnterSettings, Event as EditorEvent,
     InteractionState, NavigationKey, PropagateAndNoOpNavigationKeys, TextOptions,
@@ -1253,8 +1254,94 @@ pub(crate) fn editor_options(appearance: &Appearance) -> EditorOptions {
         enter_settings: enter_settings(),
         // Vim keybindings when the user turned them on (MatterLite-ComposerVim.md).
         supports_vim_mode: true,
+        // the formatting keys (ReportedIssues.md COMP-003)
+        keymap_context_modifier: Some(Box::new(|context, _| {
+            context.set.insert(ml_editor::MARKDOWN_FORMATTING);
+        })),
         ..EditorOptions::default()
     }
+}
+
+/// The message editors' formatting shortcuts, the webapp's (`keyboard_shortcuts.ts`): its
+/// mode, name, description and keys (none for Heading). Shift with 9, 8 and 7 is the key's
+/// symbol, as a US keyboard types it.
+pub const FORMATTING: [(MarkdownMode, &str, &str, Option<&str>); 9] = [
+    (
+        MarkdownMode::Bold,
+        "formatting:bold",
+        "Bold",
+        Some("cmdorctrl-b"),
+    ),
+    (
+        MarkdownMode::Italic,
+        "formatting:italic",
+        "Italic",
+        Some("cmdorctrl-i"),
+    ),
+    (
+        MarkdownMode::Strike,
+        "formatting:strikethrough",
+        "Strikethrough",
+        Some("shift-alt-X"),
+    ),
+    (MarkdownMode::Heading, "formatting:heading", "Heading", None),
+    (
+        MarkdownMode::Link,
+        "formatting:link",
+        "Link",
+        Some("cmdorctrl-alt-k"),
+    ),
+    (
+        MarkdownMode::Code,
+        "formatting:code",
+        "Code",
+        Some("cmdorctrl-alt-c"),
+    ),
+    (
+        MarkdownMode::Quote,
+        "formatting:quote",
+        "Quote",
+        Some("shift-alt-("),
+    ),
+    (
+        MarkdownMode::Bulleted,
+        "formatting:bulleted_list",
+        "Bulleted list",
+        Some("shift-alt-*"),
+    ),
+    (
+        MarkdownMode::Numbered,
+        "formatting:numbered_list",
+        "Numbered list",
+        Some("shift-alt-&"),
+    ),
+];
+
+/// The formatting shortcuts, in the message editors (ReportedIssues.md COMP-003).
+pub fn init(app: &mut AppContext) {
+    use warpui::keymap::macros::*;
+    app.register_editable_bindings(FORMATTING.map(|(mode, name, description, keys)| {
+        let binding = warpui::keymap::EditableBinding::new(
+            name,
+            ml_workspace::keybindings::described(description),
+            ml_editor::EditorAction::Format(mode),
+        )
+        .with_context_predicate(id!("EditorView") & id!(ml_editor::MARKDOWN_FORMATTING))
+        .with_group(ml_workspace::keybindings::group::TEXT_EDITING);
+        match keys {
+            Some(keys) => binding.with_key_binding(keys),
+            None => binding,
+        }
+    }));
+}
+
+/// Whether `keystroke` is a formatting shortcut's keys as bound now: the chat passes it on to
+/// its composer although it holds Ctrl+Alt (ReportedIssues.md COMP-002).
+pub fn is_formatting_key(app: &AppContext, keystroke: &warpui::keymap::Keystroke) -> bool {
+    FORMATTING.iter().any(|(_, name, _, _)| {
+        ml_workspace::keybindings::keys(app, name)
+            .is_some_and(|keys| keys.as_slice() == [keystroke.clone()])
+    })
 }
 
 /// Enter and Ctrl+Enter emit and the composer decides (the preferences and open code blocks

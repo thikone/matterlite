@@ -421,3 +421,30 @@ struct EscapeCount(usize);
 impl Entity for EscapeCount {
     type Event = ();
 }
+
+#[test]
+fn formatting_changes_the_selection_in_place_as_one_undo_step() {
+    // ReportedIssues.md COMP-003: the message editors' formatting keys and bar
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let editor = add_editor(&mut app, |ctx| EditorView::new(Default::default(), ctx));
+        editor.update(&mut app, |editor, ctx| {
+            editor.user_insert("see docs", ctx);
+            editor.select_ranges_by_byte_offset([ByteOffset::from(4)..ByteOffset::from(8)], ctx);
+        });
+        editor.update(&mut app, |editor, ctx| {
+            editor.handle_action(&EditorAction::Format(MarkdownMode::Link), ctx)
+        });
+        editor.read(&app, |editor, ctx| {
+            assert_eq!(editor.buffer_text(ctx), "see [docs](url)");
+            // the placeholder, to type the address over
+            assert_eq!(editor.selected_text(ctx), "url");
+        });
+        editor.update(&mut app, |editor, ctx| {
+            editor.handle_action(&EditorAction::Undo, ctx)
+        });
+        editor.read(&app, |editor, ctx| {
+            assert_eq!(editor.buffer_text(ctx), "see docs");
+        });
+    });
+}

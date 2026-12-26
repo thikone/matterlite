@@ -8,6 +8,7 @@ mod editor;
 
 pub use editor::*;
 
+pub mod markdown_format;
 pub mod text_menu;
 pub mod vim_registers;
 /// Carried by [`Event::Navigate`].

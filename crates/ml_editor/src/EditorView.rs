@@ -73,6 +73,7 @@ pub use {
 };
 
 use self::model::{LocalSelections, Selection, UpdateBufferOption};
+use crate::markdown_format::MarkdownMode;
 use crate::text_menu::{TextMenu, TextMenuItem, TextOffer, with_text_menu};
 use crate::vim_registers::VimSettings;
 
@@ -806,7 +807,13 @@ pub enum EditorAction {
     /// An item of the text menu.
     Menu(TextMenuItem),
     CloseMenu,
+    /// Markdown formatting of the selection (ReportedIssues.md COMP-003), in an editor whose
+    /// host sets [`MARKDOWN_FORMATTING`] in its keymap context.
+    Format(MarkdownMode),
 }
+
+/// The keymap context flag of editors that take the formatting keys (the message editors).
+pub const MARKDOWN_FORMATTING: &str = "MarkdownFormatting";
 
 impl EditorAction {
     fn should_report_active_cursor_position_updated(&self) -> bool {
@@ -2232,6 +2239,63 @@ impl EditorView {
         if self.text_menu.take().is_some() {
             ctx.notify();
         }
+    }
+
+    /// Formats the selection as Markdown (`mode`), as the webapp's formatting keys and bar do:
+    /// only the changed part of the text is replaced, as one step to undo, and the selection
+    /// follows the webapp's.
+    pub fn format_markdown(&mut self, mode: MarkdownMode, ctx: &mut ViewContext<Self>) {
+        if !self.can_edit(ctx) {
+            return;
+        }
+        let text = self.buffer_text(ctx);
+        // the first selection's range (more cursors: only it is formatted)
+        let (start, end) = {
+            let model = self.model().as_ref(ctx);
+            let (start, end) = model
+                .first_selection(ctx)
+                .to_byte_offset(model.buffer(ctx))
+                .sorted();
+            (start.as_usize(), end.as_usize())
+        };
+        let formatted = crate::markdown_format::apply(mode, &text, start, end);
+        // the common start and end stay; the middle is replaced
+        let same_start: usize = text
+            .chars()
+            .zip(formatted.text.chars())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .sum();
+        let room = text.len().min(formatted.text.len()) - same_start;
+        let same_end: usize = text[same_start..]
+            .chars()
+            .rev()
+            .zip(formatted.text[same_start..].chars().rev())
+            .take_while(|(a, b)| a == b)
+            .map(|(a, _)| a.len_utf8())
+            .scan(0, |total, len| {
+                *total += len;
+                (*total <= room).then_some(len)
+            })
+            .sum();
+        let replaced = ByteOffset::from(same_start)..ByteOffset::from(text.len() - same_end);
+        let middle = formatted.text[same_start..formatted.text.len() - same_end].to_owned();
+        self.select_ranges_by_byte_offset([replaced], ctx);
+        // inserted as a paste is: no closing bracket or quote added to it
+        self.edit(
+            ctx,
+            Edits::new().with_update_buffer(
+                PlainTextEditorViewAction::Paste,
+                EditOrigin::UserInitiated,
+                move |editor_model, ctx| {
+                    editor_model.insert(middle.as_str(), None, ctx);
+                },
+            ),
+        );
+        self.select_ranges_by_byte_offset(
+            [ByteOffset::from(formatted.start)..ByteOffset::from(formatted.end)],
+            ctx,
+        );
     }
 
     /// Whether the text menu is open.
@@ -4972,6 +5036,7 @@ impl TypedActionView for EditorView {
             OpenMenu { at, point } => self.open_text_menu(*at, *point, ctx),
             Menu(item) => self.choose_text_menu_item(*item, ctx),
             CloseMenu => self.close_text_menu(ctx),
+            Format(mode) => self.format_markdown(*mode, ctx),
             SetMarkedText {
                 marked_text,
                 selected_range,

@@ -1662,6 +1662,9 @@ everywhere).
 - Its layout is the webapp's (ReportedIssues.md COMP-003): the text on top and a row of buttons under it, at the right: new text file, attach files and the send button.
   The send button sends what is typed as Enter would, a command included, and is faded while there is nothing to send (no text and no attachment, or uploads still running); its tooltip shows Enter, or Ctrl/Cmd+Enter with that preference.
   Formatting, the emoji picker and scheduling join the row in the next steps of COMP-003.
+- Formatting keys, the webapp's (ReportedIssues.md COMP-003), in the composer, the thread's composer and a message being edited: Bold Ctrl/Cmd+B, Italic Ctrl/Cmd+I, Strikethrough Shift+Alt+X, Link Ctrl/Cmd+Alt+K, Code Ctrl/Cmd+Alt+C, Quote Shift+Alt+9, Bulleted list Shift+Alt+8, Numbered list Shift+Alt+7, Heading without keys; on the Shortcuts page under Text editing.
+  They add the Markdown around the selection or on its lines, or take it away, as the webapp's `applyMarkdown` (`ml_editor::markdown_format`, a port), in one step to undo.
+  The editors that take them set `MARKDOWN_FORMATTING` in their keymap context; the chat passes Ctrl+Alt keys on to its composer when they are formatting keys.
 - `warp_editor` (Warp's `crates/editor`) is a different editor: the one behind Warp's code
   and notebook editors. It stays in the workspace for the file viewers (§14) and is not used
   by the composer.

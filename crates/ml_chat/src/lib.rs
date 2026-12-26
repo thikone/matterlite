@@ -92,6 +92,7 @@ pub fn init(app: &mut warpui::AppContext) {
     chats_view::init(app);
     files_pane::init(app);
     search_pane::init(app);
+    composer_view::init(app);
     history_pane::init(app);
     edit_history::init(app);
     settings_view::init(app);
