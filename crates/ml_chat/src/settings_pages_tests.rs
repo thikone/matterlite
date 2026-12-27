@@ -497,3 +497,69 @@ fn the_idle_time_steps_by_more_as_it_grows() {
     // a value from settings.toml outside the range is clamped
     assert_eq!(away_after_step(5, true), 20);
 }
+
+#[test]
+fn how_messages_are_copied_is_on_the_chats_page() {
+    // ReportedIssues.md CHAT-002 step 2: a section "Copying messages" with three choices
+    App::test((), |mut app| async move {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.toml");
+        initialize_app(&mut app, &path);
+        let sections = app.read(|app| page_sections(SettingsPage::Chats, "", app));
+        let section = sections
+            .iter()
+            .find(|section| section.title == "Copying messages")
+            .unwrap();
+        let rows: Vec<(SettingKey, Control)> = section
+            .rows
+            .iter()
+            .map(|row| (row.key, row.control.clone()))
+            .collect();
+        let choice = |options: [&str; 2], selected| Control::Choice {
+            options: options.map(str::to_owned).to_vec(),
+            selected,
+        };
+        // the defaults: plain tags, plain text, a whole message as typed
+        assert_eq!(
+            rows,
+            [
+                (
+                    SettingKey::CopiedHtmlStyle,
+                    choice(["Plain tags", "Tags with light styles"], 0)
+                ),
+                (
+                    SettingKey::CopiedHtmlLinks,
+                    choice(["Plain text", "Links"], 0)
+                ),
+                (
+                    SettingKey::CopiedMarkdown,
+                    choice(["As typed", "Written again"], 0)
+                ),
+            ]
+        );
+        assert_eq!(
+            app.read(crate::message_copy::CopySettings::read),
+            crate::message_copy::CopySettings::default()
+        );
+
+        for key in [
+            SettingKey::CopiedHtmlStyle,
+            SettingKey::CopiedHtmlLinks,
+            SettingKey::CopiedMarkdown,
+        ] {
+            app.update(|app| apply(key, Change::Choose(1), app));
+        }
+        let file = fs::read_to_string(&path).unwrap();
+        assert!(file.contains("html_style = \"styled\""), "{file}");
+        assert!(file.contains("html_links = true"), "{file}");
+        assert!(file.contains("markdown = \"rewritten\""), "{file}");
+        assert_eq!(
+            app.read(crate::message_copy::CopySettings::read),
+            crate::message_copy::CopySettings {
+                html_style: CopiedHtmlStyle::Styled,
+                html_links: true,
+                markdown: CopiedMarkdown::Rewritten,
+            }
+        );
+    });
+}

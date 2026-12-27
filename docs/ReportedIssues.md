@@ -351,6 +351,32 @@ Step 1, selecting and copying the text as shown:
 - Tested live on Windows against the Entry test server: a drag in a message highlights its text and stops at the message's end when it goes on into the next one; a drag from a heading into a table highlights the headings, the text with its emoji, the quote, the lists and the cells; a right-click keeps the selection and opens the menu with Select all, which highlights the whole message; Esc takes the selection away.
 - Not tested: what lands on the clipboard (Ctrl+C and Copy text), live: the clipboard held files of the user's at the time, which a copy would have replaced; a double and a triple click; a selection ending in a code block; on the Linux VM.
 
+Step 2, copying as HTML and as Markdown:
+- The post menu has Copy HTML and Copy Markdown after Copy text; each takes the selected part of the message, or all of it (`Copied` in `crates/ml_chat/src/message_copy.rs`, built by `ChannelView::copied`).
+- What each copy puts on the clipboard (user decision; `CopyFormat`):
+  - Copy text: the text as shown, alone;
+  - Ctrl/Cmd+C: the text as shown with the same selection as HTML beside it, as a browser copies, so a rich editor pastes the formatting and a plain one the text;
+  - Copy HTML: the HTML, with its markup as the text, so a rich editor pastes the formatting and a plain one the tags;
+  - Copy Markdown: the Markdown as text.
+- The HTML and the Markdown are written from the message's document (`MessageDoc::to_html`, `MessageDoc::to_markdown` in `crates/mm_render/src/export.rs`), so a selected part is written like a whole message.
+  - Both walk a run of spans as events: bold, italic and struck text open and close once around the spans that share them, and a link's spans stay in one link.
+  - The HTML is a fragment of plain tags: `p`, `h1`–`h6`, `strong`, `em`, `del`, `code`, `a`, `br`, `blockquote`, `ul`, `ol` (with `start`), `pre` with `code class="language-…"`, `table` (a column's alignment as `align`), `hr`, `img` for an inline image; a task is a disabled checkbox, as GitHub's Markdown writes it; an emoji is written as in the copied text; code has no syntax colours; a formula is its TeX.
+  - The written Markdown reads back as the same message: text that Markdown would take for markup is escaped (only where it would: `snake_case`, `2 * 3` and `a < b` stay as they are); mentions, channels, hashtags and emoji are written as they were typed; a list has `-` bullets, code is fenced, an address that links by itself is written alone.
+- Three settings on the Chats page, in a section "Copying messages", choose how they are written (user decision: each choice a setting; the defaults are the first of each):
+  - "Copied HTML" (`chats.copy.html_style`): plain tags, or tags with light styles: table borders and padding, a bar beside quotes, a grey background and a monospace font on code;
+  - "Channels and people in copied HTML" (`chats.copy.html_links`): plain text, or links with the webapp's addresses (user decision: channels and people): a `~channel` to `{site}/{team}/channels/{name}`, an `@mention` of a person to `{site}/{team}/messages/@{username}`; `@channel`, `@all`, `@here` and hashtags have no address and stay text;
+  - "Copied Markdown of a whole message" (`chats.copy.markdown`): as typed (`post.message`), or written again from what is shown. A selected part, and a system message, which nobody typed (`mm_render::typed_source`), are always written again.
+- Step 3's Save as… and CHAT-004 follow the same settings.
+- `docs/MatterLite.md` §10.4.
+- Tests: `a_message_is_written_as_html`, `html_keeps_marks_links_and_lists`, `html_links_channels_and_people_when_asked`, `styled_html_brings_borders_and_code_colours`, `a_message_is_written_as_markdown`, `markdown_reads_back_as_the_same_document`, `text_that_reads_as_markdown_is_escaped` (`crates/mm_render/src/export_tests.rs`); `each_copy_puts_its_format_on_the_clipboard`, `the_settings_choose_how_html_and_markdown_are_written` (`crates/ml_chat/src/message_copy_tests.rs`); `how_messages_are_copied_is_on_the_chats_page` (`crates/ml_chat/src/settings_pages_tests.rs`); the post menu's tests have the two items.
+- Tested live on Windows against the Entry test server, reading the clipboard's formats after each copy:
+  - Copy HTML of a message: the text is the markup and the HTML format holds the same fragment;
+  - Copy Markdown and Copy text: text only;
+  - Ctrl+C on a dragged selection: the selected words as text, with `<p>…</p>` of them as HTML;
+  - the Chats page shows "Copying messages" with its three choices, and choosing the second of each writes `[chats.copy]` with `html_style = "styled"`, `html_links = true`, `markdown = "rewritten"` to `settings.toml`;
+  - with them, Copy HTML of the showcase post has the styles on its inline code, quote, table and code blocks and `~dev` as a link to `{SiteURL}/matterlite/channels/dev`, and Copy Markdown writes the whole post again (headings, marks, the nested and the task lists, the table with its alignments, the fenced code and formula).
+- Not tested: pasting into a rich editor (Word, mail); an `@mention` of a person as a link, live (the unit test covers it); on the Linux VM and on macOS, where the clipboard's HTML goes through other code.
+
 ### Verification
 Pending.
 

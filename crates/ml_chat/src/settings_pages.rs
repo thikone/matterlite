@@ -27,7 +27,10 @@ use warpui::{AppContext, SingletonEntity as _};
 
 use crate::Session;
 use crate::calendar::{WeekStart, Weekends};
-use crate::settings::{ChatSettings, HistorySettings, LlmProtocol, SenseMode, SenseSettings};
+use crate::settings::{
+    ChatSettings, CopiedHtmlStyle, CopiedMarkdown, HistorySettings, LlmProtocol, SenseMode,
+    SenseSettings,
+};
 
 /// The version shown on the About page; the app sets it at start ([`set_app_version`]).
 static APP_VERSION: OnceLock<String> = OnceLock::new();
@@ -158,6 +161,10 @@ pub enum SettingKey {
     CursorType,
     CursorBlink,
     MaxOpenTabs,
+    // Copying messages (ReportedIssues.md CHAT-002).
+    CopiedHtmlStyle,
+    CopiedHtmlLinks,
+    CopiedMarkdown,
     AwayAfter,
     ButtonTooltipDelay,
     // Tabs (M9 step 8b).
@@ -536,6 +543,15 @@ const CTRL_TAB: [(CtrlTabBehavior, &str); 2] = [
     (CtrlTabBehavior::MostRecentTab, "Recent tabs first"),
     (CtrlTabBehavior::NextTab, "Next tab"),
 ];
+const COPIED_HTML_STYLES: [(CopiedHtmlStyle, &str); 2] = [
+    (CopiedHtmlStyle::Plain, "Plain tags"),
+    (CopiedHtmlStyle::Styled, "Tags with light styles"),
+];
+const COPIED_HTML_LINKS: [(bool, &str); 2] = [(false, "Plain text"), (true, "Links")];
+const COPIED_MARKDOWN: [(CopiedMarkdown, &str); 2] = [
+    (CopiedMarkdown::AsTyped, "As typed"),
+    (CopiedMarkdown::Rewritten, "Written again"),
+];
 pub const MAP_WIDTH: (usize, usize, usize) = (48, 160, 8);
 
 fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
@@ -582,6 +598,29 @@ fn build_page(page: SettingsPage, app: &AppContext) -> Vec<Section> {
                             "Ctrl+Tab",
                             "tabs.ctrl_tab",
                             choice(&CTRL_TAB, tabs.ctrl_tab.value()),
+                        ),
+                    ],
+                },
+                Section {
+                    title: "Copying messages",
+                    rows: vec![
+                        row(
+                            SettingKey::CopiedHtmlStyle,
+                            "Copied HTML",
+                            "chats.copy.html_style",
+                            choice(&COPIED_HTML_STYLES, chats.copied_html_style.value()),
+                        ),
+                        row(
+                            SettingKey::CopiedHtmlLinks,
+                            "Channels and people in copied HTML",
+                            "chats.copy.html_links",
+                            choice(&COPIED_HTML_LINKS, chats.copied_html_links.value()),
+                        ),
+                        row(
+                            SettingKey::CopiedMarkdown,
+                            "Copied Markdown of a whole message",
+                            "chats.copy.markdown",
+                            choice(&COPIED_MARKDOWN, chats.copied_markdown.value()),
                         ),
                     ],
                 },
@@ -1384,6 +1423,21 @@ pub fn apply(key: SettingKey, change: Change, app: &mut AppContext) -> Option<Ef
                 max_open_tabs,
                 stepped(value, up, 1, MAX_OPEN_TABS)
             );
+        }
+        (SettingKey::CopiedHtmlStyle, Change::Choose(index)) => {
+            if let Some((value, _)) = COPIED_HTML_STYLES.get(index) {
+                set!(ChatSettings, copied_html_style, *value);
+            }
+        }
+        (SettingKey::CopiedHtmlLinks, Change::Choose(index)) => {
+            if let Some((value, _)) = COPIED_HTML_LINKS.get(index) {
+                set!(ChatSettings, copied_html_links, *value);
+            }
+        }
+        (SettingKey::CopiedMarkdown, Change::Choose(index)) => {
+            if let Some((value, _)) = COPIED_MARKDOWN.get(index) {
+                set!(ChatSettings, copied_markdown, *value);
+            }
         }
         (SettingKey::AwayAfter, Change::Step(up)) => {
             let secs = *ChatSettings::as_ref(app).away_after_secs.value();

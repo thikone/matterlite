@@ -1126,12 +1126,21 @@ plus the chat palette `ChatColors` that comes with the active theme.
   combined system message, pending/failed post with retry.
 - Post actions (`ml_chat::post_menu`, rules in `mm_store::PostActions`): a toolbar at the
   hovered post's top right (React, Reply, More) and the post menu (More or right-click):
-  Reply, Follow thread, Mark as unread, Save, Pin, Copy link, Copy text, Select all, Edit, Delete, as the
+  Reply, Follow thread, Mark as unread, Save, Pin, Copy link, Copy text, Copy HTML, Copy Markdown, Select all, Edit, Delete, as the
   webapp's dot menu offers them. Pinned and saved posts carry a small "Pinned · Saved" line.
 - Selecting a message's text (ReportedIssues.md CHAT-002): a drag selects text within one message (a double click a word, a triple click a line), and a new selection takes the place of another message's; Esc, a click or typing takes it away.
   Each message's text is in a WarpUI `SelectableArea`, which paints the selection; its texts and images answer with records of the characters selected in their leaf of the message's document (`ml_chat::text_selection`), and what is copied is the document cut down to them (`MessageDoc::slice` in `mm_render::selection`).
   Ctrl/Cmd+C (`chat:copy`) copies the selected text as shown: no Markdown, list items behind their bullets or numbers, a standard emoji as its character and a custom one as `:name:`, a table's cells apart by tabs (`MessageDoc::text_as_shown`); without a selection the key goes on to the composer.
-  The post menu's Copy text copies the selected part, or the whole message, the same way, and its Select all selects the message's text.
+  It puts the same selection as HTML beside the text, as a browser does, so a rich editor (mail, a document) pastes the formatting and a plain one the text.
+  The post menu's copy items take the selected part, or the whole message (`ml_chat::message_copy`): Copy text the text as shown alone; Copy HTML the HTML, with its markup as the text, so a rich editor pastes the formatting and a plain one the tags; Copy Markdown the Markdown as text.
+  Select all selects the message's text.
+  The HTML and the Markdown are written from the message's document (`MessageDoc::to_html`, `MessageDoc::to_markdown` in `mm_render::export`).
+  The HTML is a fragment of plain tags (`p`, `h1`–`h6`, `strong`, `em`, `del`, `code`, `a`, `br`, `blockquote`, `ul`, `ol`, `pre` with `code class="language-…"`, `table`, `hr`, `img` for an inline image, a task as a disabled checkbox), an emoji as in the text, code without syntax colours.
+  The written Markdown reads back as the same message: text that Markdown would take for markup is escaped, and mentions, channels, hashtags and emoji are written as they were typed.
+  Settings › Chats › Copying messages chooses how they are written:
+  - Copied HTML (`chats.copy.html_style`): plain tags (the default), or tags with light styles of their own: table borders, a bar beside quotes, a background behind code.
+  - Channels and people in copied HTML (`chats.copy.html_links`): as their text (the default), or as links with the webapp's addresses: a `~channel` to `{site}/{team}/channels/{name}`, an `@mention` of a person to the direct chat `{site}/{team}/messages/@{username}`; `@channel`, `@all`, `@here` and hashtags have no address and stay text.
+  - Copied Markdown of a whole message (`chats.copy.markdown`): as its author typed it (the default), or written again from what is shown; a selected part, and a system message, which nobody typed, are always written again.
 - Threads: the right panel holds a second `ChannelView` (`ChatMode::Panel`) showing a
   `ChatKey::Thread`: root, "N replies", replies, a composer that replies; Reply, the reply
   count and "replied in a thread" open it; `Esc` or ✕ closes it; open thread and width are

@@ -38,6 +38,7 @@ mod login_view;
 mod map_wrap;
 mod math;
 mod message;
+mod message_copy;
 mod month_grid;
 pub mod notifications;
 pub mod outline;

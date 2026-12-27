@@ -106,7 +106,7 @@ pub fn post_link(
 }
 
 /// `{site}/{team name}` for a chat; `team` stands in for a DM's or GM's.
-fn team_url(
+pub(crate) fn team_url(
     store: &Store,
     channel: &ChannelId,
     team: Option<&TeamId>,

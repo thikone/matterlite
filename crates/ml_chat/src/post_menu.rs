@@ -88,6 +88,9 @@ pub enum PostMenuItem {
     Pin,
     CopyLink,
     CopyText,
+    /// The message, or its selected text, as HTML and as Markdown (ReportedIssues.md CHAT-002).
+    CopyHtml,
+    CopyMarkdown,
     /// Selects the message's text (ReportedIssues.md CHAT-002).
     SelectAll,
     Edit,
@@ -337,6 +340,8 @@ impl PostMenu {
         if a.copy {
             copy.push((PostMenuItem::CopyLink, "Copy link"));
             copy.push((PostMenuItem::CopyText, "Copy text"));
+            copy.push((PostMenuItem::CopyHtml, "Copy HTML"));
+            copy.push((PostMenuItem::CopyMarkdown, "Copy Markdown"));
             copy.push((PostMenuItem::SelectAll, "Select all"));
         }
         let mut change = Vec::new();

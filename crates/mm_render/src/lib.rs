@@ -15,6 +15,7 @@
 
 pub mod doc;
 pub mod embeds;
+mod export;
 mod highlight;
 mod markdown;
 mod math;
@@ -29,6 +30,7 @@ pub use doc::{
     Alignment, Block, ChannelMention, CodeBlock, CodeSpan, EmojiRef, Highlight, ListItem, Mention,
     MessageDoc, Span, SpanKind, Style, Table,
 };
+pub use export::{HtmlOptions, Links};
 pub use selection::{Leaves, Selected};
 
 /// `@channel`, `@all` and `@here`.
@@ -156,6 +158,14 @@ pub fn render_post(post: &Post, context: &Context) -> MessageDoc {
         italicize(&mut doc.blocks);
     }
     doc
+}
+
+/// The Markdown a post was typed as; `None` for a system message, whose text is built from its
+/// type and props.
+pub fn typed_source(post: &Post) -> Option<&str> {
+    system::markdown(post)
+        .is_none()
+        .then_some(post.message.as_str())
 }
 
 /// A message as it was typed: its lines, nothing formatted.

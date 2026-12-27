@@ -69,6 +69,7 @@ use crate::history_pane::ChatFilter;
 use crate::message::{
     CustomEmoji, MessageRenderer, OnClick, Palette, Target, emoji_image, fixed_width,
 };
+use crate::message_copy::{Copied, CopyFormat, CopySettings};
 use crate::session::FileEvent;
 use ml_workspace::icon_button_with_color;
 use ml_workspace::tooltips::{button_tooltip, esc_label, shortcut_tooltip, tooltip_button};
@@ -4726,11 +4727,8 @@ impl ChannelView {
                         ctx.focus_self();
                         None
                     }
-                    PostMenuItem::CopyLink | PostMenuItem::CopyText => {
-                        let text = if *item == PostMenuItem::CopyText {
-                            // as shown: the selected part, or all of it
-                            self.copied_doc(&post, ctx).map(|doc| doc.text_as_shown())
-                        } else {
+                    PostMenuItem::CopyLink => {
+                        let link = {
                             let Ok(store) = store.read() else { return };
                             let team = store
                                 .posts
@@ -4738,10 +4736,23 @@ impl ChannelView {
                                 .and_then(|known| channel_team(&store, &known.channel_id));
                             crate::channel_info::post_link(&store, &post, team.as_ref(), &server)
                         };
-                        if let Some(text) = text {
+                        if let Some(link) = link {
                             ctx.clipboard()
-                                .write(warpui::clipboard::ClipboardContent::plain_text(text));
+                                .write(warpui::clipboard::ClipboardContent::plain_text(link));
                         }
+                        None
+                    }
+                    // the selected part, or all of it
+                    PostMenuItem::CopyText => {
+                        self.copy_message(&post, CopyFormat::Text, ctx);
+                        None
+                    }
+                    PostMenuItem::CopyHtml => {
+                        self.copy_message(&post, CopyFormat::Html, ctx);
+                        None
+                    }
+                    PostMenuItem::CopyMarkdown => {
+                        self.copy_message(&post, CopyFormat::Markdown, ctx);
                         None
                     }
                     PostMenuItem::Edit => {
@@ -4850,35 +4861,57 @@ impl ChannelView {
     }
 
     /// What the copy items take of a message (ReportedIssues.md CHAT-002): the selected part
-    /// of its document when it has selected text, else all of it.
-    fn copied_doc(&self, post: &PostId, ctx: &AppContext) -> Option<MessageDoc> {
-        let doc = {
-            let store = Session::as_ref(ctx).store()?.read().ok()?;
-            post_doc(&self.shared, store.posts.get(post)?)
-        };
+    /// of its document when it has selected text, else all of it, with the Markdown it was
+    /// typed as.
+    fn copied(&self, post: &PostId, ctx: &AppContext) -> Option<Copied> {
+        let session = Session::as_ref(ctx);
+        let server = session.active().map(|active| active.server.as_str());
+        let store = session.store()?.read().ok()?;
+        let known = store.posts.get(post)?;
+        let doc = post_doc(&self.shared, known);
+        let team = channel_team(&store, &known.channel_id);
+        let team_url = crate::channel_info::team_url(
+            &store,
+            &known.channel_id,
+            team.as_ref(),
+            server.unwrap_or_default(),
+        );
         Some(match self.selections.picked(post) {
-            Some(Picked::Part(ranges)) => doc.slice(&ranges),
-            Some(Picked::Whole) | None => (*doc).clone(),
+            Some(Picked::Part(ranges)) => Copied {
+                doc: doc.slice(&ranges),
+                typed: None,
+                team_url,
+            },
+            Some(Picked::Whole) | None => Copied {
+                doc: (*doc).clone(),
+                typed: (!known.is_deleted())
+                    .then(|| mm_render::typed_source(known).map(str::to_owned))
+                    .flatten(),
+                team_url,
+            },
         })
     }
 
-    /// Ctrl/Cmd+C with the chat having the keyboard: the selected text of a message, as shown;
-    /// without one the key goes on to the composer, as the keys the chat doesn't use.
+    /// Puts a message, or its selected text, on the clipboard. Returns whether it did.
+    fn copy_message(&self, post: &PostId, format: CopyFormat, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(copied) = self.copied(post, ctx) else {
+            return false;
+        };
+        let contents = copied.clipboard(format, CopySettings::read(ctx));
+        ctx.clipboard().write(contents);
+        true
+    }
+
+    /// Ctrl/Cmd+C with the chat having the keyboard: the selected text of a message as shown,
+    /// with its HTML beside it; without one the key goes on to the composer, as the keys the
+    /// chat doesn't use.
     fn copy(&mut self, ctx: &mut ViewContext<Self>) {
-        let text = self
+        let copied = self
             .selections
             .post()
-            .and_then(|post| self.copied_doc(&post, ctx))
-            .map(|doc| doc.text_as_shown());
-        match text {
-            Some(text) => ctx
-                .clipboard()
-                .write(warpui::clipboard::ClipboardContent::plain_text(text)),
-            None => {
-                if let Ok(keystroke) = Keystroke::parse("cmdorctrl-c") {
-                    self.handle_action(&ChannelAction::KeyToComposer(keystroke), ctx);
-                }
-            }
+            .is_some_and(|post| self.copy_message(&post, CopyFormat::TextWithHtml, ctx));
+        if !copied && let Ok(keystroke) = Keystroke::parse("cmdorctrl-c") {
+            self.handle_action(&ChannelAction::KeyToComposer(keystroke), ctx);
         }
     }
 

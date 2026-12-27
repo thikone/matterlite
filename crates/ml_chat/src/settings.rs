@@ -36,6 +36,59 @@ pub enum OpenFilesIn {
     SplitPane,
 }
 
+/// How a message's copied HTML is written (`chats.copy.html_style`, ReportedIssues.md CHAT-002).
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+    settings_value::SettingsValue,
+)]
+#[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "How a message's copied HTML is written.",
+    rename_all = "snake_case"
+)]
+pub enum CopiedHtmlStyle {
+    /// Tags only: what it is pasted into styles it.
+    #[default]
+    Plain,
+    /// Tags with a few inline styles: table borders, a bar beside quotes, a background behind
+    /// code.
+    Styled,
+}
+
+/// What Copy Markdown takes of a whole message (`chats.copy.markdown`).
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    serde::Deserialize,
+    serde::Serialize,
+    schemars::JsonSchema,
+    settings_value::SettingsValue,
+)]
+#[serde(rename_all = "snake_case")]
+#[schemars(
+    description = "What Copy Markdown takes of a whole message.",
+    rename_all = "snake_case"
+)]
+pub enum CopiedMarkdown {
+    /// The message as its author typed it.
+    #[default]
+    AsTyped,
+    /// Markdown written from what is shown, as a selected part always is.
+    Rewritten,
+}
+
 define_settings_group!(ChatSettings, settings: [
     open_files_in: OpenFilesInSetting {
         type: OpenFilesIn,
@@ -52,6 +105,30 @@ define_settings_group!(ChatSettings, settings: [
         private: false,
         toml_path: "chats.max_open_tabs",
         description: "How many unpinned chat tabs stay open; opening another closes the least recently used one.",
+    },
+    copied_html_style: CopiedHtmlStyleSetting {
+        type: CopiedHtmlStyle,
+        default: CopiedHtmlStyle::Plain,
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "chats.copy.html_style",
+        description: "How a message's copied HTML is written: with tags only, so what you paste it into styles it, or with a few styles of its own (table borders, a bar beside quotes, a background behind code).",
+    },
+    copied_markdown: CopiedMarkdownSetting {
+        type: CopiedMarkdown,
+        default: CopiedMarkdown::AsTyped,
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "chats.copy.markdown",
+        description: "What Copy Markdown takes of a whole message: the message as its author typed it, or Markdown written again from what is shown. A selected part is always written again.",
+    },
+    copied_html_links: CopiedHtmlLinks {
+        type: bool,
+        default: false,
+        supported_platforms: SupportedPlatforms::ALL,
+        private: false,
+        toml_path: "chats.copy.html_links",
+        description: "In a message's copied HTML, write ~channels and @mentions of people as links to the channel and to the direct chat on the server, instead of as their text.",
     },
     away_after_secs: AwayAfterSecs {
         type: usize,
