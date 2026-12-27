@@ -4656,6 +4656,33 @@ impl EditorView {
         font_cache.em_width(self.font_family(appearance), self.font_size(appearance))
     }
 
+    /// The width of the text written on one line in the editor's font, its line breaks as spaces,
+    /// summed from the glyphs' advances and no further than past `limit`.
+    /// The webapp's composer measures its text so to see whether it reaches the buttons beside
+    /// it (`onWidthChange` in `autosize_textarea.tsx`, ReportedIssues.md COMP-003).
+    pub fn one_line_width(&self, limit: f32, app: &AppContext) -> f32 {
+        let appearance = Appearance::as_ref(app);
+        let font_cache = app.font_cache();
+        let size = self.font_size(appearance);
+        let font = font_cache.select_font(
+            self.font_family(appearance),
+            self.font_properties(appearance),
+        );
+        let mut width = 0.;
+        for character in self.buffer_text(app).chars() {
+            let character = if character == '\n' { ' ' } else { character };
+            if let Some((glyph, font)) = font_cache.glyph_for_char(font, character, true)
+                && let Ok(advance) = font_cache.glyph_advance(font, size, glyph)
+            {
+                width += advance.x();
+            }
+            if width > limit {
+                break;
+            }
+        }
+        width
+    }
+
     pub fn placeholder_text_exists(&self) -> bool {
         !self.placeholder_texts.is_empty()
     }

@@ -35,7 +35,7 @@ The issues are fixed one at a time, each in its own commit, the small ones first
     8. Calendar, MapWrap and the image viewer.
 12. COMP-003, in four steps (user decision):
     1. The webapp's layout, the send button, and the in-place edit's Save and Cancel.
-    2. The formatting keys, the Show/Hide formatting toggle and bar, saved in the webapp's preference.
+    2. The formatting keys, the Show/Hide formatting toggle and bar, saved in the webapp's preference; with formatting hidden, the buttons on the text's line (step 2c).
     3. The emoji button and Ctrl/Cmd+Alt+E.
     4. The send button's schedule menu and its custom time dialog (user decision: scheduling from the composer, as the webapp's split send button).
     - UI-003, found after step 3, is fixed before step 4, as an issue of its own (user decision).
@@ -460,6 +460,19 @@ Step 2b, the formatting bar (`crates/ml_chat/src/formatting_bar.rs`):
 - The chat passes Ctrl/Cmd+Alt+T on to its composer too.
 - Tests: `the_bar_shows_as_many_buttons_as_the_webapp_for_the_width` (`crates/ml_chat/src/formatting_bar_tests.rs`); the formatting shortcuts' test checks the toggle's keys.
 - Not tested: live in the app (the bar, the ⋯ menu, the preference shared with the webapp), and on the Linux VM.
+
+Step 2c, one line with formatting hidden (reported after step 2b: "When formatting is hidden the layout of the composer goes to single line in webapp but in MatterLite it only hides the formatting buttons."):
+- With formatting hidden the editor's buttons go on the text's line, at its right and bottom, while the text is short, as the webapp's (`showFormattingSpacer` and `handleWidthChange` in `advanced_text_editor.tsx`): `TextWithTools` in `crates/ml_chat/src/text_with_tools.rs`, a layout element.
+  - The buttons go under the text, at its right, when the text written on one line (its line breaks as spaces) reaches them (`fits_beside`), and always in a thread's composer and edit, as the webapp's `isRHS || isThreadView`.
+  - The text's width is the sum of its glyphs' advances in the editor's font (`EditorView::one_line_width`), asked at each layout, so the layout follows the typing without the composer or the chat drawing again.
+  - A single line of text is centred on the buttons; more lines start at the top with the buttons at the bottom.
+- Attached files don't put the buttons under the text as the webapp's attachment previews do: MatterLite's chips are outside the box (user decision).
+- The in-place edit follows the same rule with its "Aa" and emoji buttons; Cancel and Save stay in its footer (user decision).
+- The formatting bar places the text and the buttons for both editors now (`FormattingBar::render_field`: the bar's row under the text, or `TextWithTools`); the composer and the edit give it their editor and their buttons after "Aa".
+- `docs/MatterLite.md` §13.
+- Tests: `the_buttons_go_beside_the_text_until_it_reaches_them` (`crates/ml_chat/src/text_with_tools_tests.rs`); `one_line_width` has none, as the test platform's glyphs have no width.
+- Tested live on Windows against the test server, in a channel's composer: empty and with a short text the buttons are on the text's line; a text reaching them moves them under it; the emoji button opens the picker over it from there and the picked emoji is drawn in colour (UI-003); showing formatting brings the bar's row back; the edit of a long message has its buttons under the text.
+- Not tested: a short edit, a thread's composer and edit (always under), and on the Linux VM.
 
 Step 3, the emoji button:
 - The composer's row has an emoji button between attach files and send, as the webapp's (user decision); the in-place edit has one after its "Aa" button (`EmojiButton` in `composer_view.rs`, `edit_box` in `channel_view.rs`).
@@ -1020,7 +1033,8 @@ None.
 - The emoji are drawn in colour: Segoe UI Emoji's colour glyphs come from the swash rasterizer as colour images (`is_emoji`).
 - Tests: `characters_the_font_lacks_fall_back_to_an_installed_font` (`crates/warpui/src/windowing/winit/text_layout_tests.rs`, Windows only): 👍 gets a glyph of another font and rasterizes in colour, and a paragraph with 中文 and ✓ has no missing glyphs.
   - `test_layout_text_first_line_indent_small_bidirectional`, Warp's, lays out Arabic in Roboto, which has none: with the Arabic now from an installed font, its 5 px indent gives 4 or 5 lines (it expected 4, from the boxes' widths).
-- Not tested: live in the app (the composer, chat names); on the Linux VM, where only the empty `load_missing_fallbacks` compiles.
+- Tested live on Windows: an emoji picked in the composer is drawn in colour (with COMP-003 step 2c).
+- Not tested: other scripts live (chat names, messages); on the Linux VM, where only the empty `load_missing_fallbacks` compiles.
 
 ### Verification
 Pending.

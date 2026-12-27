@@ -63,6 +63,7 @@ mod steady_text;
 mod switcher_view;
 mod table;
 pub mod tabs;
+mod text_with_tools;
 pub mod timeline;
 mod timeline_list;
 pub mod unread_mark;

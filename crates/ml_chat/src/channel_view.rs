@@ -3650,44 +3650,23 @@ fn edit_box(
     } else {
         style.palette.link
     };
-    // the formatting bar under the text, as in the composer (ReportedIssues.md COMP-003)
-    let bar = &editing.bar;
-    let mut tools = Flex::row()
-        .with_main_axis_size(MainAxisSize::Max)
-        .with_spacing(8.)
-        .with_cross_axis_alignment(CrossAxisAlignment::Center);
-    if bar.shown {
-        tools.add_child(editing.formatting.render_buttons(
-            bar,
-            ChannelAction::EditFormatting,
-            appearance,
-        ));
-    }
-    tools.add_child(Expanded::new(1., Empty::new().finish()).finish());
-    tools.add_child(editing.formatting.render_toggle(
-        bar,
-        ChannelAction::EditFormatting,
-        appearance,
-    ));
+    // the text and the buttons placed as in the composer (ReportedIssues.md COMP-003)
+    let mut tools: Vec<Box<dyn Element>> = Vec::new();
     if editing.emoji_shown {
-        tools.add_child(editing.emoji.render(
+        tools.push(editing.emoji.render(
             editing.emoji_keys.clone(),
             ChannelAction::EditEmoji,
             appearance,
         ));
     }
-    let field = Container::new(
-        Flex::column()
-            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-            .with_spacing(6.)
-            .with_child(
-                ConstrainedBox::new(ChildView::new(editor).finish())
-                    .with_max_height(MAX_EDIT_HEIGHT)
-                    .finish(),
-            )
-            .with_child(tools.finish())
-            .finish(),
-    )
+    let field = Container::new(editing.formatting.render_field(
+        &editing.bar,
+        editor,
+        MAX_EDIT_HEIGHT,
+        tools,
+        ChannelAction::EditFormatting,
+        appearance,
+    ))
     .with_horizontal_padding(10.)
     .with_padding_top(8.)
     .with_padding_bottom(4.)

@@ -29,8 +29,8 @@ use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warpui::r#async::Timer;
 use warpui::elements::{
-    Border, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Empty,
-    Expanded, Flex, Hoverable, MainAxisSize, MouseStateHandle, ParentElement, Radius, Text, Wrap,
+    Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Flex, Hoverable,
+    MouseStateHandle, ParentElement, Radius, Text, Wrap,
 };
 use warpui::platform::Cursor;
 use warpui::ui_components::button::ButtonTooltipPosition;
@@ -1563,31 +1563,13 @@ impl View for ComposerView {
             .finish(),
             _ => {
                 // the webapp's layout (ReportedIssues.md COMP-003): the text on top, the
-                // buttons in a row under it, at its right
-                let text_box = ConstrainedBox::new(ChildView::new(&self.editor).finish())
-                    .with_max_height(MAX_EDITOR_HEIGHT)
-                    .finish();
-                let mut row = Flex::row()
-                    .with_main_axis_size(MainAxisSize::Max)
-                    .with_spacing(8.)
-                    .with_cross_axis_alignment(CrossAxisAlignment::Center);
-                // the formatting bar at the left, its "Aa" button first at the right
+                // buttons in a row under it, at its right; with formatting hidden, on the
+                // text's line while the text is short
+                // the buttons after "Aa"; the formatting bar places them and the text
                 let bar = self.formatting.info(self.place(), app);
-                if bar.shown {
-                    row.add_child(self.formatting.render_buttons(
-                        &bar,
-                        ComposerAction::Formatting,
-                        appearance,
-                    ));
-                }
-                row.add_child(Expanded::new(1., Empty::new().finish()).finish());
-                row.add_child(self.formatting.render_toggle(
-                    &bar,
-                    ComposerAction::Formatting,
-                    appearance,
-                ));
+                let mut tools: Vec<Box<dyn Element>> = Vec::new();
                 if let Some(label) = self.vim_badge(app) {
-                    row.add_child(
+                    tools.push(
                         Text::new_inline(label, appearance.monospace_font_family(), size - 2.)
                             .with_color(muted)
                             .finish(),
@@ -1605,7 +1587,7 @@ impl View for ComposerView {
                             )
                             .with_cursor(Cursor::PointingHand)
                         };
-                    row.add_child(
+                    tools.push(
                         button(
                             &self.snippet_state,
                             Icon::TextBlock,
@@ -1615,7 +1597,7 @@ impl View for ComposerView {
                         .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::NewSnippet))
                         .finish(),
                     );
-                    row.add_child(
+                    tools.push(
                         button(
                             &self.attach_state,
                             Icon::Paperclip,
@@ -1627,19 +1609,21 @@ impl View for ComposerView {
                     );
                 }
                 if self.can_pick_emoji(app) {
-                    row.add_child(self.emoji.render(
+                    tools.push(self.emoji.render(
                         EmojiButton::keys(app),
                         ComposerAction::PickEmoji,
                         appearance,
                     ));
                 }
-                row.add_child(self.render_send_button(app));
-                let field = Flex::column()
-                    .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
-                    .with_spacing(6.)
-                    .with_child(text_box)
-                    .with_child(row.finish())
-                    .finish();
+                tools.push(self.render_send_button(app));
+                let field = self.formatting.render_field(
+                    &bar,
+                    &self.editor,
+                    MAX_EDITOR_HEIGHT,
+                    tools,
+                    ComposerAction::Formatting,
+                    appearance,
+                );
                 let field = Container::new(field)
                     .with_horizontal_padding(12.)
                     .with_padding_top(10.)

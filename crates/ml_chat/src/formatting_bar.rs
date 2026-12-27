@@ -8,7 +8,12 @@
 //! composer and an edit there, `comment` for a thread's composer, `edit` for an edit in a
 //! thread), so both apps share it. The host does what the buttons ask
 //! ([`FormattingAction`]).
+//!
+//! The bar also places the editor's text and buttons ([`FormattingBar::render_field`]), as
+//! the webapp does: with the bar, its row under the text; with formatting hidden, the buttons
+//! on the text's line while the text is short ([`TextWithTools`]).
 
+use ml_editor::EditorView;
 use ml_editor::markdown_format::MarkdownMode;
 use ml_workspace::tooltips::{button_tooltip, tooltip_button};
 use mm_model::Preference;
@@ -17,23 +22,29 @@ use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
 use warp_core::ui::menu::{MenuItem, menu_states, render_menu};
 use warpui::elements::{
-    ChildAnchor, Container, CornerRadius, CrossAxisAlignment, Dismiss, Flex, MouseStateHandle,
-    OffsetPositioning, ParentAnchor, ParentElement, ParentOffsetBounds, Radius, Stack,
+    ChildAnchor, ChildView, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss,
+    Empty, Expanded, Flex, MainAxisSize, MouseStateHandle, OffsetPositioning, ParentAnchor,
+    ParentElement, ParentOffsetBounds, Radius, Stack,
 };
 use warpui::geometry::vector::vec2f;
 use warpui::platform::Cursor;
 use warpui::ui_components::button::ButtonTooltipPosition;
-use warpui::{Action, AppContext, Element, SingletonEntity as _, WindowId};
+use warpui::{Action, AppContext, Element, SingletonEntity as _, ViewHandle, WindowId};
 
 use crate::chats_view::{fade, icon};
 use crate::composer_view::FORMATTING;
 use crate::session::Session;
+use crate::text_with_tools::TextWithTools;
 
 /// The webapp's preference category for the bar.
 const CATEGORY: &str = "advanced_text_editor";
 /// The shortcut of the "Aa" button, the webapp's Ctrl/Cmd+Alt+T.
 pub const TOGGLE_BAR: &str = "formatting:toggle_bar";
 const MENU_WIDTH: f32 = 220.;
+/// The space between the buttons of an editor's row.
+const TOOL_SPACING: f32 = 8.;
+/// The text's one-line width is measured no further than this (wider than any editor).
+const TEXT_WIDTH_LIMIT: f32 = 8192.;
 
 /// Which editor the bar is in, for its preference.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -70,6 +81,8 @@ pub struct BarInfo {
     /// The buttons' keys as shown.
     keys: [Option<String>; 9],
     toggle_keys: Option<String>,
+    /// The editor is in a thread: with formatting hidden its buttons stay under the text.
+    in_thread: bool,
 }
 
 /// What the bar's buttons ask the host.
@@ -135,11 +148,10 @@ impl FormattingBar {
         }]));
     }
 
-    /// The formatting buttons that fit, as the webapp counts them for the editor's width
-    /// (`useResponsiveFormattingBar`): all nine wide, then five, two and one; the rest are in
-    /// the ⋯ menu. All of them before the editor's width is known.
     /// What drawing the bar needs from the app, read when the host renders (an edit's row is
     /// drawn without the app).
+    /// The formatting buttons that fit are counted for the editor's width in the last frame,
+    /// as the webapp counts them (`useResponsiveFormattingBar`).
     pub fn info(&self, place: Place, app: &AppContext) -> BarInfo {
         let width = app
             .element_position_by_id_at_last_frame(self.window, &self.position_id)
@@ -149,11 +161,61 @@ impl FormattingBar {
             fitting: fitting(width, place.in_thread()),
             keys: FORMATTING.map(|(_, name, _, _)| ml_workspace::keybindings::label(app, name)),
             toggle_keys: ml_workspace::keybindings::label(app, TOGGLE_BAR),
+            in_thread: place.in_thread(),
         }
     }
 
+    /// The editor's text and buttons, placed as the webapp's composer places them
+    /// (ReportedIssues.md COMP-003).
+    /// With the bar: the text, and under it a row with the formatting buttons at the left and
+    /// the "Aa" button and `tools` at the right.
+    /// With formatting hidden: "Aa" and `tools` on the text's line while the text is short, and
+    /// under the text when it reaches them or in a thread ([`TextWithTools`]).
+    /// `editor`: the text, at most `max_height` high; `tools`: the host's buttons after "Aa", in
+    /// the row's order.
+    pub fn render_field<A: Action + Clone>(
+        &self,
+        info: &BarInfo,
+        editor: &ViewHandle<EditorView>,
+        max_height: f32,
+        tools: Vec<Box<dyn Element>>,
+        wrap: fn(FormattingAction) -> A,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let text = ConstrainedBox::new(ChildView::new(editor).finish())
+            .with_max_height(max_height)
+            .finish();
+        let mut right = Flex::row()
+            .with_spacing(TOOL_SPACING)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(self.render_toggle(info, wrap, appearance));
+        right.extend(tools);
+        if !info.shown {
+            let editor = editor.clone();
+            let text_width =
+                move |app: &AppContext| editor.as_ref(app).one_line_width(TEXT_WIDTH_LIMIT, app);
+            return TextWithTools::new(text, right.finish(), text_width)
+                .always_under(info.in_thread)
+                .finish();
+        }
+        let row = Flex::row()
+            .with_main_axis_size(MainAxisSize::Max)
+            .with_spacing(TOOL_SPACING)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(self.render_buttons(info, wrap, appearance))
+            .with_child(Expanded::new(1., Empty::new().finish()).finish())
+            .with_child(right.finish())
+            .finish();
+        Flex::column()
+            .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
+            .with_spacing(6.)
+            .with_child(text)
+            .with_child(row)
+            .finish()
+    }
+
     /// The buttons that fit and the ⋯ button with its menu, when the bar shows.
-    pub fn render_buttons<A: Action + Clone>(
+    fn render_buttons<A: Action + Clone>(
         &self,
         info: &BarInfo,
         wrap: fn(FormattingAction) -> A,
@@ -242,7 +304,7 @@ impl FormattingBar {
     }
 
     /// The "Aa" button: shows or hides the bar, marked while it shows.
-    pub fn render_toggle<A: Action + Clone>(
+    fn render_toggle<A: Action + Clone>(
         &self,
         info: &BarInfo,
         wrap: fn(FormattingAction) -> A,
@@ -281,8 +343,9 @@ impl FormattingBar {
     }
 }
 
-/// How many formatting buttons fit an editor `width` wide (`None`: not known yet), in a thread
-/// or not (the webapp's `THRESHOLDS_RHS` and `THRESHOLDS_CENTER`).
+/// How many formatting buttons fit an editor `width` wide (`None`: not known yet, all of them),
+/// in a thread or not (the webapp's `THRESHOLDS_RHS` and `THRESHOLDS_CENTER`): all nine wide,
+/// then five, two and one; the rest are in the ⋯ menu.
 pub fn fitting(width: Option<f32>, in_thread: bool) -> usize {
     let Some(width) = width else {
         return MarkdownMode::ALL.len();
