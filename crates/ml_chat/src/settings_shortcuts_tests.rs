@@ -415,6 +415,12 @@ fn the_formatting_shortcuts_have_the_webapps_keys_and_reach_the_composer() {
             );
             let toggle = keys("cmdorctrl-alt-t").remove(0);
             assert!(crate::composer_view::is_formatting_key(ctx, &toggle));
+            // the emoji button's key, the webapp's, passed on too (step 3)
+            let emoji = find(crate::composer_view::EMOJI_PICKER);
+            assert_eq!(emoji.default_keys, Some(keys("cmdorctrl-alt-e")));
+            assert_eq!(emoji.group, group::TEXT_EDITING);
+            let emoji = keys("cmdorctrl-alt-e").remove(0);
+            assert!(crate::composer_view::is_formatting_key(ctx, &emoji));
             // the chat passes Ctrl/Cmd+Alt keys on when they are formatting keys
             let link = keys("cmdorctrl-alt-k").remove(0);
             assert!(crate::composer_view::is_formatting_key(ctx, &link));

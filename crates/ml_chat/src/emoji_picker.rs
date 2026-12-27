@@ -56,6 +56,19 @@ pub struct PickerEmoji {
     pub emoji: EmojiRef,
 }
 
+impl PickerEmoji {
+    /// The emoji as a message takes it, as the webapp's composer inserts it (`handleEmojiClick`
+    /// in `use_editor_emoji_picker.tsx`): a system emoji's character, a custom one's `:name:`.
+    pub fn in_message(&self) -> String {
+        match &self.emoji {
+            EmojiRef::System { name, .. } => mm_emoji::by_name(name)
+                .map(|emoji| emoji.text.clone())
+                .unwrap_or_else(|| format!(":{name}:")),
+            EmojiRef::Custom { name } => format!(":{name}:"),
+        }
+    }
+}
+
 /// A group of the grid: a category, Recently Used, Custom, or the search results.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Section {
@@ -277,9 +290,9 @@ pub fn vertical_step(rows: &[GridRow], index: usize, down: bool) -> usize {
         .unwrap_or(index)
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum PickerEvent {
-    Picked(String),
+    Picked(PickerEmoji),
     /// Esc on an empty search.
     Closed,
 }
@@ -452,7 +465,7 @@ impl EmojiPickerView {
 
     fn pick(&mut self, index: usize, ctx: &mut ViewContext<Self>) {
         if let Some(emoji) = self.flat.get(index) {
-            ctx.emit(PickerEvent::Picked(emoji.name.clone()));
+            ctx.emit(PickerEvent::Picked(emoji.clone()));
         }
     }
 

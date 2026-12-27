@@ -562,6 +562,9 @@ pub enum Command {
     /// Saves my preferences (M9 step 3): shown at once, put back if the server refuses. The
     /// user id is filled in.
     SavePreferences(Vec<mm_model::Preference>),
+    /// An emoji picked for a message: it moves up in my recently used ones (`recent_emojis`),
+    /// as a reaction's does (ReportedIssues.md COMP-003).
+    UseEmoji(String),
     /// Saves a piece of UI state in the account's cache (`kv`, key prefixed with
     /// [`UI_STATE_PREFIX`]); read back with [`mm_cache::ui_state`].
     SetUiState {

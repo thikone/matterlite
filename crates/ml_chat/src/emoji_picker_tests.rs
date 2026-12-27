@@ -139,3 +139,27 @@ fn up_and_down_keep_the_column_across_sections() {
     assert_eq!(vertical_step(&rows, 0, false), 0);
     assert_eq!(vertical_step(&rows, 12, true), 12);
 }
+
+#[test]
+fn a_message_gets_a_system_emojis_character_and_a_custom_ones_name() {
+    // ReportedIssues.md COMP-003: the webapp's `handleEmojiClick`
+    let system = system_emojis(None)
+        .into_iter()
+        .find(|emoji| emoji.name() == "+1")
+        .unwrap();
+    let picked = PickerEmoji {
+        name: "+1".into(),
+        emoji: EmojiRef::System {
+            name: "+1".into(),
+            image: system.image(),
+        },
+    };
+    assert_eq!(picked.in_message(), "\u{1F44D}");
+    let custom = PickerEmoji {
+        name: "party_parrot".into(),
+        emoji: EmojiRef::Custom {
+            name: "party_parrot".into(),
+        },
+    };
+    assert_eq!(custom.in_message(), ":party_parrot:");
+}

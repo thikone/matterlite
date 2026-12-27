@@ -448,3 +448,36 @@ fn formatting_changes_the_selection_in_place_as_one_undo_step() {
         });
     });
 }
+
+#[test]
+fn an_emoji_goes_in_place_of_the_selection_with_the_webapps_spaces() {
+    // ReportedIssues.md COMP-003: the composer's emoji button
+    assert_eq!(spaced_word(None, "\u{1F44D}"), "\u{1F44D} ");
+    assert_eq!(spaced_word(Some(' '), ":party:"), ":party: ");
+    assert_eq!(spaced_word(Some('\n'), ":party:"), ":party: ");
+    assert_eq!(spaced_word(Some('o'), ":party:"), " :party: ");
+    App::test((), |mut app| async move {
+        initialize_app(&mut app);
+        let editor = add_editor(&mut app, |ctx| EditorView::new(Default::default(), ctx));
+        editor.update(&mut app, |editor, ctx| {
+            editor.user_insert("good work", ctx);
+            editor.select_ranges_by_byte_offset([ByteOffset::from(4)..ByteOffset::from(9)], ctx);
+        });
+        editor.update(&mut app, |editor, ctx| {
+            editor.insert_spaced("\u{1F44D}", ctx)
+        });
+        editor.update(&mut app, |editor, ctx| editor.user_insert("!", ctx));
+        editor.read(&app, |editor, ctx| {
+            assert_eq!(editor.buffer_text(ctx), "good \u{1F44D} !");
+        });
+        editor.update(&mut app, |editor, ctx| {
+            editor.handle_action(&EditorAction::Undo, ctx)
+        });
+        editor.update(&mut app, |editor, ctx| {
+            editor.handle_action(&EditorAction::Undo, ctx)
+        });
+        editor.read(&app, |editor, ctx| {
+            assert_eq!(editor.buffer_text(ctx), "good work");
+        });
+    });
+}

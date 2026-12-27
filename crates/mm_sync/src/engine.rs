@@ -1953,6 +1953,7 @@ impl Engine {
                 }
             }
             Command::SavePreferences(preferences) => self.save_preferences(preferences).await,
+            Command::UseEmoji(emoji) => self.use_emoji(&emoji).await,
             Command::SetNotifyProps(props) => self.set_notify_props(props).await,
             Command::PatchProfile(patch) => {
                 self.limiter.acquire().await;
@@ -2977,25 +2978,31 @@ impl Engine {
         }
     }
 
+    /// Moves `emoji` up in my recently used ones (`recent_emojis`), here and on the server.
+    async fn use_emoji(&mut self, emoji: &str) {
+        let me = self.store.read().expect("store lock").me.clone();
+        let preference = self
+            .store
+            .read()
+            .expect("store lock")
+            .recent_emojis_after(emoji);
+        let preferences = std::slice::from_ref(&preference);
+        let deltas = self
+            .store
+            .write()
+            .expect("store lock")
+            .put_preferences(preferences);
+        self.emit_changes(deltas).await;
+        self.limiter.acquire().await;
+        if let Err(error) = self.client.save_preferences(&me, preferences).await {
+            log::warn!("saving the recent emoji: {error}");
+        }
+    }
+
     async fn react(&mut self, post: PostId, emoji: String, add: bool) {
         let me = self.store.read().expect("store lock").me.clone();
         if add {
-            let preference = self
-                .store
-                .read()
-                .expect("store lock")
-                .recent_emojis_after(&emoji);
-            let preferences = std::slice::from_ref(&preference);
-            let deltas = self
-                .store
-                .write()
-                .expect("store lock")
-                .put_preferences(preferences);
-            self.emit_changes(deltas).await;
-            self.limiter.acquire().await;
-            if let Err(error) = self.client.save_preferences(&me, preferences).await {
-                log::warn!("saving the recent emoji: {error}");
-            }
+            self.use_emoji(&emoji).await;
             self.limiter.acquire().await;
             match self.client.add_reaction(&me, &post, &emoji).await {
                 Ok(reaction) => {

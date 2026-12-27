@@ -49,6 +49,8 @@ use crate::session::{Session, SessionEvent, UploadEvent};
 /// The shortcuts of the composer's buttons, in the chat (`ChannelView`).
 pub const NEW_TEXT_FILE: &str = "chat:new_text_file";
 pub const ATTACH_FILES: &str = "chat:attach_files";
+/// The message editors' emoji picker key (ReportedIssues.md COMP-003).
+pub const EMOJI_PICKER: &str = "chat:emoji_picker";
 
 /// The composer grows with its text up to this height, then scrolls.
 const MAX_EDITOR_HEIGHT: f32 = 240.;
@@ -80,6 +82,9 @@ pub enum ComposerEvent {
     Leave(ChannelId),
     /// `/logout`.
     Logout,
+    /// The emoji button or its key: the chat opens its emoji picker for the message, at
+    /// [`ComposerView::emoji_position`].
+    PickEmoji,
 }
 
 /// Why the chat takes no posts.
@@ -114,6 +119,8 @@ pub struct ComposerView {
     snippet_state: MouseStateHandle,
     /// The send button (ReportedIssues.md COMP-003).
     send_state: MouseStateHandle,
+    /// The emoji button.
+    emoji: EmojiButton,
     /// The formatting bar.
     formatting: FormattingBar,
     /// The text isn't blank, as last drawn: the send button redraws when it changes.
@@ -155,6 +162,8 @@ pub enum ComposerAction {
     Send,
     /// A formatting bar button.
     Formatting(FormattingAction),
+    /// The emoji button.
+    PickEmoji,
 }
 
 impl ComposerView {
@@ -219,6 +228,7 @@ impl ComposerView {
             label: String::new(),
             snippet_state: MouseStateHandle::default(),
             send_state: MouseStateHandle::default(),
+            emoji: EmojiButton::new(format!("ml_chat:composer:{}:emoji", ctx.view_id())),
             formatting: FormattingBar::new(
                 format!("ml_chat:composer:{}", ctx.view_id()),
                 ctx.window_id(),
@@ -237,7 +247,6 @@ impl ComposerView {
         }
     }
 
-    /// Whether files can be attached here (the server allows them, the chat takes posts).
     /// New text file or Attach files from a shortcut: as the button, when the composer shows it.
     pub fn press(&mut self, action: ComposerAction, ctx: &mut ViewContext<Self>) {
         if self.can_attach(ctx) {
@@ -245,6 +254,24 @@ impl ComposerView {
         }
     }
 
+    /// The saved position of the emoji button, where the chat opens the picker.
+    pub fn emoji_position(&self) -> &str {
+        &self.emoji.position
+    }
+
+    /// Puts an emoji picked for the message at the cursor (`PickerEmoji::in_message`).
+    pub fn insert_emoji(&mut self, text: &str, ctx: &mut ViewContext<Self>) {
+        self.editor
+            .update(ctx, |editor, ctx| editor.insert_spaced(text, ctx));
+    }
+
+    /// Whether the emoji button shows: the chat takes posts and the server has the picker on
+    /// (`EnableEmojiPicker`).
+    fn can_pick_emoji(&self, app: &AppContext) -> bool {
+        self.channel.is_some() && self.blocked.is_none() && emoji_picker_enabled(app)
+    }
+
+    /// Whether files can be attached here (the server allows them, the chat takes posts).
     fn can_attach(&self, app: &AppContext) -> bool {
         self.channel.is_some()
             && self.blocked.is_none()
@@ -705,6 +732,9 @@ impl ComposerView {
             EditorEvent::VimStatusUpdate => ctx.notify(),
             EditorEvent::ToggleFormattingBar => {
                 self.on_formatting(FormattingAction::ToggleBar, ctx)
+            }
+            EditorEvent::ShowEmojiPicker if self.can_pick_emoji(ctx) => {
+                ctx.emit(ComposerEvent::PickEmoji)
             }
             EditorEvent::Navigate(NavigationKey::Up)
                 if self.blocked.is_none() && self.editor.as_ref(ctx).is_empty(ctx) =>
@@ -1385,13 +1415,77 @@ pub fn init(app: &mut AppContext) {
     .with_context_predicate(id!("EditorView") & id!(ml_editor::MARKDOWN_FORMATTING))
     .with_group(ml_workspace::keybindings::group::TEXT_EDITING)
     .with_key_binding("cmdorctrl-alt-t")]);
+    // the webapp's `msgShowEmojiPicker`; its unlisted Ctrl+Shift+E splits a pane here
+    app.register_editable_bindings([warpui::keymap::EditableBinding::new(
+        EMOJI_PICKER,
+        ml_workspace::keybindings::described("Open the emoji picker"),
+        ml_editor::EditorAction::ShowEmojiPicker,
+    )
+    .with_context_predicate(id!("EditorView") & id!(ml_editor::MARKDOWN_FORMATTING))
+    .with_group(ml_workspace::keybindings::group::TEXT_EDITING)
+    .with_key_binding("cmdorctrl-alt-e")]);
+}
+
+/// Whether the message editors show the emoji button: the server has the picker on
+/// (`EnableEmojiPicker`).
+pub(crate) fn emoji_picker_enabled(app: &AppContext) -> bool {
+    Session::as_ref(app)
+        .store()
+        .and_then(|store| store.read().ok())
+        .is_some_and(|store| store.config.get("EnableEmojiPicker") != Some("false"))
+}
+
+/// The emoji button of a message editor (ReportedIssues.md COMP-003).
+#[derive(Clone)]
+pub(crate) struct EmojiButton {
+    state: MouseStateHandle,
+    /// Its saved position: the chat opens the picker at it.
+    pub position: String,
+}
+
+impl EmojiButton {
+    /// `position`: a saved position id unique in the window.
+    pub fn new(position: String) -> Self {
+        Self {
+            state: MouseStateHandle::default(),
+            position,
+        }
+    }
+
+    /// The button's keys as its tooltip shows them.
+    pub fn keys(app: &AppContext) -> Option<String> {
+        ml_workspace::keybindings::label(app, EMOJI_PICKER)
+    }
+
+    /// The button: its tooltip names `keys`, and a click dispatches `action`.
+    pub fn render<A: warpui::Action + Clone>(
+        &self,
+        keys: Option<String>,
+        action: A,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let theme = appearance.theme();
+        let text = theme.main_text_color(theme.background()).into_solid();
+        let muted = theme.sub_text_color(theme.background()).into_solid();
+        let size = appearance.ui_font_size();
+        let button = tooltip_button(
+            self.state.clone(),
+            button_tooltip(appearance, "Emoji", keys),
+            ButtonTooltipPosition::AboveRight,
+            move |over| icon(Icon::FaceSmile, if over { text } else { muted }, size + 2.),
+        )
+        .with_cursor(Cursor::PointingHand)
+        .on_click(move |ctx, _, _| ctx.dispatch_typed_action(action.clone()))
+        .finish();
+        warpui::elements::SavePosition::new(button, &self.position).finish()
+    }
 }
 
 /// Whether `keystroke` is a formatting shortcut's keys as bound now: the chat passes it on to
 /// its composer although it holds Ctrl+Alt (ReportedIssues.md COMP-002).
 pub fn is_formatting_key(app: &AppContext, keystroke: &warpui::keymap::Keystroke) -> bool {
     let names = FORMATTING.iter().map(|(_, name, _, _)| *name);
-    names.chain([TOGGLE_BAR]).any(|name| {
+    names.chain([TOGGLE_BAR, EMOJI_PICKER]).any(|name| {
         ml_workspace::keybindings::keys(app, name)
             .is_some_and(|keys| keys.as_slice() == [keystroke.clone()])
     })
@@ -1531,6 +1625,13 @@ impl View for ComposerView {
                         .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::Attach))
                         .finish(),
                     );
+                }
+                if self.can_pick_emoji(app) {
+                    row.add_child(self.emoji.render(
+                        EmojiButton::keys(app),
+                        ComposerAction::PickEmoji,
+                        appearance,
+                    ));
                 }
                 row.add_child(self.render_send_button(app));
                 let field = Flex::column()
@@ -1701,6 +1802,7 @@ impl warpui::TypedActionView for ComposerView {
             ComposerAction::NewSnippet => ctx.emit(ComposerEvent::NewSnippet),
             ComposerAction::Send => self.send_now(ctx),
             ComposerAction::Formatting(action) => self.on_formatting(*action, ctx),
+            ComposerAction::PickEmoji => ctx.emit(ComposerEvent::PickEmoji),
             ComposerAction::OpenChip(client_id) => {
                 let info = self.channel.as_ref().and_then(|channel| {
                     self.attachments

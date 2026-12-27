@@ -57,7 +57,9 @@ use warpui::{
 use crate::chats::{ChannelIcon, channel_icon as icon_kind};
 use crate::chats_view::{channel_icon, fade, icon};
 use crate::composer::{self, EnterKey, EnterPrefs, OnEnter};
-use crate::composer_view::{ComposerAction, ComposerEvent, ComposerView, editor_options};
+use crate::composer_view::{
+    ComposerAction, ComposerEvent, ComposerView, EmojiButton, editor_options,
+};
 use crate::embed_cards::{self, ActionState, EmbedAction, EmbedView, Extras};
 use crate::emoji_picker::{EmojiPickerView, PickerEvent};
 use crate::file_cards::{self, CardFiles, CardStyle, FileCard, Transfer};
@@ -138,6 +140,8 @@ pub enum ChannelAction {
     CancelEdit,
     /// The edit's formatting bar.
     EditFormatting(FormattingAction),
+    /// The edit's emoji button.
+    EditEmoji,
     /// A shortcut of a composer button: the chat's composer does what the button does.
     Composer(ComposerAction),
     Load(HoleKind),
@@ -582,6 +586,22 @@ struct Editing {
     /// read when the view renders.
     formatting: FormattingBar,
     bar: BarInfo,
+    /// Its emoji button, and whether it shows and its keys, read when the view renders.
+    emoji: EmojiButton,
+    emoji_shown: bool,
+    emoji_keys: Option<String>,
+}
+
+/// What the emoji picker is open for (ReportedIssues.md COMP-003).
+#[derive(Clone, Debug, PartialEq)]
+enum Picking {
+    /// A reaction to a post, from React, the `+` chip or the post menu, and whether it opened
+    /// upwards.
+    Reaction(PostId, PickerAnchor, bool),
+    /// The composer's message, from its emoji button or key.
+    Composer,
+    /// The message being edited, from its emoji button or key, and whether it opened upwards.
+    Edit(bool),
 }
 
 pub struct ChannelView {
@@ -655,9 +675,9 @@ pub struct ChannelView {
     embeds: EmbedState,
     /// Images, previews and downloads of the file cards.
     files: CardFiles,
-    /// The emoji picker, and the post it is open for (with where it is).
+    /// The emoji picker, and what it is open for.
     picker: ViewHandle<EmojiPickerView>,
-    picking: Option<(PostId, PickerAnchor, bool)>,
+    picking: Option<Picking>,
     /// The topic dividers' states, the open divider menu, and the field naming a segment.
     dividers: Rc<topics::DividerStates>,
     /// The edit's Cancel and Save buttons (ReportedIssues.md COMP-003).
@@ -781,6 +801,7 @@ impl ChannelView {
             }
             ComposerEvent::Leave(channel) => ctx.emit(ChannelEvent::LeaveChat(channel.clone())),
             ComposerEvent::Logout => ctx.emit(ChannelEvent::Logout),
+            ComposerEvent::PickEmoji => me.open_message_picker(false, ctx),
         });
         let options = editor_options(Appearance::as_ref(ctx));
         let edit_editor = ctx.add_typed_action_view(|ctx| EditorView::new(options, ctx));
@@ -790,8 +811,21 @@ impl ChannelView {
         let picker = ctx.add_typed_action_view(EmojiPickerView::new);
         ctx.subscribe_to_view(&picker, |me, _, event, ctx| match event {
             PickerEvent::Picked(emoji) => {
-                if let Some((post, _, _)) = me.picking.clone() {
-                    me.add_reaction(&post, emoji, ctx);
+                match me.picking.clone() {
+                    Some(Picking::Reaction(post, _, _)) => me.add_reaction(&post, &emoji.name, ctx),
+                    Some(Picking::Composer) => {
+                        let text = emoji.in_message();
+                        me.composer
+                            .update(ctx, |composer, ctx| composer.insert_emoji(&text, ctx));
+                        Session::as_ref(ctx).send(Command::UseEmoji(emoji.name.clone()));
+                    }
+                    Some(Picking::Edit(_)) => {
+                        let text = emoji.in_message();
+                        me.edit_editor
+                            .update(ctx, |editor, ctx| editor.insert_spaced(&text, ctx));
+                        Session::as_ref(ctx).send(Command::UseEmoji(emoji.name.clone()));
+                    }
+                    None => {}
                 }
                 me.close_picker(true, ctx);
             }
@@ -2037,7 +2071,7 @@ impl ChannelView {
         if self
             .picking
             .as_ref()
-            .is_some_and(|(post, _, _)| !shown(post))
+            .is_some_and(|picking| matches!(picking, Picking::Reaction(post, _, _) if !shown(post)))
         {
             self.picking = None;
         }
@@ -3635,6 +3669,13 @@ fn edit_box(
         ChannelAction::EditFormatting,
         appearance,
     ));
+    if editing.emoji_shown {
+        tools.add_child(editing.emoji.render(
+            editing.emoji_keys.clone(),
+            ChannelAction::EditEmoji,
+            appearance,
+        ));
+    }
     let field = Container::new(
         Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
@@ -4049,10 +4090,15 @@ impl View for ChannelView {
         let row_state = RowState {
             flash: self.flash.clone(),
             menu: self.menu.as_ref().map(|menu| menu.post.clone()),
-            picker: self.picking.as_ref().map(|(post, _, _)| post.clone()),
+            picker: match &self.picking {
+                Some(Picking::Reaction(post, _, _)) => Some(post.clone()),
+                _ => None,
+            },
             thread: self.root().is_some(),
             editing: self.editing.clone().map(|mut editing| {
                 editing.bar = editing.formatting.info(self.edit_place(), app);
+                editing.emoji_shown = crate::composer_view::emoji_picker_enabled(app);
+                editing.emoji_keys = EmojiButton::keys(app);
                 editing
             }),
             editor: self.edit_editor.clone(),
@@ -4189,7 +4235,7 @@ impl View for ChannelView {
                 menu.positioning(self.posts),
             );
         }
-        if let Some((post, anchor, up)) = &self.picking {
+        if let Some(Picking::Reaction(post, anchor, up)) = &self.picking {
             let mut picker = warpui::elements::Dismiss::new(ChildView::new(&self.picker).finish())
                 .on_dismiss(|ctx, _| {
                     ctx.dispatch_typed_action(ChannelAction::Post(PostAction::ClosePicker))
@@ -4229,6 +4275,16 @@ impl View for ChannelView {
             move |app: &AppContext| !quiet && me.upgrade(app).is_some_and(|me| me.is_focused(app))
         };
         let takes_text = takes.clone();
+        // the picker for a message opens over the chat and its composer
+        let column = match self.render_message_picker(app) {
+            Some((picker, positioning)) => {
+                let mut stack = Stack::new();
+                stack.add_child(column);
+                stack.add_positioned_overlay_child(picker, positioning);
+                stack.finish()
+            }
+            None => column,
+        };
         let handled = EventHandler::new(column)
             .on_left_mouse_down(|ctx, _, _| {
                 ctx.dispatch_typed_action(ChannelAction::Focus);
@@ -4301,6 +4357,7 @@ impl TypedActionView for ChannelView {
             ChannelAction::SaveEdit => self.save_edit_now(ctx),
             ChannelAction::CancelEdit => self.stop_edit(ctx),
             ChannelAction::EditFormatting(action) => self.on_edit_formatting(*action, ctx),
+            ChannelAction::EditEmoji => self.open_message_picker(true, ctx),
             ChannelAction::Composer(action) => {
                 let action = action.clone();
                 self.composer
@@ -4439,7 +4496,7 @@ impl ChannelView {
             }
             PostAction::OpenPicker { post, anchor, up } => {
                 self.menu = None;
-                self.picking = Some((post.clone(), *anchor, *up));
+                self.picking = Some(Picking::Reaction(post.clone(), *anchor, *up));
                 self.picker.update(ctx, |picker, ctx| picker.open(ctx));
                 ctx.focus(&self.picker);
                 ctx.notify();
@@ -4524,7 +4581,7 @@ impl ChannelView {
                     PostMenuItem::React => {
                         // Where the menu was.
                         let anchor = PickerAnchor::Menu { at: menu.at };
-                        self.picking = Some((post, anchor, menu.up));
+                        self.picking = Some(Picking::Reaction(post, anchor, menu.up));
                         self.picker.update(ctx, |picker, ctx| picker.open(ctx));
                         ctx.focus(&self.picker);
                         None
@@ -4621,17 +4678,92 @@ impl ChannelView {
     /// Closes the emoji picker; `refocus`: the keyboard goes back to the edit or the composer
     /// (after a pick or Esc; a click elsewhere puts it where the click was).
     fn close_picker(&mut self, refocus: bool, ctx: &mut ViewContext<Self>) {
-        if self.picking.take().is_none() {
+        let Some(picking) = self.picking.take() else {
             return;
-        }
+        };
         if refocus {
-            if self.editing.is_some() {
+            let to_edit = match picking {
+                Picking::Reaction(..) => self.editing.is_some(),
+                Picking::Composer => false,
+                Picking::Edit(_) => true,
+            };
+            if to_edit && self.editing.is_some() {
                 ctx.focus(&self.edit_editor);
             } else {
                 ctx.focus(&self.composer);
             }
         }
         ctx.notify();
+    }
+
+    /// Opens the emoji picker for the composer's message or the edited one (ReportedIssues.md
+    /// COMP-003); `edit`: for the edit, which opens it below its button in the chat's upper half.
+    fn open_message_picker(&mut self, edit: bool, ctx: &mut ViewContext<Self>) {
+        let picking = if edit {
+            let Some(editing) = &self.editing else {
+                return;
+            };
+            let window = ctx.window_id();
+            let at = |id: &str| ctx.element_position_by_id_at_last_frame(window, id);
+            let up = match (at(&self.posts.root_position()), at(&editing.emoji.position)) {
+                (Some(root), Some(button)) => button.center().y() > root.center().y(),
+                _ => true,
+            };
+            Picking::Edit(up)
+        } else {
+            Picking::Composer
+        };
+        self.menu = None;
+        self.topic_menu = None;
+        self.picking = Some(picking);
+        self.picker.update(ctx, |picker, ctx| picker.open(ctx));
+        ctx.focus(&self.picker);
+        ctx.notify();
+    }
+
+    /// The picker opened for a message, at the emoji button it opened from: above it, or below
+    /// the edit's in the chat's upper half, right edges aligned.
+    fn render_message_picker(
+        &self,
+        app: &AppContext,
+    ) -> Option<(Box<dyn Element>, warpui::elements::OffsetPositioning)> {
+        use warpui::elements::{
+            ChildAnchor, OffsetPositioning, PositionedElementAnchor, PositionedElementOffsetBounds,
+        };
+        let (button, up) = match self.picking.as_ref()? {
+            Picking::Reaction(..) => return None,
+            Picking::Composer => (self.composer.as_ref(app).emoji_position().to_owned(), true),
+            Picking::Edit(up) => (self.editing.as_ref()?.emoji.position.clone(), *up),
+        };
+        let picker = warpui::elements::Dismiss::new(ChildView::new(&self.picker).finish())
+            .on_dismiss(|ctx, _| {
+                ctx.dispatch_typed_action(ChannelAction::Post(PostAction::ClosePicker))
+            })
+            .with_anchor_position(button.clone())
+            .finish();
+        let (anchor, child, offset) = if up {
+            (
+                PositionedElementAnchor::TopRight,
+                ChildAnchor::BottomRight,
+                -4.,
+            )
+        } else {
+            (
+                PositionedElementAnchor::BottomRight,
+                ChildAnchor::TopRight,
+                4.,
+            )
+        };
+        Some((
+            picker,
+            OffsetPositioning::offset_from_save_position_element(
+                button,
+                pathfinder_geometry::vector::vec2f(0., offset),
+                PositionedElementOffsetBounds::WindowByPosition,
+                anchor,
+                child,
+            ),
+        ))
     }
 
     /// `↑` in the empty composer: edits my newest post in the chat, if I still may.
@@ -4716,6 +4848,9 @@ impl ChannelView {
                 ctx.window_id(),
             ),
             bar: BarInfo::default(),
+            emoji: EmojiButton::new(format!("ml_chat:edit:{}:emoji", ctx.view_id())),
+            emoji_shown: false,
+            emoji_keys: None,
         });
         if let Some(chat) = self.chat() {
             let index = self
@@ -4742,6 +4877,9 @@ impl ChannelView {
             EditorEvent::Escape => self.stop_edit(ctx),
             EditorEvent::ToggleFormattingBar => {
                 self.on_edit_formatting(FormattingAction::ToggleBar, ctx)
+            }
+            EditorEvent::ShowEmojiPicker if crate::composer_view::emoji_picker_enabled(ctx) => {
+                self.open_message_picker(true, ctx)
             }
             EditorEvent::Edited(origin) if origin.is_user() => {
                 let Some(editing) = &mut self.editing else {
@@ -4872,6 +5010,9 @@ impl ChannelView {
     fn stop_edit(&mut self, ctx: &mut ViewContext<Self>) {
         if self.editing.take().is_none() {
             return;
+        }
+        if matches!(self.picking, Some(Picking::Edit(_))) {
+            self.picking = None;
         }
         let focused = self.edit_editor.is_focused(ctx);
         self.edit_editor.update(ctx, |editor, ctx| {

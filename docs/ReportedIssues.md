@@ -459,6 +459,20 @@ Step 2b, the formatting bar (`crates/ml_chat/src/formatting_bar.rs`):
 - Tests: `the_bar_shows_as_many_buttons_as_the_webapp_for_the_width` (`crates/ml_chat/src/formatting_bar_tests.rs`); the formatting shortcuts' test checks the toggle's keys.
 - Not tested: live in the app (the bar, the ⋯ menu, the preference shared with the webapp), and on the Linux VM.
 
+Step 3, the emoji button:
+- The composer's row has an emoji button between attach files and send, as the webapp's (user decision); the in-place edit has one after its "Aa" button (`EmojiButton` in `composer_view.rs`, `edit_box` in `channel_view.rs`).
+  - Its tooltip "Emoji" shows Ctrl/Cmd+Alt+E, the webapp's key (`chat:emoji_picker`, `EditorAction::ShowEmojiPicker`), in the Text editing group; the chat passes the key on to its composer too.
+  - It shows while the chat takes messages and the server has the picker on (`EnableEmojiPicker`).
+  - The webapp's unlisted Ctrl+Shift+E isn't bound: it splits a pane down in MatterLite.
+- The button and the key open the chat's emoji picker (`open_message_picker`): above the button, right edges aligned, or below an edit's button in the chat's upper half (user decision); a click on the button while it is open closes it.
+  - What the picker is open for is now a reaction, the composer or the edit (`Picking` in `channel_view.rs`).
+- A picked emoji goes in place of the selection as the webapp's `insertTextAtCaret` does (user decision): a system emoji as its character, a custom one as `:name:` (`PickerEmoji::in_message`), with a space before it unless it starts the text or follows white space, and a space after it (`EditorView::insert_spaced`), one step to undo.
+  The keyboard goes back to the editor.
+- The emoji moves up in Recently Used when it is picked, as a reaction's does (user decision; the webapp counts only `:name:` emoji when the message is sent): `Command::UseEmoji`, which shares the reaction's code in the engine (`use_emoji` in `crates/mm_sync/src/engine.rs`).
+- `docs/MatterLite.md` §13.
+- Tests: `an_emoji_goes_in_place_of_the_selection_with_the_webapps_spaces` (`EditorView_tests.rs`), `a_message_gets_a_system_emojis_character_and_a_custom_ones_name` (`emoji_picker_tests.rs`); the formatting shortcuts' test checks the emoji key and that the chat passes it on.
+- Not tested: live in the app (the button, the picker's place over the composer and an edit, how a Unicode emoji looks in the editor, Recently Used), and on the Linux VM.
+
 ### Verification
 Pending.
 

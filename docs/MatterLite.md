@@ -1659,15 +1659,19 @@ everywhere).
   public API and size are in [`EditorView.md`](EditorView.md). Create it with
   `EditorView::new` (multi-line, `autogrow`, `soft_wrap`, UI font). The thread composer in
   the right panel uses the same setup.
-- Its layout is the webapp's (ReportedIssues.md COMP-003): the text on top and a row of buttons under it, at the right: new text file, attach files and the send button.
+- Its layout is the webapp's (ReportedIssues.md COMP-003): the text on top and a row of buttons under it, at the right: new text file, attach files, emoji and the send button.
   The send button sends what is typed as Enter would, a command included, and is faded while there is nothing to send (no text and no attachment, or uploads still running); its tooltip shows Enter, or Ctrl/Cmd+Enter with that preference.
-  Formatting, the emoji picker and scheduling join the row in the next steps of COMP-003.
+  Scheduling joins the row in the last step of COMP-003.
 - Formatting keys, the webapp's (ReportedIssues.md COMP-003), in the composer, the thread's composer and a message being edited: Bold Ctrl/Cmd+B, Italic Ctrl/Cmd+I, Strikethrough Shift+Alt+X, Link Ctrl/Cmd+Alt+K, Code Ctrl/Cmd+Alt+C, Quote Shift+Alt+9, Bulleted list Shift+Alt+8, Numbered list Shift+Alt+7, Heading without keys; on the Shortcuts page under Text editing.
   They add the Markdown around the selection or on its lines, or take it away, as the webapp's `applyMarkdown` (`ml_editor::markdown_format`, a port), in one step to undo.
   The editors that take them set `MARKDOWN_FORMATTING` in their keymap context; the chat passes Ctrl+Alt keys on to its composer when they are formatting keys.
 - The formatting bar (ReportedIssues.md COMP-003, `ml_chat::formatting_bar`), in the composer and under a message being edited: the nine buttons with Mattermost's icons at the left of the button row, and at its right the "Aa" button (Ctrl/Cmd+Alt+T) that shows or hides them.
   As many buttons show as fit the editor's width by the webapp's rule (9, 5, 2 or 1); the rest are in a ⋯ menu.
   Whether the bar shows is the webapp's preference (`advanced_text_editor`: `post`, `comment` for a thread's composer, `edit` for an edit in a thread), saved to the server, so the webapp and MatterLite share it; it shows unless hidden, as there.
+- The emoji button (ReportedIssues.md COMP-003), in the composer and after the "Aa" button of a message being edited, and its key Ctrl/Cmd+Alt+E (`chat:emoji_picker`), open the chat's emoji picker above the button (below an edit's in the chat's upper half); it shows while the server has the picker on (`EnableEmojiPicker`).
+  A picked emoji goes in place of the selection as the webapp's does: a system emoji as its character, a custom one as `:name:`, with a space before it unless it follows white space or starts the text, and a space after it (`EditorView::insert_spaced`).
+  It moves up in Recently Used, as a reaction's does (`Command::UseEmoji`); the webapp counts only `:name:` emoji, when the message is sent.
+  The webapp's unlisted Ctrl+Shift+E isn't bound: it splits a pane down here.
 - `warp_editor` (Warp's `crates/editor`) is a different editor: the one behind Warp's code
   and notebook editors. It stays in the workspace for the file viewers (§14) and is not used
   by the composer.

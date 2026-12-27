@@ -812,10 +812,21 @@ pub enum EditorAction {
     Format(MarkdownMode),
     /// Show or hide the host's formatting bar: emits [`Event::ToggleFormattingBar`].
     ToggleFormattingBar,
+    /// Open the host's emoji picker: emits [`Event::ShowEmojiPicker`].
+    ShowEmojiPicker,
 }
 
 /// The keymap context flag of editors that take the formatting keys (the message editors).
 pub const MARKDOWN_FORMATTING: &str = "MarkdownFormatting";
+
+/// `word` as [`EditorView::insert_spaced`] inserts it after the character `before` (`None` at the
+/// start of the text).
+pub fn spaced_word(before: Option<char>, word: &str) -> String {
+    match before {
+        Some(before) if !before.is_whitespace() => format!(" {word} "),
+        _ => format!("{word} "),
+    }
+}
 
 impl EditorAction {
     fn should_report_active_cursor_position_updated(&self) -> bool {
@@ -2298,6 +2309,39 @@ impl EditorView {
             [ByteOffset::from(formatted.start)..ByteOffset::from(formatted.end)],
             ctx,
         );
+    }
+
+    /// Puts `word` in place of the first selection as one undo step, as the webapp's emoji picker
+    /// inserts an emoji (`insertTextAtCaret` in `use_editor_emoji_picker.tsx`): a space before it
+    /// unless it starts the text or follows white space, and a space after it.
+    pub fn insert_spaced(&mut self, word: &str, ctx: &mut ViewContext<Self>) {
+        if !self.can_edit(ctx) {
+            return;
+        }
+        let text = self.buffer_text(ctx);
+        let (start, end) = {
+            let model = self.model().as_ref(ctx);
+            let (start, end) = model
+                .first_selection(ctx)
+                .to_byte_offset(model.buffer(ctx))
+                .sorted();
+            (start.as_usize(), end.as_usize())
+        };
+        let spaced = spaced_word(text[..start].chars().next_back(), word);
+        let after = start + spaced.len();
+        self.select_ranges_by_byte_offset([ByteOffset::from(start)..ByteOffset::from(end)], ctx);
+        // inserted as a paste is: no closing bracket or quote added to it
+        self.edit(
+            ctx,
+            Edits::new().with_update_buffer(
+                PlainTextEditorViewAction::Paste,
+                EditOrigin::UserInitiated,
+                move |editor_model, ctx| {
+                    editor_model.insert(spaced.as_str(), None, ctx);
+                },
+            ),
+        );
+        self.select_ranges_by_byte_offset([ByteOffset::from(after)..ByteOffset::from(after)], ctx);
     }
 
     /// Whether the text menu is open.
@@ -4871,6 +4915,8 @@ pub enum Event {
     VimStatusUpdate,
     /// The formatting bar's key (ReportedIssues.md COMP-003): the host shows or hides it.
     ToggleFormattingBar,
+    /// The emoji picker's key (ReportedIssues.md COMP-003): the host opens its picker.
+    ShowEmojiPicker,
 }
 
 impl Entity for EditorView {
@@ -5042,6 +5088,7 @@ impl TypedActionView for EditorView {
             CloseMenu => self.close_text_menu(ctx),
             Format(mode) => self.format_markdown(*mode, ctx),
             ToggleFormattingBar => ctx.emit(Event::ToggleFormattingBar),
+            ShowEmojiPicker => ctx.emit(Event::ShowEmojiPicker),
             SetMarkedText {
                 marked_text,
                 selected_range,
