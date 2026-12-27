@@ -213,6 +213,7 @@ impl EmbedView<'_> {
 
     fn doc(&self, doc: &MessageDoc) -> Box<dyn Element> {
         MessageRenderer {
+            leaves: None,
             palette: self.palette,
             custom_emoji: self.custom_emoji,
             on_click: self.on_click.clone(),

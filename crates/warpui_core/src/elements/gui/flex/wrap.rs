@@ -12,8 +12,13 @@ use super::{
     main_axis_size, size_along_axis,
 };
 use crate::ClipBounds;
-use crate::elements::{AxisOrientation, MainAxisAlignment};
+use crate::elements::{
+    AxisOrientation, MainAxisAlignment, SelectableElement, Selection, SelectionFragment,
+    SmartSelectFn, selectable_children,
+};
 use crate::event::DispatchedEvent;
+use crate::text::word_boundaries::WordBoundariesPolicy;
+use crate::text::{IsRect, SelectionDirection, SelectionType};
 
 /// An element that positions its children in horizontal or vertical runs, leaving space in between
 /// each run.
@@ -364,6 +369,80 @@ impl Element for Wrap {
             handled |= child_dispatch;
         }
         handled
+    }
+
+    // MatterLite (ReportedIssues.md CHAT-002): the words of a wrapped line can be selected.
+    fn as_selectable_element(&self) -> Option<&dyn SelectableElement> {
+        Some(self as &dyn SelectableElement)
+    }
+}
+
+impl Wrap {
+    /// The children that were painted, for a selection.
+    fn painted(&self) -> impl Iterator<Item = &dyn Element> {
+        self.children
+            .iter()
+            .filter(|child| child.is_painted)
+            .map(|child| child.element.as_ref())
+    }
+}
+
+// MatterLite (ReportedIssues.md CHAT-002): a selection asks each painted child, as `Flex`
+// does; words carry their own spaces, so nothing separates two children's fragments.
+impl SelectableElement for Wrap {
+    fn get_selection(
+        &self,
+        selection_start: Vector2F,
+        selection_end: Vector2F,
+        is_rect: IsRect,
+    ) -> Option<Vec<SelectionFragment>> {
+        selectable_children::get_selection(
+            self.painted(),
+            selection_start,
+            selection_end,
+            is_rect,
+            "",
+        )
+    }
+
+    fn expand_selection(
+        &self,
+        point: Vector2F,
+        direction: SelectionDirection,
+        unit: SelectionType,
+        word_boundaries_policy: &WordBoundariesPolicy,
+    ) -> Option<Vector2F> {
+        selectable_children::expand_selection(
+            self.painted(),
+            point,
+            direction,
+            unit,
+            word_boundaries_policy,
+        )
+    }
+
+    fn is_point_semantically_before(
+        &self,
+        absolute_point: Vector2F,
+        absolute_point_other: Vector2F,
+    ) -> Option<bool> {
+        selectable_children::is_point_semantically_before(
+            self.painted(),
+            absolute_point,
+            absolute_point_other,
+        )
+    }
+
+    fn smart_select(
+        &self,
+        absolute_point: Vector2F,
+        smart_select_fn: SmartSelectFn,
+    ) -> Option<(Vector2F, Vector2F)> {
+        selectable_children::smart_select(self.painted(), absolute_point, smart_select_fn)
+    }
+
+    fn calculate_clickable_bounds(&self, current_selection: Option<Selection>) -> Vec<RectF> {
+        selectable_children::calculate_clickable_bounds(self.painted(), current_selection)
     }
 }
 

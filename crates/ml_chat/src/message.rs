@@ -11,8 +11,9 @@ use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex};
 
 use crate::table::{MarkdownTable, TableCell};
+use crate::text_selection::{Place, SelectableImage, SelectableText};
 use mm_render::{
-    Block, CodeBlock, EmojiRef, Highlight as Syntax, MessageDoc, Span, SpanKind, Table,
+    Block, CodeBlock, EmojiRef, Highlight as Syntax, Leaves, MessageDoc, Span, SpanKind, Table,
 };
 use warpui::Element;
 use warpui::assets::asset_cache::AssetSource;
@@ -131,9 +132,36 @@ pub struct MessageRenderer<'a> {
     pub on_click: OnClick,
     /// System messages: the text in the muted colour.
     pub muted: bool,
+    /// A new counter when the message's text can be selected (ReportedIssues.md CHAT-002):
+    /// its texts and images then tell a `SelectableArea` around it which characters of which
+    /// leaf of the document are selected (`crate::text_selection`).
+    /// The leaves are numbered as they are drawn, in the order `MessageDoc::slice` walks them:
+    /// each run of inline spans, code block and formula block once.
+    pub leaves: Option<std::cell::RefCell<Leaves>>,
 }
 
 impl MessageRenderer<'_> {
+    /// The number of the leaf drawn now, when the text can be selected.
+    fn next_leaf(&self) -> Option<usize> {
+        self.leaves
+            .as_ref()
+            .map(|leaves| leaves.borrow_mut().next())
+    }
+
+    /// `image` as the characters from `place` of its leaf's text, `length` of them, when the
+    /// text can be selected.
+    fn selectable_image(
+        &self,
+        image: Box<dyn Element>,
+        place: Option<Place>,
+        length: usize,
+    ) -> Box<dyn Element> {
+        match place {
+            Some(place) => SelectableImage::new(image, place, length).finish(),
+            None => image,
+        }
+    }
+
     pub fn render(&self, doc: &MessageDoc) -> Box<dyn Element> {
         if doc.jumbo_emoji
             && let [Block::Paragraph(spans)] = doc.blocks.as_slice()
@@ -232,16 +260,18 @@ impl MessageRenderer<'_> {
                 chars += length;
             }
         }
-        Container::new(
-            Text::new(text, palette.mono, palette.size - 1.)
-                .with_color(palette.text)
-                .with_highlights(ranges)
-                .finish(),
-        )
-        .with_uniform_padding(8.)
-        .with_background_color(palette.code_bg)
-        .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
-        .finish()
+        let text = Text::new(text, palette.mono, palette.size - 1.)
+            .with_color(palette.text)
+            .with_highlights(ranges);
+        let text = match self.next_leaf() {
+            Some(leaf) => SelectableText::new(text, Place { leaf, offset: 0 }).finish(),
+            None => text.finish(),
+        };
+        Container::new(text)
+            .with_uniform_padding(8.)
+            .with_background_color(palette.code_bg)
+            .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+            .finish()
     }
 
     /// A LaTeX block (M9 step 10b): the formula, or the webapp's error when it doesn't
@@ -249,14 +279,20 @@ impl MessageRenderer<'_> {
     fn math_block(&self, tex: &str) -> Box<dyn Element> {
         let palette = self.palette;
         let size = palette.size * MATH_SCALE;
+        // the block is a leaf whether its formula compiles or not
+        let place = self.next_leaf().map(|leaf| Place { leaf, offset: 0 });
         match crate::math::formula(tex, true, self.text_color()) {
             Some(formula) => Container::new(
-                ConstrainedBox::new(
-                    Image::new(formula.source.clone(), CacheOption::BySize).finish(),
-                )
-                .with_width((formula.width * size).round())
-                .with_height((formula.height * size).round())
-                .finish(),
+                self.selectable_image(
+                    ConstrainedBox::new(
+                        Image::new(formula.source.clone(), CacheOption::BySize).finish(),
+                    )
+                    .with_width((formula.width * size).round())
+                    .with_height((formula.height * size).round())
+                    .finish(),
+                    place,
+                    1,
+                ),
             )
             .with_vertical_padding(4.)
             .finish(),
@@ -287,7 +323,8 @@ impl MessageRenderer<'_> {
                 .enumerate()
                 .map(|(column, cell)| TableCell {
                     content: self.inline(cell, palette.size, header),
-                    min_content: self.text(&words_on_lines(cell), palette.size, header),
+                    // measured only: no part of the selection
+                    min_content: self.text(&words_on_lines(cell), palette.size, header, None),
                     alignment: table.alignments.get(column).copied().unwrap_or_default(),
                 })
                 .collect()
@@ -299,16 +336,33 @@ impl MessageRenderer<'_> {
 
     fn jumbo(&self, spans: &[Span]) -> Box<dyn Element> {
         let mut row = Flex::row().with_spacing(4.);
+        // the paragraph's leaf: each emoji at its place in the text as shown
+        let leaf = self.next_leaf();
+        let mut offset = 0;
         for span in spans {
+            let shown = span.shown();
+            let length = shown.chars().count();
+            let place = leaf.map(|leaf| Place { leaf, offset });
+            offset += length;
             if let SpanKind::Emoji(emoji) = &span.kind {
                 row.add_child(match self.emoji_image(emoji) {
-                    Some(image) => ConstrainedBox::new(image)
-                        .with_width(JUMBO_SIZE)
-                        .with_height(JUMBO_SIZE)
-                        .finish(),
-                    None => Text::new_inline(span.text.clone(), self.palette.font, JUMBO_SIZE)
-                        .with_color(self.palette.text)
-                        .finish(),
+                    Some(image) => self.selectable_image(
+                        ConstrainedBox::new(image)
+                            .with_width(JUMBO_SIZE)
+                            .with_height(JUMBO_SIZE)
+                            .finish(),
+                        place,
+                        length,
+                    ),
+                    None => {
+                        let text =
+                            Text::new_inline(shown.into_owned(), self.palette.font, JUMBO_SIZE)
+                                .with_color(self.palette.text);
+                        match place {
+                            Some(place) => SelectableText::new(text, place).finish(),
+                            None => text.finish(),
+                        }
+                    }
                 });
             }
         }
@@ -322,26 +376,37 @@ impl MessageRenderer<'_> {
     /// A run of inline spans: one `Text` with styled ranges; a wrap of words and images when
     /// it holds custom emoji.
     fn inline(&self, spans: &[Span], size: f32, bold: bool) -> Box<dyn Element> {
+        // the run's leaf: its texts and images at their places in its text as shown
+        let leaf = self.next_leaf();
+        let place = |offset: usize| leaf.map(|leaf| Place { leaf, offset });
         if !spans
             .iter()
             .any(|span| matches!(span.kind, SpanKind::Emoji(_) | SpanKind::Math))
         {
-            return self.text(spans, size, bold);
+            return self.text(spans, size, bold, place(0));
         }
         // Emoji and formulas are images: each line becomes a wrap of words and images.
         let lines: Vec<&[Span]> = spans
             .split(|span| span.kind == SpanKind::LineBreak)
             .collect();
         if let [line] = lines.as_slice() {
-            return self.wrap_line(line, size, bold);
+            return self.wrap_line(line, size, bold, place(0));
         }
+        let mut offset = 0;
         Flex::column()
             .with_cross_axis_alignment(CrossAxisAlignment::Stretch)
             .with_children(lines.into_iter().map(|line| {
+                let start = offset;
+                // the line's characters and its break
+                offset += line
+                    .iter()
+                    .map(|span| span.shown().chars().count())
+                    .sum::<usize>()
+                    + 1;
                 if line.is_empty() {
-                    self.text(&[Span::text(" ", Default::default())], size, bold)
+                    self.text(&[Span::text(" ", Default::default())], size, bold, None)
                 } else {
-                    self.wrap_line(line, size, bold)
+                    self.wrap_line(line, size, bold, place(start))
                 }
             }))
             .finish()
@@ -349,54 +414,87 @@ impl MessageRenderer<'_> {
 
     /// Words (with their trailing spaces) as separate texts, so emoji images can sit between
     /// them.
-    fn wrap_line(&self, spans: &[Span], size: f32, bold: bool) -> Box<dyn Element> {
+    ///
+    /// `place`: where the line starts in its leaf's text as shown, when it can be selected.
+    fn wrap_line(
+        &self,
+        spans: &[Span],
+        size: f32,
+        bold: bool,
+        place: Option<Place>,
+    ) -> Box<dyn Element> {
         let mut wrap = Wrap::row().with_cross_axis_alignment(CrossAxisAlignment::Center);
+        let at = |offset: usize| {
+            place.map(|place| Place {
+                leaf: place.leaf,
+                offset: place.offset + offset,
+            })
+        };
+        // the words gathered for the next text, and where the first of them starts
         let mut words: Vec<Span> = Vec::new();
-        let flush = |words: &mut Vec<Span>, wrap: &mut Wrap| {
+        let mut words_at = 0;
+        // where the next character is in the line
+        let mut offset = 0;
+        let flush = |words: &mut Vec<Span>, words_at: usize, wrap: &mut Wrap| {
             if !words.is_empty() {
-                wrap.add_child(self.text(words, size, bold));
+                wrap.add_child(self.text(words, size, bold, at(words_at)));
                 words.clear();
             }
         };
         for span in spans {
+            let shown = span.shown();
+            let length = shown.chars().count();
             if span.kind == SpanKind::Math {
-                flush(&mut words, &mut wrap);
+                flush(&mut words, words_at, &mut wrap);
                 let scaled = size * MATH_SCALE;
                 wrap.add_child(
                     match crate::math::formula(&span.text, false, self.text_color()) {
                         Some(formula) => Container::new(
-                            ConstrainedBox::new(
-                                Image::new(formula.source.clone(), CacheOption::BySize).finish(),
-                            )
-                            .with_width((formula.width * scaled).round())
-                            .with_height((formula.height * scaled).round())
-                            .finish(),
+                            self.selectable_image(
+                                ConstrainedBox::new(
+                                    Image::new(formula.source.clone(), CacheOption::BySize)
+                                        .finish(),
+                                )
+                                .with_width((formula.width * scaled).round())
+                                .with_height((formula.height * scaled).round())
+                                .finish(),
+                                at(offset),
+                                length,
+                            ),
                         )
                         .with_horizontal_padding(1.)
                         .finish(),
                         None => self.math_error(),
                     },
                 );
+                offset += length;
                 continue;
             }
             if let SpanKind::Emoji(emoji) = &span.kind
                 && let Some(image) = self.emoji_image(emoji)
             {
-                flush(&mut words, &mut wrap);
+                flush(&mut words, words_at, &mut wrap);
                 let side = (size * 1.3).round();
                 wrap.add_child(
                     Container::new(
-                        ConstrainedBox::new(image)
-                            .with_width(side)
-                            .with_height(side)
-                            .finish(),
+                        self.selectable_image(
+                            ConstrainedBox::new(image)
+                                .with_width(side)
+                                .with_height(side)
+                                .finish(),
+                            at(offset),
+                            length,
+                        ),
                     )
                     .with_horizontal_padding(1.)
                     .finish(),
                 );
+                offset += length;
                 continue;
             }
-            let mut rest = span.text.as_str();
+            // an emoji without its image is its text as shown, as plain text
+            let plain = matches!(span.kind, SpanKind::Emoji(_));
+            let mut rest: &str = shown.as_ref();
             while !rest.is_empty() {
                 let end = rest
                     .find(char::is_whitespace)
@@ -407,40 +505,44 @@ impl MessageRenderer<'_> {
                                 .unwrap_or(rest.len() - space)
                     })
                     .unwrap_or(rest.len());
-                words.push(Span {
-                    text: rest[..end].to_owned(),
-                    ..span.clone()
+                if words.is_empty() {
+                    words_at = offset;
+                }
+                words.push(if plain {
+                    Span::text(&rest[..end], span.style)
+                } else {
+                    Span {
+                        text: rest[..end].to_owned(),
+                        ..span.clone()
+                    }
                 });
+                offset += rest[..end].chars().count();
                 if rest[..end].ends_with(char::is_whitespace) {
-                    flush(&mut words, &mut wrap);
+                    flush(&mut words, words_at, &mut wrap);
                 }
                 rest = &rest[end..];
             }
         }
-        flush(&mut words, &mut wrap);
+        flush(&mut words, words_at, &mut wrap);
         wrap.finish()
     }
 
-    fn text(&self, spans: &[Span], size: f32, bold: bool) -> Box<dyn Element> {
+    /// One text of the spans as shown; `place`: where it starts in its leaf's text as shown,
+    /// when it can be selected.
+    fn text(
+        &self,
+        spans: &[Span],
+        size: f32,
+        bold: bool,
+        place: Option<Place>,
+    ) -> Box<dyn Element> {
         let palette = self.palette;
         let mut text = String::new();
         let mut ranges: Vec<HighlightedRange> = Vec::new();
         let mut targets: Vec<(Range<usize>, Target)> = Vec::new();
         let mut chars = 0;
         for span in spans {
-            let shown = match &span.kind {
-                SpanKind::LineBreak => "\n".to_owned(),
-                SpanKind::Emoji(EmojiRef::System { name, .. }) => mm_emoji::by_name(name)
-                    .map_or_else(|| span.text.clone(), |emoji| emoji.text.clone()),
-                SpanKind::Image { url, .. } => {
-                    if span.text.is_empty() {
-                        url.clone()
-                    } else {
-                        span.text.clone()
-                    }
-                }
-                _ => span.text.clone(),
-            };
+            let shown = span.shown();
             let length = shown.chars().count();
             let range = chars..chars + length;
             let style = span.style;
@@ -520,7 +622,10 @@ impl MessageRenderer<'_> {
             element = element
                 .with_clickable_char_range(range, move |_, ctx, _| on_click(target.clone(), ctx));
         }
-        element.finish()
+        match place {
+            Some(place) => SelectableText::new(element, place).finish(),
+            None => element.finish(),
+        }
     }
 }
 

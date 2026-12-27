@@ -878,6 +878,7 @@ impl SearchPane {
         };
         let doc = Rc::new(mm_render::render_post(post, &context));
         let renderer = MessageRenderer {
+            leaves: None,
             palette,
             custom_emoji: &Default::default(),
             on_click: Rc::new(|target, ctx| ctx.dispatch_typed_action(SearchAction::Click(target))),

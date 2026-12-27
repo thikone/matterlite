@@ -39,7 +39,10 @@ The issues are fixed one at a time, each in its own commit, the small ones first
     3. The emoji button and Ctrl/Cmd+Alt+E.
     4. The send button's schedule menu and its custom time dialog (user decision: scheduling from the composer, as the webapp's split send button), in two commits (user decision): 4a the server call, the split button and the menu's times; 4b "Choose a custom time" with its dialog (a month grid and a time list) and Repeat weekly.
     - UI-003, found after step 3, is fixed before step 4, as an issue of its own (user decision).
-13. CHAT-002.
+13. CHAT-002, in three steps (user decision):
+    1. Dragging to select text in a message, Ctrl+C, the post menu's Copy text as shown (the selection or the whole message) and Select all.
+    2. Copy HTML and Copy Markdown; Ctrl+C puts the HTML beside the text.
+    3. Save as… with the format chosen in the save dialog.
 14. CHAT-004, which reuses CHAT-002's copy and save formats; with it, the shortcuts of a message's own buttons (UI-002 step 3).
 
 # Issues list
@@ -296,7 +299,7 @@ Pending.
 ## CHAT-002: Message text cannot be selected
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: In progress
 
 ### Description
 Selecting text of a message is not implemented.
@@ -329,7 +332,24 @@ Selecting text of a message is not implemented.
 None.
 
 ### Resolution
-Pending.
+Built in the three steps of the plan.
+
+Step 1, selecting and copying the text as shown:
+- A drag selects text within one message; a double click selects a word and a triple click a line; a new selection takes the place of another message's; a click, Esc or typing (which goes on to the composer) takes it away.
+- Each message's text is drawn in a WarpUI `SelectableArea` (`selectable_message` in `crates/ml_chat/src/channel_view.rs`), which paints the selection in its texts.
+  - What is copied doesn't come from the drawn characters but from the message's document: the message's texts and images are wrapped (`SelectableText`, `SelectableImage` in `crates/ml_chat/src/text_selection.rs`) and answer the area with records naming their leaf of the document and the characters selected in it; the view reads them back (`decode`, `ChannelAction::TextSelected`) and keeps which message has what selected (`TextSelections`).
+  - The renderer numbers the leaves as it draws them (`MessageRenderer::leaves`; a run of inline spans, a code block, a formula block), in the order `MessageDoc::slice` walks them (`crates/mm_render/src/selection.rs`), and draws every span's text through `Span::shown`, so a text's characters are the document's.
+  - `MessageDoc::slice` cuts the document down to the selected characters, keeping the blocks around them: a paragraph's selected words with their styles, the list items and table rows with something selected, the selected lines of a code block; an emoji or a formula is taken whole. Steps 2 and 3 write the same cut document as HTML and Markdown.
+  - An emoji or formula image is selected when the selection runs from before its middle to after it, and is highlighted then.
+- WarpUI additions (`PROVENANCE.md`): `Text::selected_chars`, `SelectionHandle::select_all`, `Wrap` and MatterLite's Markdown table take part in a selection (`elements/gui/selectable_children.rs`).
+- Ctrl/Cmd+C with the chat having the keyboard (`chat:copy`, on the Shortcuts page) copies the selected text as shown (`MessageDoc::text_as_shown`): no Markdown, list items behind their bullets or numbers, a table's cells apart by tabs, a standard emoji as its character and a custom one as `:name:` (user decision). Without a selection the key goes on to the composer, as before.
+  - A click on a message's text gives the chat the keyboard, as a click elsewhere in it does.
+- The post menu: Copy text copies the text as shown, the selected part when the message has a selection, else all of it (it copied the Markdown before); Select all selects the message's text (user decision: in the menu; Ctrl+A keeps going to the composer).
+- A right-click keeps the selection and opens the post menu, so the two menus are one.
+- `docs/MatterLite.md` §10.4.
+- Tests: `the_text_as_shown_has_no_markdown`, `leaves_are_counted_in_reading_order`, `a_selection_keeps_its_part_of_each_block`, `code_and_tables_are_cut_by_lines_and_cells` (`crates/mm_render/src/selection_tests.rs`); `records_are_read_back_whatever_is_between_them`, `an_image_is_selected_from_before_its_middle_to_after_it` (`crates/ml_chat/src/text_selection_tests.rs`); the post menu's tests have Select all.
+- Tested live on Windows against the Entry test server: a drag in a message highlights its text and stops at the message's end when it goes on into the next one; a drag from a heading into a table highlights the headings, the text with its emoji, the quote, the lists and the cells; a right-click keeps the selection and opens the menu with Select all, which highlights the whole message; Esc takes the selection away.
+- Not tested: what lands on the clipboard (Ctrl+C and Copy text), live: the clipboard held files of the user's at the time, which a copy would have replaced; a double and a triple click; a selection ending in a code block; on the Linux VM.
 
 ### Verification
 Pending.

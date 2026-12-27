@@ -307,6 +307,7 @@ impl EditHistoryView {
             .with_child(title.finish());
         if let (true, Some((author, doc))) = (open, message) {
             let renderer = MessageRenderer {
+                leaves: None,
                 palette,
                 custom_emoji: &Default::default(),
                 on_click: Rc::new(|target, ctx| {

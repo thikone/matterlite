@@ -29,6 +29,7 @@ mod rect;
 pub mod resizable;
 mod scrollable;
 mod selectable_area;
+pub mod selectable_children;
 pub mod shared_scrollbar;
 pub mod shimmering_text;
 mod size_constraint_switch;

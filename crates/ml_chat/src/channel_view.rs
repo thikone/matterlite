@@ -44,6 +44,7 @@ use warpui::elements::{
     PartialClickableElement as _, Radius, Rect, ScrollStateHandle, Scrollable,
     ScrollableElement as _, Shrinkable, Stack, Text, Wrap,
 };
+use warpui::elements::{SelectableArea, SelectionHandle};
 use warpui::fonts::{FamilyId, Properties, Weight};
 use warpui::image_cache::CacheOption;
 use warpui::keymap::{EditableBinding, FixedBinding, Keystroke};
@@ -142,6 +143,14 @@ pub enum ChannelAction {
     EditFormatting(FormattingAction),
     /// The edit's emoji button.
     EditEmoji,
+    /// A drag changed what is selected of a message's text (ReportedIssues.md CHAT-002):
+    /// characters of its document's leaves, or none.
+    TextSelected {
+        post: PostId,
+        ranges: Vec<mm_render::Selected>,
+    },
+    /// Ctrl/Cmd+C in the chat: the selected text of a message, or the composer's.
+    Copy,
     /// A shortcut of a composer button: the chat's composer does what the button does.
     Composer(ComposerAction),
     Load(HoleKind),
@@ -341,6 +350,13 @@ pub(crate) fn init(app: &mut AppContext) {
             ChannelAction::Composer(ComposerAction::Attach),
             "cmdorctrl-u",
         ),
+        // a message's selected text (ReportedIssues.md CHAT-002)
+        binding(
+            COPY,
+            "Copy the selected text of a message",
+            ChannelAction::Copy,
+            "cmdorctrl-c",
+        ),
         unbound(
             crate::composer_view::SCHEDULE_MESSAGE,
             "Schedule the message: open the send button's menu",
@@ -349,6 +365,8 @@ pub(crate) fn init(app: &mut AppContext) {
     ]);
 }
 
+/// The chat's copy shortcut (ReportedIssues.md CHAT-002).
+pub(crate) const COPY: &str = "chat:copy";
 /// The names of the chat's button shortcuts (ReportedIssues.md UI-002).
 const TOGGLE_FOLLOW: &str = "chat:toggle_follow";
 const OPEN_THREAD_BESIDE: &str = "chat:open_thread_beside";
@@ -553,6 +571,93 @@ struct Shared {
     dividers: Rc<topics::DividerStates>,
     /// The edit's Cancel and Save buttons.
     edit_buttons: Rc<[MouseStateHandle; 2]>,
+    /// The messages' text selections.
+    selections: Rc<TextSelections>,
+}
+
+/// What is selected of a message's text (ReportedIssues.md CHAT-002).
+#[derive(Clone, Debug, PartialEq)]
+enum Picked {
+    /// All of it (the menu's Select all).
+    Whole,
+    /// Characters of its document's leaves (a drag).
+    Part(Vec<mm_render::Selected>),
+}
+
+/// The text selections of a chat's messages (ReportedIssues.md CHAT-002): the state of each
+/// drawn message's `SelectableArea`, and the one message with selected text. A drag selects in
+/// one message, and a new selection takes the place of another message's.
+#[derive(Default)]
+struct TextSelections {
+    areas: RefCell<HashMap<PostId, SelectionHandle>>,
+    selected: RefCell<Option<(PostId, Picked)>>,
+}
+
+impl TextSelections {
+    /// The state of a message's area.
+    fn area(&self, post: &PostId) -> SelectionHandle {
+        self.areas
+            .borrow_mut()
+            .entry(post.clone())
+            .or_default()
+            .clone()
+    }
+
+    /// Whether `post` is the message with selected text.
+    fn is_selected(&self, post: &PostId) -> bool {
+        self.selected
+            .borrow()
+            .as_ref()
+            .is_some_and(|(selected, _)| selected == post)
+    }
+
+    /// What is selected of `post`, if it is the message with selected text.
+    fn picked(&self, post: &PostId) -> Option<Picked> {
+        self.selected
+            .borrow()
+            .as_ref()
+            .filter(|(selected, _)| selected == post)
+            .map(|(_, picked)| picked.clone())
+    }
+
+    /// The message with selected text.
+    fn post(&self) -> Option<PostId> {
+        self.selected
+            .borrow()
+            .as_ref()
+            .map(|(post, _)| post.clone())
+    }
+
+    /// `post` has `picked` selected; the other messages' selections go, also in the areas
+    /// scrolled out of view, which don't see the click that would clear them.
+    fn select(&self, post: &PostId, picked: Picked) {
+        for (other, area) in self.areas.borrow().iter() {
+            if other != post {
+                area.clear();
+            }
+        }
+        if picked == Picked::Whole {
+            self.area(post).select_all();
+        }
+        *self.selected.borrow_mut() = Some((post.clone(), picked));
+    }
+
+    /// No message has selected text.
+    fn clear(&self) {
+        for area in self.areas.borrow().values() {
+            area.clear();
+        }
+        *self.selected.borrow_mut() = None;
+    }
+
+    /// The areas of messages no longer shown go, and the selection in one of them.
+    fn retain(&self, shown: impl Fn(&PostId) -> bool) {
+        self.areas.borrow_mut().retain(|post, _| shown(post));
+        let mut selected = self.selected.borrow_mut();
+        if selected.as_ref().is_some_and(|(post, _)| !shown(post)) {
+            *selected = None;
+        }
+    }
 }
 
 impl Shared {
@@ -674,6 +779,8 @@ pub struct ChannelView {
     /// This view, for the root element's key handlers to see whether it has the keyboard.
     handle: WeakViewHandle<Self>,
     hover: Rc<RefCell<HashMap<PostId, MouseStateHandle>>>,
+    /// The messages' text selections (ReportedIssues.md CHAT-002).
+    selections: Rc<TextSelections>,
     toolbar: Rc<ToolbarStates>,
     menu: Option<PostMenu>,
     /// The editor of the post being edited (one per view; one post is edited at a time).
@@ -858,6 +965,7 @@ impl ChannelView {
         let docs = Rc::new(RefCell::new(Docs::default()));
         let custom_emoji = Rc::new(CustomEmoji::new());
         let hover = Rc::new(RefCell::new(HashMap::new()));
+        let selections = Rc::new(TextSelections::default());
         let toolbar = Rc::new(ToolbarStates::default());
         Self {
             mode,
@@ -886,6 +994,7 @@ impl ChannelView {
                 posts,
                 dividers: dividers.clone(),
                 edit_buttons: edit_buttons.clone(),
+                selections: selections.clone(),
             }),
             title: String::new(),
             icon: None,
@@ -918,6 +1027,7 @@ impl ChannelView {
             focus_timeline: false,
             handle: ctx.handle(),
             hover,
+            selections,
             toolbar,
             menu: None,
             edit_editor,
@@ -1321,6 +1431,7 @@ impl ChannelView {
         self.editing = None;
         self.menu = None;
         self.picking = None;
+        self.selections.clear();
         self.pending_show = None;
         self.following = None;
         self.thread_read = None;
@@ -2084,6 +2195,7 @@ impl ChannelView {
                 .any(|row| matches!(row, RowData::Post(post) if post.post.id == *id))
         };
         self.hover.borrow_mut().retain(|id, _| shown(id));
+        self.selections.retain(shown);
         self.chips.borrow_mut().retain(|(id, _), _| shown(id));
         if self
             .picking
@@ -2112,6 +2224,7 @@ impl ChannelView {
             posts: self.posts,
             dividers: self.dividers.clone(),
             edit_buttons: self.edit_buttons.clone(),
+            selections: self.selections.clone(),
         });
         self.load_if_near_an_end(ctx);
         if let Some(post) = self.pending_show.clone()
@@ -3242,6 +3355,7 @@ fn render_row_content(
         RowData::Activity { text, time } => {
             let doc = activity_doc(shared, text);
             let renderer = MessageRenderer {
+                leaves: None,
                 palette: &style.palette,
                 custom_emoji: &shared.custom_emoji,
                 on_click: click_handler(),
@@ -3511,12 +3625,14 @@ fn render_post(
     } else {
         let doc = post_doc(shared, post);
         let renderer = MessageRenderer {
+            // its text can be selected (ReportedIssues.md CHAT-002)
+            leaves: Some(Default::default()),
             palette: &style.palette,
             custom_emoji: &shared.custom_emoji,
             on_click: click_handler(),
             muted: post.is_system() || data.pending == Some(Pending::Sending),
         };
-        content.add_child(renderer.render(&doc));
+        content.add_child(selectable_message(shared, &post.id, renderer.render(&doc)));
     }
     if let (Some((tooltip, history)), None) = (&data.edited, editing) {
         content.add_child(edited_indicator(
@@ -3651,6 +3767,47 @@ fn render_post(
         content.finish(),
         if data.consecutive { 2. } else { 10. },
     )
+}
+
+/// A message's text in a `SelectableArea` (ReportedIssues.md CHAT-002): a drag selects in it,
+/// and the view hears which characters of the message's document are selected
+/// (`crate::text_selection`).
+fn selectable_message(
+    shared: &Shared,
+    post: &PostId,
+    message: Box<dyn Element>,
+) -> Box<dyn Element> {
+    let selections = shared.selections.clone();
+    let id = post.clone();
+    let area = SelectableArea::new(
+        shared.selections.area(post),
+        move |update, ctx, _| {
+            let ranges = update
+                .selection
+                .as_deref()
+                .map(crate::text_selection::decode)
+                .unwrap_or_default();
+            // every area hears every click and clears itself: only a message whose selection
+            // changes tells the view
+            if !ranges.is_empty() || selections.is_selected(&id) {
+                ctx.dispatch_typed_action(ChannelAction::TextSelected {
+                    post: id.clone(),
+                    ranges,
+                });
+            }
+        },
+        message,
+    )
+    .finish();
+    // the area takes the click, which the chat's own handler then doesn't see: the chat still
+    // gets the keyboard (for Ctrl+C)
+    EventHandler::new(area)
+        .with_always_handle()
+        .on_left_mouse_down(|ctx, _, _| {
+            ctx.dispatch_typed_action(ChannelAction::Focus);
+            DispatchEventResult::PropagateToParent
+        })
+        .finish()
 }
 
 /// The editor in place of a message being edited, with the keys to save and cancel under it
@@ -4354,6 +4511,15 @@ impl TypedActionView for ChannelView {
             ChannelAction::CancelEdit => self.stop_edit(ctx),
             ChannelAction::EditFormatting(action) => self.on_edit_formatting(*action, ctx),
             ChannelAction::EditEmoji => self.open_message_picker(true, ctx),
+            ChannelAction::TextSelected { post, ranges } => {
+                if !ranges.is_empty() {
+                    self.selections.select(post, Picked::Part(ranges.clone()));
+                } else if self.selections.is_selected(post) {
+                    self.selections.clear();
+                }
+                ctx.notify();
+            }
+            ChannelAction::Copy => self.copy(ctx),
             ChannelAction::Composer(action) => {
                 let action = action.clone();
                 self.composer
@@ -4367,7 +4533,11 @@ impl TypedActionView for ChannelView {
                 }
                 ctx.notify();
             }
-            // `Esc` closes the post menu first.
+            // `Esc` takes a message's text selection away first, then closes the post menu.
+            ChannelAction::MarkRead if self.selections.post().is_some() => {
+                self.selections.clear();
+                ctx.notify();
+            }
             ChannelAction::MarkRead
                 if self.menu.is_some() || self.picking.is_some() || self.topic_menu.is_some() =>
             {
@@ -4428,10 +4598,13 @@ impl TypedActionView for ChannelView {
                 ctx.focus_self();
             }
             ChannelAction::TextToComposer(text) => {
+                // typing goes on in the composer: a message's selection has had its turn
+                self.selections.clear();
                 self.composer
                     .update(ctx, |composer, ctx| composer.take_text(text, ctx));
             }
             ChannelAction::KeyToComposer(keystroke) => {
+                self.selections.clear();
                 // the composer's field with the keyboard, then the key as if pressed there:
                 // its shortcuts (paste, select all, cut, the editing keys) take it
                 let editor = self.composer.as_ref(ctx).editor().clone();
@@ -4548,18 +4721,23 @@ impl ChannelView {
                         post,
                         pinned: !actions.pinned,
                     }),
+                    PostMenuItem::SelectAll => {
+                        self.selections.select(&post, Picked::Whole);
+                        ctx.focus_self();
+                        None
+                    }
                     PostMenuItem::CopyLink | PostMenuItem::CopyText => {
-                        let Ok(store) = store.read() else { return };
                         let text = if *item == PostMenuItem::CopyText {
-                            store.posts.get(&post).map(|post| post.message.clone())
+                            // as shown: the selected part, or all of it
+                            self.copied_doc(&post, ctx).map(|doc| doc.text_as_shown())
                         } else {
+                            let Ok(store) = store.read() else { return };
                             let team = store
                                 .posts
                                 .get(&post)
                                 .and_then(|known| channel_team(&store, &known.channel_id));
                             crate::channel_info::post_link(&store, &post, team.as_ref(), &server)
                         };
-                        drop(store);
                         if let Some(text) = text {
                             ctx.clipboard()
                                 .write(warpui::clipboard::ClipboardContent::plain_text(text));
@@ -4669,6 +4847,39 @@ impl ChannelView {
             emoji: emoji.to_owned(),
             add: true,
         });
+    }
+
+    /// What the copy items take of a message (ReportedIssues.md CHAT-002): the selected part
+    /// of its document when it has selected text, else all of it.
+    fn copied_doc(&self, post: &PostId, ctx: &AppContext) -> Option<MessageDoc> {
+        let doc = {
+            let store = Session::as_ref(ctx).store()?.read().ok()?;
+            post_doc(&self.shared, store.posts.get(post)?)
+        };
+        Some(match self.selections.picked(post) {
+            Some(Picked::Part(ranges)) => doc.slice(&ranges),
+            Some(Picked::Whole) | None => (*doc).clone(),
+        })
+    }
+
+    /// Ctrl/Cmd+C with the chat having the keyboard: the selected text of a message, as shown;
+    /// without one the key goes on to the composer, as the keys the chat doesn't use.
+    fn copy(&mut self, ctx: &mut ViewContext<Self>) {
+        let text = self
+            .selections
+            .post()
+            .and_then(|post| self.copied_doc(&post, ctx))
+            .map(|doc| doc.text_as_shown());
+        match text {
+            Some(text) => ctx
+                .clipboard()
+                .write(warpui::clipboard::ClipboardContent::plain_text(text)),
+            None => {
+                if let Ok(keystroke) = Keystroke::parse("cmdorctrl-c") {
+                    self.handle_action(&ChannelAction::KeyToComposer(keystroke), ctx);
+                }
+            }
+        }
     }
 
     /// The custom time dialog's answer: the composer's message is scheduled for `at`, weekly

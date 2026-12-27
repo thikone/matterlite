@@ -562,6 +562,7 @@ impl ChannelPane {
             .unwrap_or_else(|| info.display_name.clone());
         let lookup = ChatLookup::new(&store, channel, self.team.as_ref());
         let renderer = MessageRenderer {
+            leaves: None,
             palette: &palette,
             custom_emoji: &Default::default(),
             on_click: click_handler(),
@@ -1003,6 +1004,7 @@ impl ChannelPane {
             let id = post.id.clone();
             let card = Hoverable::new(mouse_state.clone(), move |state| {
                 let renderer = MessageRenderer {
+                    leaves: None,
                     palette: &palette,
                     custom_emoji: &Default::default(),
                     on_click: click_handler(),

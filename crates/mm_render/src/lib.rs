@@ -18,6 +18,7 @@ pub mod embeds;
 mod highlight;
 mod markdown;
 mod math;
+mod selection;
 mod system;
 mod text;
 
@@ -28,6 +29,7 @@ pub use doc::{
     Alignment, Block, ChannelMention, CodeBlock, CodeSpan, EmojiRef, Highlight, ListItem, Mention,
     MessageDoc, Span, SpanKind, Style, Table,
 };
+pub use selection::{Leaves, Selected};
 
 /// `@channel`, `@all` and `@here`.
 pub const SPECIAL_MENTIONS: [&str; 3] = ["channel", "all", "here"];

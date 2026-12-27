@@ -13,9 +13,12 @@ use pathfinder_geometry::vector::{Vector2F, vec2f};
 use warpui::color::ColorU;
 use warpui::elements::{
     AfterLayoutContext, AppContext, Border, Element, EventContext, LayoutContext, PaintContext,
-    Point, SizeConstraint,
+    Point, SelectableElement, Selection, SelectionFragment, SizeConstraint, SmartSelectFn,
+    selectable_children,
 };
 use warpui::event::DispatchedEvent;
+use warpui::text::word_boundaries::WordBoundariesPolicy;
+use warpui::text::{IsRect, SelectionDirection, SelectionType};
 
 use mm_render::Alignment;
 
@@ -209,6 +212,75 @@ impl Element for MarkdownTable {
             }
         }
         handled
+    }
+
+    fn as_selectable_element(&self) -> Option<&dyn SelectableElement> {
+        Some(self)
+    }
+}
+
+impl MarkdownTable {
+    /// The cells' contents, row by row.
+    fn contents(&self) -> impl Iterator<Item = &dyn Element> {
+        self.rows.iter().flatten().map(|cell| cell.content.as_ref())
+    }
+}
+
+/// A selection asks each cell (ReportedIssues.md CHAT-002), as a `Flex` asks its children.
+impl SelectableElement for MarkdownTable {
+    fn get_selection(
+        &self,
+        selection_start: Vector2F,
+        selection_end: Vector2F,
+        is_rect: IsRect,
+    ) -> Option<Vec<SelectionFragment>> {
+        selectable_children::get_selection(
+            self.contents(),
+            selection_start,
+            selection_end,
+            is_rect,
+            "",
+        )
+    }
+
+    fn expand_selection(
+        &self,
+        point: Vector2F,
+        direction: SelectionDirection,
+        unit: SelectionType,
+        word_boundaries_policy: &WordBoundariesPolicy,
+    ) -> Option<Vector2F> {
+        selectable_children::expand_selection(
+            self.contents(),
+            point,
+            direction,
+            unit,
+            word_boundaries_policy,
+        )
+    }
+
+    fn is_point_semantically_before(
+        &self,
+        absolute_point: Vector2F,
+        absolute_point_other: Vector2F,
+    ) -> Option<bool> {
+        selectable_children::is_point_semantically_before(
+            self.contents(),
+            absolute_point,
+            absolute_point_other,
+        )
+    }
+
+    fn smart_select(
+        &self,
+        absolute_point: Vector2F,
+        smart_select_fn: SmartSelectFn,
+    ) -> Option<(Vector2F, Vector2F)> {
+        selectable_children::smart_select(self.contents(), absolute_point, smart_select_fn)
+    }
+
+    fn calculate_clickable_bounds(&self, current_selection: Option<Selection>) -> Vec<RectF> {
+        selectable_children::calculate_clickable_bounds(self.contents(), current_selection)
     }
 }
 

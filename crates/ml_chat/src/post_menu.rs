@@ -88,6 +88,8 @@ pub enum PostMenuItem {
     Pin,
     CopyLink,
     CopyText,
+    /// Selects the message's text (ReportedIssues.md CHAT-002).
+    SelectAll,
     Edit,
     Delete,
     /// "Start topic here" (MatterLite-Sense.md §5.2).
@@ -335,6 +337,7 @@ impl PostMenu {
         if a.copy {
             copy.push((PostMenuItem::CopyLink, "Copy link"));
             copy.push((PostMenuItem::CopyText, "Copy text"));
+            copy.push((PostMenuItem::SelectAll, "Select all"));
         }
         let mut change = Vec::new();
         if a.edit {

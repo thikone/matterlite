@@ -211,6 +211,17 @@ impl SelectionHandle {
             .clear();
     }
 
+    /// MatterLite (ReportedIssues.md CHAT-002): selects everything in the area, from its top
+    /// left to a point past its bottom right (a `Text` ending at the area's own bottom takes a
+    /// point on that edge as past its last line, and selects nothing there).
+    pub fn select_all(&self) {
+        const BEYOND: f32 = 1e7;
+        let mut selection = self.selection.lock().expect("Mutex is not poisoned.");
+        selection.clear();
+        selection.head = Some(SelectionBound::TopLeft);
+        selection.tail = Some(SelectionBound::Relative(vec2f(BEYOND, BEYOND)));
+    }
+
     #[cfg(feature = "integration_tests")]
     pub fn selection_type(&self) -> SelectionType {
         self.selection.lock().expect("Mutex is not poisoned.").unit

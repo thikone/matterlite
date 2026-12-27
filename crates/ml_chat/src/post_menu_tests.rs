@@ -39,7 +39,7 @@ fn entries_follow_the_actions_in_the_webapp_order() {
                 "Save",
                 "Pin to channel"
             ],
-            vec!["Copy link", "Copy text"],
+            vec!["Copy link", "Copy text", "Select all"],
             vec!["Edit", "Delete"],
         ]
     );
@@ -71,7 +71,7 @@ fn empty_groups_are_left_out() {
     };
     assert_eq!(
         labels(archived, 0),
-        [vec!["Save"], vec!["Copy link", "Copy text"]]
+        [vec!["Save"], vec!["Copy link", "Copy text", "Select all"]]
     );
 }
 

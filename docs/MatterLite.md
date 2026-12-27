@@ -1126,8 +1126,12 @@ plus the chat palette `ChatColors` that comes with the active theme.
   combined system message, pending/failed post with retry.
 - Post actions (`ml_chat::post_menu`, rules in `mm_store::PostActions`): a toolbar at the
   hovered post's top right (React, Reply, More) and the post menu (More or right-click):
-  Reply, Follow thread, Mark as unread, Save, Pin, Copy link, Copy text, Edit, Delete, as the
+  Reply, Follow thread, Mark as unread, Save, Pin, Copy link, Copy text, Select all, Edit, Delete, as the
   webapp's dot menu offers them. Pinned and saved posts carry a small "Pinned · Saved" line.
+- Selecting a message's text (ReportedIssues.md CHAT-002): a drag selects text within one message (a double click a word, a triple click a line), and a new selection takes the place of another message's; Esc, a click or typing takes it away.
+  Each message's text is in a WarpUI `SelectableArea`, which paints the selection; its texts and images answer with records of the characters selected in their leaf of the message's document (`ml_chat::text_selection`), and what is copied is the document cut down to them (`MessageDoc::slice` in `mm_render::selection`).
+  Ctrl/Cmd+C (`chat:copy`) copies the selected text as shown: no Markdown, list items behind their bullets or numbers, a standard emoji as its character and a custom one as `:name:`, a table's cells apart by tabs (`MessageDoc::text_as_shown`); without a selection the key goes on to the composer.
+  The post menu's Copy text copies the selected part, or the whole message, the same way, and its Select all selects the message's text.
 - Threads: the right panel holds a second `ChannelView` (`ChatMode::Panel`) showing a
   `ChatKey::Thread`: root, "N replies", replies, a composer that replies; Reply, the reply
   count and "replied in a thread" open it; `Esc` or ✕ closes it; open thread and width are

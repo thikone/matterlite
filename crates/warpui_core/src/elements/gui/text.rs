@@ -841,6 +841,20 @@ impl Text {
         self
     }
 
+    /// MatterLite (ReportedIssues.md CHAT-002): the characters of the text a selection from
+    /// `selection_start` to `selection_end` covers, as [`SelectableElement::get_selection`]
+    /// takes them for a selection that isn't a rectangle; none when it covers nothing of it.
+    pub fn selected_chars(
+        &self,
+        selection_start: Vector2F,
+        selection_end: Vector2F,
+    ) -> Option<std::ops::Range<usize>> {
+        let start = self.position_for_point(selection_start)?.glyph_index;
+        let end = self.position_for_point(selection_end)?.glyph_index;
+        let (start, end) = (start.min(end), start.max(end));
+        (start < end).then_some(start..end)
+    }
+
     /// Return the substring of text from start_glyph_index to end_glyph_index (end exclusive).
     fn text_for_index_range(
         &self,

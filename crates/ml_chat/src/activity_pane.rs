@@ -418,6 +418,7 @@ impl ActivityPane {
             let lookup = ChatLookup::new(store, &post.channel_id, team.as_ref());
             let doc = Rc::new(mm_render::render_post(post, &lookup.context()));
             let renderer = MessageRenderer {
+                leaves: None,
                 palette,
                 custom_emoji: &Default::default(),
                 on_click: Rc::new(|target, ctx| {
