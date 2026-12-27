@@ -481,6 +481,22 @@ async fn activity_lists_use_the_webapp_routes() {
             .mount(&mock)
             .await;
     }
+    Mock::given(method("POST"))
+        .and(path("/api/v4/posts/schedule"))
+        .and(header("Connection-Id", "conn1"))
+        .and(wiremock::matchers::body_partial_json(json!({
+            "channel_id": "c1",
+            "message": "later",
+            "scheduled_at": 9,
+            "repeat_type": "weekly",
+            "repeat_timezone": "Europe/Berlin",
+        })))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({
+            "id": "s3", "channel_id": "c1", "message": "later", "scheduled_at": 9,
+        })))
+        .expect(1)
+        .mount(&mock)
+        .await;
     let (user, team) = (UserId::from("u1"), TeamId::from("t1"));
     client
         .search_posts(None, "\"@alice\"", true, 3600, 0, 20)
@@ -491,6 +507,16 @@ async fn activity_lists_use_the_webapp_routes() {
     scheduled.sort_by(|a, b| a.id.cmp(&b.id));
     assert_eq!(scheduled.len(), 2);
     assert_eq!(scheduled[0].message, "later");
+    let new = mm_model::ScheduledPost {
+        channel_id: "c1".into(),
+        message: "later".into(),
+        scheduled_at: 9,
+        repeat_type: mm_model::ScheduledPost::WEEKLY.to_owned(),
+        repeat_timezone: "Europe/Berlin".to_owned(),
+        ..Default::default()
+    };
+    let saved = client.create_scheduled_post(&new, "conn1").await.unwrap();
+    assert_eq!(saved.id, "s3");
     client.delete_scheduled_post("s1").await.unwrap();
     client.mark_all_threads_read(&user, &team).await.unwrap();
 }

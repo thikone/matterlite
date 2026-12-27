@@ -906,6 +906,18 @@ impl RootView {
                 }
             }
             ChannelEvent::LeaveChat(channel) => self.leave_chat(channel.clone(), ctx),
+            ChannelEvent::SeeScheduled => {
+                if let Some(workspace) = &self.workspace {
+                    workspace.update(ctx, |workspace, ctx| {
+                        workspace.open_tool_panel_tab(ToolPanelTab::Activity, ctx)
+                    });
+                }
+                if let Some(activity) = &self.activity {
+                    activity.update(ctx, |activity, ctx| {
+                        activity.show(crate::activity_pane::Section::Scheduled, ctx)
+                    });
+                }
+            }
             // Handled with its view in `on_channel_view_event`.
             ChannelEvent::PickOption { .. } | ChannelEvent::ClosePane => {}
             ChannelEvent::Logout => {

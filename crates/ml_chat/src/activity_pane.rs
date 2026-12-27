@@ -545,8 +545,8 @@ impl ActivityPane {
         };
         if posts.is_empty() {
             return note(
-                "No scheduled messages. Messages scheduled in the webapp (or a mobile app) \
-                 are listed here.",
+                "No scheduled messages. Messages scheduled with the send button's menu, here or \
+                 in another app, are listed here.",
                 palette,
             );
         }
@@ -750,17 +750,22 @@ impl View for ActivityPane {
     }
 }
 
+impl ActivityPane {
+    /// Shows a list from its top, asking the server for it.
+    pub fn show(&mut self, section: Section, ctx: &mut ViewContext<Self>) {
+        self.section = section;
+        self.scroll_state.scroll_to(warpui::units::Pixels::zero());
+        self.load(ctx);
+        ctx.notify();
+    }
+}
+
 impl TypedActionView for ActivityPane {
     type Action = ActivityAction;
 
     fn handle_action(&mut self, action: &ActivityAction, ctx: &mut ViewContext<Self>) {
         match action {
-            ActivityAction::Show(section) => {
-                self.section = *section;
-                self.scroll_state.scroll_to(warpui::units::Pixels::zero());
-                self.load(ctx);
-                ctx.notify();
-            }
+            ActivityAction::Show(section) => self.show(*section, ctx),
             ActivityAction::OpenPost(post) => ctx.emit(ActivityEvent::Post(post.clone())),
             ActivityAction::OpenThread(root) => ctx.emit(ActivityEvent::Thread(root.clone())),
             ActivityAction::OpenChat { channel, root } => ctx.emit(ActivityEvent::Chat {

@@ -1056,6 +1056,23 @@ impl Client {
         .await
     }
 
+    /// `POST /posts/schedule`: a post to send at `scheduled_at` (the channel, thread, message,
+    /// files, time and repeat of `post`; the server sets the rest), answered with the saved one.
+    /// The connection id keeps the server's event about it from my own WebSocket.
+    /// Refused without a license or with scheduled posts off, and for a time in the past.
+    pub async fn create_scheduled_post(
+        &self,
+        post: &ScheduledPost,
+        connection_id: &str,
+    ) -> Result<ScheduledPost, ApiError> {
+        self.json(
+            self.post(&["posts", "schedule"])
+                .header("Connection-Id", connection_id)
+                .json(post),
+        )
+        .await
+    }
+
     /// `DELETE /posts/schedule/{id}`.
     pub async fn delete_scheduled_post(&self, id: &str) -> Result<(), ApiError> {
         self.empty(self.delete(&["posts", "schedule", id])).await

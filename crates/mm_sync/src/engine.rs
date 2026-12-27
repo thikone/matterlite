@@ -471,6 +471,7 @@ impl Engine {
         self.drafts_ready = true;
         self.drafts_on = self.syncs_drafts();
         self.sync_drafts().await;
+        self.sync_scheduled().await;
         Some(output)
     }
 
@@ -1079,6 +1080,7 @@ impl Engine {
                         }
                         self.emit(Event::Resynced).await;
                         self.sync_drafts().await;
+                        self.sync_scheduled().await;
                         // Edits in quiet channels during the outage, and anything the eager
                         // sync still lacks.
                         self.plan_sweep();
@@ -1680,6 +1682,29 @@ impl Engine {
                 }
             }
             Command::LoadScheduled(team) => self.load_scheduled(team).await,
+            Command::SchedulePost {
+                channel,
+                root,
+                message,
+                files,
+                scheduled_at,
+                weekly_in,
+            } => {
+                let post = mm_model::ScheduledPost {
+                    channel_id: channel.clone(),
+                    root_id: root.clone(),
+                    message,
+                    file_ids: files,
+                    scheduled_at,
+                    repeat_type: match &weekly_in {
+                        Some(_) => mm_model::ScheduledPost::WEEKLY.to_owned(),
+                        None => String::new(),
+                    },
+                    repeat_timezone: weekly_in.unwrap_or_default(),
+                    ..Default::default()
+                };
+                self.schedule_post(post).await;
+            }
             Command::DeleteScheduled { team, id } => {
                 self.limiter.acquire().await;
                 match self.client.delete_scheduled_post(&id).await {
@@ -2952,6 +2977,59 @@ impl Engine {
             .expect("store lock")
             .set_server_search(channel, query, result);
         self.emit_changes(deltas).await;
+    }
+
+    /// Saves a scheduled post on the server and lists it here (my own WebSocket isn't told).
+    async fn schedule_post(&mut self, post: mm_model::ScheduledPost) {
+        let (channel, root) = (post.channel_id.clone(), post.root_id.clone());
+        let connection = self.connection_id();
+        self.limiter.acquire().await;
+        let result = match self.client.create_scheduled_post(&post, &connection).await {
+            Ok(saved) => {
+                let deltas = self
+                    .store
+                    .write()
+                    .expect("store lock")
+                    .upsert_scheduled(&saved);
+                self.emit_changes(deltas).await;
+                Ok(saved.scheduled_at)
+            }
+            Err(error) => {
+                log::info!("scheduling a post: {error}");
+                Err(error
+                    .app_error()
+                    .map(|app| app.message.clone())
+                    .unwrap_or_else(|| crate::auth::describe(&error)))
+            }
+        };
+        self.emit(Event::Scheduled {
+            channel,
+            root,
+            result,
+        })
+        .await;
+    }
+
+    /// My scheduled posts of every team, where the server has them: the composers' lines
+    /// count them (ReportedIssues.md COMP-003), and the server's events keep them current.
+    async fn sync_scheduled(&mut self) {
+        let teams = {
+            let store = self.store.read().expect("store lock");
+            if !store.scheduled_posts_enabled() {
+                return;
+            }
+            let mut teams: Vec<_> = store
+                .teams
+                .values()
+                .filter(|team| team.delete_at == 0)
+                .map(|team| team.id.clone())
+                .collect();
+            teams.sort();
+            teams
+        };
+        for team in teams {
+            self.load_scheduled(team).await;
+        }
     }
 
     async fn load_scheduled(&mut self, team: TeamId) {

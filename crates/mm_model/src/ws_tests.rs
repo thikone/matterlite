@@ -221,9 +221,29 @@ fn user_updated_and_config_are_plain_objects() {
 #[test]
 fn unknown_events_are_kept_by_name() {
     assert_eq!(
-        decode(json!({"event": "scheduled_post_created", "data": {"x": 1}, "seq": 9})),
-        WsEvent::Unknown("scheduled_post_created".to_owned())
+        decode(
+            json!({"event": "content_flagging_report_value_updated", "data": {"x": 1}, "seq": 9})
+        ),
+        WsEvent::Unknown("content_flagging_report_value_updated".to_owned())
     );
+}
+
+#[test]
+fn scheduled_post_events_carry_the_post_as_a_string() {
+    // ReportedIssues.md COMP-003: `PublishScheduledPostEvent` in the server's `scheduled_post.go`
+    let post = json!({"id": "s1", "channel_id": "c1", "message": "later", "scheduled_at": 9,
+        "repeat_type": "weekly", "repeat_timezone": "Europe/Berlin"})
+    .to_string();
+    let saved = decode(json!({"event": "scheduled_post_updated",
+        "data": {"scheduledPost": post}, "seq": 3}));
+    let WsEvent::ScheduledPostSaved(saved) = saved else {
+        panic!("{saved:?}");
+    };
+    assert_eq!((saved.id.as_str(), saved.scheduled_at), ("s1", 9));
+    assert!(saved.is_recurring());
+    let deleted = decode(json!({"event": "scheduled_post_deleted",
+        "data": {"scheduledPost": post}, "seq": 4}));
+    assert!(matches!(deleted, WsEvent::ScheduledPostDeleted(post) if post.id == "s1"));
 }
 
 #[test]

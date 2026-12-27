@@ -232,7 +232,7 @@ impl Engine {
         self.store.read().expect("store lock").syncs_drafts()
     }
 
-    fn connection_id(&self) -> String {
+    pub(super) fn connection_id(&self) -> String {
         self.ws
             .as_ref()
             .map(|ws| ws.resume_state().connection_id)

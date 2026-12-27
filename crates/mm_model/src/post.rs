@@ -134,6 +134,21 @@ pub struct ScheduledPost {
     pub processed_at: i64,
     /// Why sending failed (`unknown`, `channel_archived`, …); empty while waiting.
     pub error_code: String,
+    /// `weekly` for a post sent again every week (servers with `RecurringScheduledPosts`), else
+    /// empty.
+    pub repeat_type: String,
+    /// The IANA zone a weekly post keeps its local time in; empty for a post sent once.
+    pub repeat_timezone: String,
+}
+
+impl ScheduledPost {
+    /// The `repeat_type` of a post sent again every week.
+    pub const WEEKLY: &'static str = "weekly";
+
+    /// Sent again every week (`isRecurringScheduledPost`).
+    pub fn is_recurring(&self) -> bool {
+        self.repeat_type == Self::WEEKLY
+    }
 }
 
 /// A message not sent yet, kept on the server so the other apps show it

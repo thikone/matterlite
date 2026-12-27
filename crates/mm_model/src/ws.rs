@@ -236,6 +236,12 @@ pub enum WsEvent {
     DraftSaved(Box<crate::Draft>),
     /// `draft_deleted`: one of my drafts was sent or emptied elsewhere.
     DraftDeleted(Box<crate::Draft>),
+    /// `scheduled_post_created` / `scheduled_post_updated`: one of my scheduled posts was
+    /// saved (elsewhere, or by the server: sent weekly ones move on, failed ones get their
+    /// error).
+    ScheduledPostSaved(Box<crate::ScheduledPost>),
+    /// `scheduled_post_deleted`: one of my scheduled posts was sent or deleted.
+    ScheduledPostDeleted(Box<crate::ScheduledPost>),
     /// An integration asks to show a dialog (opened only for the trigger I sent last).
     OpenDialog(Box<crate::OpenDialogRequest>),
     Unknown(String),
@@ -332,6 +338,12 @@ impl WsEvent {
                 Self::DraftSaved(Box::new(field::<DraftField>(data)?.draft))
             }
             "draft_deleted" => Self::DraftDeleted(Box::new(field::<DraftField>(data)?.draft)),
+            "scheduled_post_created" | "scheduled_post_updated" => Self::ScheduledPostSaved(
+                Box::new(field::<ScheduledPostField>(data)?.scheduled_post),
+            ),
+            "scheduled_post_deleted" => Self::ScheduledPostDeleted(Box::new(
+                field::<ScheduledPostField>(data)?.scheduled_post,
+            )),
             other => Self::Unknown(other.to_owned()),
         })
     }
@@ -422,6 +434,12 @@ required_field!(DraftField, draft: crate::Draft, "draft", |draft| draft
     .channel_id
     .is_empty());
 required_field!(BookmarksField, bookmarks: Vec<ChannelBookmark>, "bookmarks", |_list| false);
+required_field!(
+    ScheduledPostField,
+    scheduled_post: crate::ScheduledPost,
+    "scheduledPost",
+    |post| post.id.is_empty()
+);
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]

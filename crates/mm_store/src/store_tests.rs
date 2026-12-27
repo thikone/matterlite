@@ -237,3 +237,75 @@ fn bookmark_permissions_follow_the_channel_type() {
     Arc::make_mut(store.channels.get_mut(&ChannelId::from("town")).unwrap()).delete_at = 1;
     assert!(!store.bookmark_permission(&"town".into(), BookmarkAction::Add));
 }
+
+#[test]
+fn scheduled_posts_follow_their_events_and_count_per_chat_and_thread() {
+    // ReportedIssues.md COMP-003: the composer's line counts what waits in its chat or thread
+    let scheduled = |id: &str, channel: &str, root: &str, at: i64| mm_model::ScheduledPost {
+        id: id.into(),
+        channel_id: channel.into(),
+        root_id: root.into(),
+        scheduled_at: at,
+        ..Default::default()
+    };
+    let mut store = store();
+    let town = Channel {
+        id: "town".into(),
+        team_id: "t1".into(),
+        ..Channel::default()
+    };
+    let members = ["dm", "town"]
+        .into_iter()
+        .map(|id| ChannelMember {
+            channel_id: id.into(),
+            user_id: "aaa".into(),
+            ..ChannelMember::default()
+        })
+        .collect();
+    let dm = Channel {
+        id: "dm".into(),
+        channel_type: ChannelType::Direct,
+        name: "aaa__bbb".into(),
+        ..Channel::default()
+    };
+    store.set_channels(vec![dm, town], members);
+    // nothing is listed before a team's list is loaded
+    assert!(
+        store
+            .upsert_scheduled(&scheduled("s0", "town", "", 5))
+            .is_empty()
+    );
+    store.set_scheduled("t1".into(), vec![scheduled("s1", "town", "", 30)]);
+    store.set_scheduled("t2".into(), Vec::new());
+    // a channel's post goes to its team's list, a DM's to every list
+    store.upsert_scheduled(&scheduled("s2", "town", "", 10));
+    store.upsert_scheduled(&scheduled("s3", "town", "root", 20));
+    store.upsert_scheduled(&scheduled("s4", "dm", "", 40));
+    let ids = |store: &Store, team: &str| -> Vec<String> {
+        store.scheduled[&TeamId::from(team)]
+            .iter()
+            .map(|post| post.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(&store, "t1"), ["s2", "s3", "s1", "s4"]);
+    assert_eq!(ids(&store, "t2"), ["s4"]);
+    let waiting = |store: &Store, channel: &str, root: &str| -> Vec<String> {
+        store
+            .scheduled_in(&channel.into(), &root.into())
+            .iter()
+            .map(|post| post.id.clone())
+            .collect()
+    };
+    assert_eq!(waiting(&store, "town", ""), ["s2", "s1"]);
+    assert_eq!(waiting(&store, "town", "root"), ["s3"]);
+    // a DM's post counts once
+    assert_eq!(waiting(&store, "dm", ""), ["s4"]);
+    // a post that failed isn't counted; a sent or deleted one is gone
+    let mut failed = scheduled("s2", "town", "", 10);
+    failed.error_code = "channel_archived".into();
+    store.upsert_scheduled(&failed);
+    assert_eq!(waiting(&store, "town", ""), ["s1"]);
+    assert!(!store.remove_scheduled("s4").is_empty());
+    assert!(waiting(&store, "dm", "").is_empty());
+    assert!(store.remove_scheduled("s4").is_empty());
+}

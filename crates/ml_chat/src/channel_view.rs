@@ -243,6 +243,8 @@ pub enum ChannelEvent {
     },
     /// `/logout`: the account dialog.
     Logout,
+    /// "See all" of the composer's line about scheduled messages: the Activity tab's list.
+    SeeScheduled,
     /// An image card was clicked: the chat's images, oldest first, and the one clicked.
     OpenImages {
         images: Vec<mm_model::FileInfo>,
@@ -335,6 +337,11 @@ pub(crate) fn init(app: &mut AppContext) {
             "Attach files",
             ChannelAction::Composer(ComposerAction::Attach),
             "cmdorctrl-u",
+        ),
+        unbound(
+            crate::composer_view::SCHEDULE_MESSAGE,
+            "Schedule the message: open the send button's menu",
+            ChannelAction::Composer(ComposerAction::ScheduleMenu(true)),
         ),
     ]);
 }
@@ -802,6 +809,7 @@ impl ChannelView {
             ComposerEvent::Leave(channel) => ctx.emit(ChannelEvent::LeaveChat(channel.clone())),
             ComposerEvent::Logout => ctx.emit(ChannelEvent::Logout),
             ComposerEvent::PickEmoji => me.open_message_picker(false, ctx),
+            ComposerEvent::SeeScheduled => ctx.emit(ChannelEvent::SeeScheduled),
         });
         let options = editor_options(Appearance::as_ref(ctx));
         let edit_editor = ctx.add_typed_action_view(|ctx| EditorView::new(options, ctx));

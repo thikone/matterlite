@@ -284,6 +284,12 @@ pub enum SessionEvent {
     /// A background account's unread counts may have changed: the app's badge adds up all
     /// accounts.
     BackgroundUnread,
+    /// A message was scheduled for this time, or why not (`mm_sync::Event::Scheduled`).
+    Scheduled {
+        channel: mm_model::ChannelId,
+        root: mm_model::PostId,
+        result: Result<i64, String>,
+    },
     /// A slash command ran, or why not (`mm_sync::Event::CommandDone`).
     CommandDone {
         channel: mm_model::ChannelId,
@@ -1664,6 +1670,15 @@ impl Session {
             Event::ChatFilesListed(channel) => {
                 ctx.emit(SessionEvent::File(FileEvent::ChatListed(channel)))
             }
+            Event::Scheduled {
+                channel,
+                root,
+                result,
+            } => ctx.emit(SessionEvent::Scheduled {
+                channel,
+                root,
+                result,
+            }),
             Event::CommandDone {
                 channel,
                 root,

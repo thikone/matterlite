@@ -1662,7 +1662,12 @@ everywhere).
   the right panel uses the same setup.
 - Its layout is the webapp's (ReportedIssues.md COMP-003): the text on top and a row of buttons under it, at the right: new text file, attach files, emoji and the send button.
   The send button sends what is typed as Enter would, a command included, and is faded while there is nothing to send (no text and no attachment, or uploads still running); its tooltip shows Enter, or Ctrl/Cmd+Enter with that preference.
-  Scheduling joins the row in the last step of COMP-003.
+  On a server that schedules posts (licensed, `ScheduledPosts` on) it is the left half of a split button, as the webapp's: the right half ("Schedule message", `chat:schedule_message`, no keys) opens a menu of times.
+- Scheduling a message (ReportedIssues.md COMP-003, `ml_chat::schedule`): the menu offers the webapp's fixed times by the day of the week (Tomorrow at 9:00 AM and Monday at 9:00 AM; Monday only on Friday and Saturday, tomorrow only on Sunday, "Next Monday" on a Monday), in a DM with the teammate's time beside them, and the recently used custom time (`scheduled_posts/recently_used_custom_time`) while it is ahead and was chosen in the last thirty days.
+  A choice sends `Command::SchedulePost` (`POST /posts/schedule`, with the ready attachments; the text isn't run as a slash command); the field empties when the server has the message, and its error shows under the box otherwise.
+  A line above the box tells of the scheduled messages waiting in the chat or thread ("Message scheduled for Tomorrow at 9:00 AM." or their number; none for weekly ones alone), and its "See all." opens Activity › Scheduled.
+  The engine loads every team's scheduled posts at start and after a resync, and the server's `scheduled_post_created`, `_updated` and `_deleted` events keep them current.
+  The custom time dialog comes in step 4b.
 - Formatting keys, the webapp's (ReportedIssues.md COMP-003), in the composer, the thread's composer and a message being edited: Bold Ctrl/Cmd+B, Italic Ctrl/Cmd+I, Strikethrough Shift+Alt+X, Link Ctrl/Cmd+Alt+K, Code Ctrl/Cmd+Alt+C, Quote Shift+Alt+9, Bulleted list Shift+Alt+8, Numbered list Shift+Alt+7, Heading without keys; on the Shortcuts page under Text editing.
   They add the Markdown around the selection or on its lines, or take it away, as the webapp's `applyMarkdown` (`ml_editor::markdown_format`, a port), in one step to undo.
   The editors that take them set `MARKDOWN_FORMATTING` in their keymap context; the chat passes Ctrl+Alt keys on to its composer when they are formatting keys.

@@ -374,6 +374,20 @@ pub enum Command {
     LoadSaved,
     /// Loads my scheduled posts of a team (`Store::scheduled`).
     LoadScheduled(TeamId),
+    /// Schedules a post (`POST /posts/schedule`): the server sends it at `scheduled_at`.
+    /// Its text isn't run as a slash command, as in the webapp.
+    /// Answered with [`Event::Scheduled`].
+    SchedulePost {
+        channel: ChannelId,
+        /// Empty for a root post.
+        root: PostId,
+        message: String,
+        /// Uploaded with [`Command::UploadFile`].
+        files: Vec<mm_model::FileId>,
+        scheduled_at: i64,
+        /// Sent again every week, keeping its local time in this IANA zone.
+        weekly_in: Option<String>,
+    },
     /// Deletes a scheduled post, then reloads the team's list.
     DeleteScheduled {
         team: TeamId,
@@ -684,6 +698,12 @@ pub enum Event {
         post: PostId,
         action: String,
         result: Result<(), String>,
+    },
+    /// A [`Command::SchedulePost`] was saved for this time, or why not.
+    Scheduled {
+        channel: ChannelId,
+        root: PostId,
+        result: Result<i64, String>,
     },
     /// A [`Command::ExecuteCommand`] ran (its text, if any, arrives as a post), or why not.
     CommandDone {

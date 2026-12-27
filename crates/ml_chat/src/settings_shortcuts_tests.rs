@@ -201,6 +201,8 @@ fn the_chat_buttons_have_shortcuts_without_keys() {
                 "chat:open_thread_in_tab",
                 "chat:jump_to_day",
                 "chat:jump_to_segment",
+                // the send button's schedule menu (COMP-003 step 4)
+                crate::composer_view::SCHEDULE_MESSAGE,
             ] {
                 let shortcut = list.iter().find(|shortcut| shortcut.name == name);
                 let shortcut = shortcut.unwrap_or_else(|| panic!("{name}"));

@@ -27,11 +27,14 @@ use mm_model::{ChannelId, ChannelType, PostId};
 use mm_sync::Command;
 use warp_core::ui::appearance::Appearance;
 use warp_core::ui::icons::Icon;
+use warp_core::ui::menu::{MenuItem, MenuRow, menu_states, render_menu};
 use warpui::r#async::Timer;
 use warpui::elements::{
-    Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Flex, Hoverable,
-    MouseStateHandle, ParentElement, Radius, Text, Wrap,
+    Border, ChildAnchor, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment, Dismiss,
+    Flex, Hoverable, MouseStateHandle, OffsetPositioning, ParentAnchor, ParentElement,
+    ParentOffsetBounds, Radius, Stack, Text, Wrap,
 };
+use warpui::geometry::vector::vec2f;
 use warpui::platform::Cursor;
 use warpui::ui_components::button::ButtonTooltipPosition;
 use warpui::{
@@ -44,16 +47,22 @@ use crate::composer::{
     self, EnterKey, EnterPrefs, OnEnter, TypingThrottle, length_error, max_post_size,
 };
 use crate::formatting_bar::{FormattingAction, FormattingBar, Place, TOGGLE_BAR};
+use crate::schedule;
 use crate::session::{Session, SessionEvent, UploadEvent};
 
 /// The shortcuts of the composer's buttons, in the chat (`ChannelView`).
 pub const NEW_TEXT_FILE: &str = "chat:new_text_file";
 pub const ATTACH_FILES: &str = "chat:attach_files";
+/// The schedule button's shortcut (ReportedIssues.md COMP-003), without keys as in the webapp.
+pub const SCHEDULE_MESSAGE: &str = "chat:schedule_message";
 /// The message editors' emoji picker key (ReportedIssues.md COMP-003).
 pub const EMOJI_PICKER: &str = "chat:emoji_picker";
 
 /// The composer grows with its text up to this height, then scrolls.
 const MAX_EDITOR_HEIGHT: f32 = 240.;
+/// The schedule menu: its width and the most rows it has (two fixed times and the recent one).
+const SCHEDULE_MENU_WIDTH: f32 = 340.;
+const SCHEDULE_ROWS: usize = 3;
 /// Drafts are saved this long after the last edit.
 const DRAFT_DELAY: Duration = Duration::from_millis(500);
 /// Command suggestions are asked for this long after the last keystroke.
@@ -85,6 +94,8 @@ pub enum ComposerEvent {
     /// The emoji button or its key: the chat opens its emoji picker for the message, at
     /// [`ComposerView::emoji_position`].
     PickEmoji,
+    /// "See all" of the line about scheduled messages: the Activity tab's Scheduled list.
+    SeeScheduled,
 }
 
 /// Why the chat takes no posts.
@@ -121,6 +132,15 @@ pub struct ComposerView {
     send_state: MouseStateHandle,
     /// The emoji button.
     emoji: EmojiButton,
+    /// The schedule button beside send (ReportedIssues.md COMP-003), its menu's rows, and
+    /// whether the menu is open.
+    schedule_state: MouseStateHandle,
+    schedule_rows: Vec<MouseStateHandle>,
+    schedule_open: bool,
+    /// The chat and thread of a message the server was asked to schedule, until it answers.
+    scheduling: Option<(ChannelId, PostId)>,
+    /// "See all" of the line about scheduled messages.
+    scheduled_link: MouseStateHandle,
     /// The formatting bar.
     formatting: FormattingBar,
     /// The text isn't blank, as last drawn: the send button redraws when it changes.
@@ -164,6 +184,12 @@ pub enum ComposerAction {
     Formatting(FormattingAction),
     /// The emoji button.
     PickEmoji,
+    /// The schedule button: opens (or closes) its menu.
+    ScheduleMenu(bool),
+    /// A time of the schedule menu: the message is scheduled for it.
+    ScheduleAt(i64),
+    /// "See all" of the line about scheduled messages.
+    SeeScheduled,
 }
 
 impl ComposerView {
@@ -176,14 +202,23 @@ impl ComposerView {
         // A draft deleted elsewhere (the Activity tab) empties its composer.
         ctx.subscribe_to_model(&Session::handle(ctx), |me, _, event, ctx| match event {
             SessionEvent::DraftsChanged => me.on_drafts_changed(ctx),
-            // the formatting bar's preference
+            // the formatting bar's preference, and the scheduled messages its line counts
             SessionEvent::Changed(deltas)
-                if deltas
-                    .iter()
-                    .any(|delta| matches!(delta, mm_store::StoreDelta::PreferencesChanged)) =>
+                if deltas.iter().any(|delta| {
+                    matches!(
+                        delta,
+                        mm_store::StoreDelta::PreferencesChanged
+                            | mm_store::StoreDelta::ActivityChanged
+                    )
+                }) =>
             {
                 ctx.notify()
             }
+            SessionEvent::Scheduled {
+                channel,
+                root,
+                result,
+            } => me.on_scheduled(channel, root, result, ctx),
             SessionEvent::Upload(event) => me.on_upload(event, ctx),
             SessionEvent::CommandDone {
                 channel,
@@ -229,6 +264,11 @@ impl ComposerView {
             snippet_state: MouseStateHandle::default(),
             send_state: MouseStateHandle::default(),
             emoji: EmojiButton::new(format!("ml_chat:composer:{}:emoji", ctx.view_id())),
+            schedule_state: MouseStateHandle::default(),
+            schedule_rows: menu_states(SCHEDULE_ROWS),
+            schedule_open: false,
+            scheduling: None,
+            scheduled_link: MouseStateHandle::default(),
             formatting: FormattingBar::new(
                 format!("ml_chat:composer:{}", ctx.view_id()),
                 ctx.window_id(),
@@ -247,9 +287,14 @@ impl ComposerView {
         }
     }
 
-    /// New text file or Attach files from a shortcut: as the button, when the composer shows it.
+    /// A button from its shortcut (New text file, Attach files, Schedule message): as the
+    /// button, when the composer shows it.
     pub fn press(&mut self, action: ComposerAction, ctx: &mut ViewContext<Self>) {
-        if self.can_attach(ctx) {
+        let shown = match action {
+            ComposerAction::ScheduleMenu(_) => self.can_schedule(ctx) && self.can_send(ctx),
+            _ => self.can_attach(ctx),
+        };
+        if shown {
             warpui::TypedActionView::handle_action(self, &action, ctx);
         }
     }
@@ -613,6 +658,7 @@ impl ComposerView {
         self.running = None;
         self.not_found = None;
         self.command_error = None;
+        self.schedule_open = false;
         self.close_commands();
         let draft = self
             .channel
@@ -725,6 +771,11 @@ impl ComposerView {
             EditorEvent::Enter => self.on_enter(EnterKey::Plain, ctx),
             EditorEvent::CtrlEnter | EditorEvent::CmdEnter => {
                 self.on_enter(EnterKey::CtrlOrCmd, ctx)
+            }
+            // Esc closes the schedule menu first
+            EditorEvent::Escape if self.schedule_open => {
+                self.schedule_open = false;
+                ctx.notify();
             }
             EditorEvent::Escape => ctx.emit(ComposerEvent::Escape),
             EditorEvent::Paste => self.on_paste(ctx),
@@ -944,30 +995,86 @@ impl ComposerView {
         let tip = button_tooltip(appearance, "Send now", keys);
         let accent = theme.accent().into_solid();
         let on_accent = theme.main_text_color(theme.accent()).into_solid();
-        let button = tooltip_button(
+        let fill = move |over: bool| match (enabled, over) {
+            (true, true) => fade(accent, 0.85),
+            (true, false) => accent,
+            (false, _) => fade(accent, 0.3),
+        };
+        // with scheduling it is the left half of a split button, as the webapp's
+        let split = self.can_schedule(app);
+        let corners = |left: bool| match (split, left) {
+            (false, _) => CornerRadius::with_all(Radius::Pixels(4.)),
+            (true, true) => CornerRadius::with_left(Radius::Pixels(4.)),
+            (true, false) => CornerRadius::with_right(Radius::Pixels(4.)),
+        };
+        let mut send = tooltip_button(
             self.send_state.clone(),
             tip,
             ButtonTooltipPosition::AboveRight,
             move |over| {
-                let fill = match (enabled, over) {
-                    (true, true) => fade(accent, 0.85),
-                    (true, false) => accent,
-                    (false, _) => fade(accent, 0.3),
-                };
                 Container::new(icon(Icon::Send, on_accent, 16.))
                     .with_horizontal_padding(8.)
                     .with_vertical_padding(5.)
-                    .with_background_color(fill)
-                    .with_corner_radius(CornerRadius::with_all(Radius::Pixels(4.)))
+                    .with_background_color(fill(over))
+                    .with_corner_radius(corners(true))
                     .finish()
             },
         );
-        if !enabled {
-            return button.finish();
+        if enabled {
+            send = send
+                .with_cursor(Cursor::PointingHand)
+                .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::Send));
         }
-        button
-            .with_cursor(Cursor::PointingHand)
-            .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::Send))
+        if !split {
+            return send.finish();
+        }
+        let open = self.schedule_open;
+        let mut more = tooltip_button(
+            self.schedule_state.clone(),
+            shortcut_tooltip(app, "Schedule message", SCHEDULE_MESSAGE),
+            ButtonTooltipPosition::AboveRight,
+            move |over| {
+                Container::new(icon(Icon::ChevronDown, on_accent, 16.))
+                    .with_horizontal_padding(3.)
+                    .with_vertical_padding(5.)
+                    .with_background_color(fill(over || open))
+                    .with_corner_radius(corners(false))
+                    .finish()
+            },
+        );
+        if enabled {
+            more = more
+                .with_cursor(Cursor::PointingHand)
+                .on_click(move |ctx, _, _| {
+                    ctx.dispatch_typed_action(ComposerAction::ScheduleMenu(!open))
+                });
+        }
+        let mut more = Stack::new().with_child(more.finish());
+        if let Some(menu) = self
+            .schedule_open
+            .then(|| self.render_schedule_menu(app))
+            .flatten()
+        {
+            // over the button, right edges aligned; a click on the button only closes it
+            let menu = Dismiss::new(menu)
+                .on_dismiss(|ctx, _| ctx.dispatch_typed_action(ComposerAction::ScheduleMenu(false)))
+                .with_anchor(self.schedule_state.clone())
+                .finish();
+            more.add_positioned_overlay_child(
+                menu,
+                OffsetPositioning::offset_from_parent(
+                    vec2f(0., -4.),
+                    ParentOffsetBounds::WindowByPosition,
+                    ParentAnchor::TopRight,
+                    ChildAnchor::BottomRight,
+                ),
+            );
+        }
+        Flex::row()
+            .with_spacing(1.)
+            .with_cross_axis_alignment(CrossAxisAlignment::Center)
+            .with_child(send.finish())
+            .with_child(more.finish())
             .finish()
     }
 
@@ -1299,6 +1406,12 @@ impl ComposerView {
     /// The field empties after a post or a command: the draft, the typing throttle and the
     /// errors go too.
     fn clear_after_send(&mut self, channel: &ChannelId, ctx: &mut ViewContext<Self>) {
+        self.clear_field(channel, ctx);
+        ctx.emit(ComposerEvent::Sent);
+    }
+
+    /// The field empties with its draft, typing throttle and errors.
+    fn clear_field(&mut self, channel: &ChannelId, ctx: &mut ViewContext<Self>) {
         self.editor.update(ctx, |editor, ctx| {
             editor.clear_buffer_and_reset_undo_stack(ctx)
         });
@@ -1312,9 +1425,215 @@ impl ComposerView {
         self.throttle.reset();
         self.error = None;
         self.command_error = None;
-        ctx.emit(ComposerEvent::Sent);
         ctx.notify();
     }
+
+    /// Whether the schedule button shows: the chat takes posts and the server schedules them
+    /// (`isScheduledPostsEnabled`).
+    fn can_schedule(&self, app: &AppContext) -> bool {
+        self.channel.is_some()
+            && self.blocked.is_none()
+            && Session::as_ref(app)
+                .store()
+                .and_then(|store| store.read().ok())
+                .is_some_and(|store| store.scheduled_posts_enabled())
+    }
+
+    /// Schedules the message as typed for `at` (a time of the schedule menu), with the ready
+    /// attachments, weekly in the zone `weekly_in`.
+    /// Its text isn't run as a command, as in the webapp, and stays until the server has the
+    /// message ([`Self::on_scheduled`]).
+    fn schedule(&mut self, at: i64, weekly_in: Option<String>, ctx: &mut ViewContext<Self>) {
+        self.schedule_open = false;
+        ctx.notify();
+        let Some(channel) = self.channel.clone() else {
+            return;
+        };
+        if self.blocked.is_some() || self.scheduling.is_some() {
+            return;
+        }
+        let message = self
+            .editor
+            .as_ref(ctx)
+            .buffer_text(ctx)
+            .trim_end()
+            .to_owned();
+        let files = match self.attachments.ready(&channel, &self.root) {
+            Ok(files) => files,
+            Err(reason) => {
+                self.attach_error = Some(reason.message().to_owned());
+                return;
+            }
+        };
+        if message.trim().is_empty() && files.is_empty() {
+            return;
+        }
+        let max = Session::as_ref(ctx)
+            .store()
+            .and_then(|store| store.read().ok().map(|store| max_post_size(&store)));
+        if let Some(error) = max.and_then(|max| length_error(&message, max)) {
+            self.error = Some(error);
+            return;
+        }
+        Session::as_ref(ctx).send(Command::SchedulePost {
+            channel: channel.clone(),
+            root: self.root.clone(),
+            message,
+            files: files.into_iter().map(|file| file.id).collect(),
+            scheduled_at: at,
+            weekly_in,
+        });
+        self.scheduling = Some((channel, self.root.clone()));
+        self.command_error = None;
+    }
+
+    /// The server's answer about a message scheduled from here: saved (the field empties, or
+    /// the draft of the chat it was written in, when another one shows now), or why not (the
+    /// text stays).
+    fn on_scheduled(
+        &mut self,
+        channel: &ChannelId,
+        root: &PostId,
+        result: &Result<i64, String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        if self
+            .scheduling
+            .take_if(|(asked, thread)| asked == channel && thread == root)
+            .is_none()
+        {
+            return;
+        }
+        let here = self.channel.as_ref() == Some(channel) && self.root == *root;
+        match result {
+            Ok(_) => {
+                self.attachments.clear(channel, root);
+                self.attach_error = None;
+                if here {
+                    self.clear_field(channel, ctx);
+                } else {
+                    Session::handle(ctx).update(ctx, |session, ctx| {
+                        session.set_draft(channel, root, String::new(), Vec::new(), ctx)
+                    });
+                }
+            }
+            Err(error) if here => {
+                self.command_error = Some(format!("The message wasn't scheduled: {error}"));
+            }
+            Err(error) => log::warn!("scheduling a message in {channel}: {error}"),
+        }
+        ctx.notify();
+    }
+
+    /// The schedule menu's rows (ReportedIssues.md COMP-003, the webapp's `SendPostOptions`):
+    /// the fixed times for today, each with the teammate's time in a DM, and the recently used
+    /// custom time.
+    fn render_schedule_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let muted = theme.sub_text_color(theme.surface_1()).into_solid();
+        let (font, size) = (appearance.ui_font_family(), appearance.ui_font_size());
+        let store = Session::as_ref(app).store()?.read().ok()?;
+        let clock = crate::timeline::Clock::of(&store);
+        let now = now_ms();
+        // a DM with a person: their time beside mine
+        let teammate = self.channel.as_ref().and_then(|channel| {
+            let channel = store.channels.get(channel)?;
+            if channel.channel_type != ChannelType::Direct {
+                return None;
+            }
+            let other = mm_store::dm_partner(&channel.name, &store.me)?;
+            let user = store.users.get(&other)?;
+            (other != store.me && !user.is_bot).then(|| (user, store.user_name(&other)))
+        });
+        let note = |text: String| -> Option<Box<dyn Element>> {
+            Some(
+                Text::new_inline(text, font, size - 2.)
+                    .with_color(muted)
+                    .finish(),
+            )
+        };
+        let fixed = schedule::offers(now, &clock).into_iter().map(|offer| {
+            let theirs = teammate.as_ref().map(|(user, name)| {
+                let time = schedule::teammate_time(offer.at, user, &clock);
+                match name {
+                    Some(name) => format!("{time} {name}'s time"),
+                    None => format!("{time} their time"),
+                }
+            });
+            MenuItem::new(offer.label, ComposerAction::ScheduleAt(offer.at))
+                .with_trailing(theirs.and_then(&note))
+                .into()
+        });
+        let header: MenuRow<ComposerAction> = MenuRow::Custom(
+            Text::new_inline("Schedule message", font, size - 1.)
+                .with_color(muted)
+                .finish(),
+        );
+        let mut groups = vec![std::iter::once(header).chain(fixed).collect()];
+        let recent = store.preference(schedule::CATEGORY, schedule::RECENT_CUSTOM_TIME);
+        if let Some(offer) = schedule::recent_offer(recent, now, &clock) {
+            groups.push(vec![
+                MenuItem::new(offer.label, ComposerAction::ScheduleAt(offer.at))
+                    .with_trailing(note("Recently used custom time".to_owned()))
+                    .into(),
+            ]);
+        }
+        Some(render_menu(
+            groups,
+            &self.schedule_rows,
+            SCHEDULE_MENU_WIDTH,
+            appearance,
+        ))
+    }
+
+    /// The line above the box about the scheduled messages waiting in this chat or thread,
+    /// with "See all" (ReportedIssues.md COMP-003, the webapp's `ScheduledPostIndicator`).
+    fn render_scheduled_line(&self, app: &AppContext) -> Option<Box<dyn Element>> {
+        let channel = self.channel.as_ref()?;
+        let appearance = Appearance::as_ref(app);
+        let theme = appearance.theme();
+        let muted = theme.sub_text_color(theme.background()).into_solid();
+        let link = theme.chat().link;
+        let (font, size) = (appearance.ui_font_family(), appearance.ui_font_size());
+        let line = {
+            let store = Session::as_ref(app).store()?.read().ok()?;
+            let posts = store.scheduled_in(channel, &self.root);
+            let clock = crate::timeline::Clock::of(&store);
+            schedule::indicator(&posts, !self.root.is_empty(), &clock, now_ms())?
+        };
+        let see_all = Hoverable::new(self.scheduled_link.clone(), move |state| {
+            let mut label = Text::new_inline("See all.", font, size - 1.).with_color(link);
+            if state.is_hovered() {
+                label = label.with_style(
+                    warpui::fonts::Properties::default().weight(warpui::fonts::Weight::Medium),
+                );
+            }
+            label.finish()
+        })
+        .with_cursor(Cursor::PointingHand)
+        .on_click(|ctx, _, _| ctx.dispatch_typed_action(ComposerAction::SeeScheduled))
+        .finish();
+        Some(
+            Flex::row()
+                .with_spacing(6.)
+                .with_cross_axis_alignment(CrossAxisAlignment::Center)
+                .with_child(
+                    Text::new_inline(line, font, size - 1.)
+                        .with_color(muted)
+                        .finish(),
+                )
+                .with_child(see_all)
+                .finish(),
+        )
+    }
+}
+
+/// The current time in ms.
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |time| time.as_millis() as i64)
 }
 
 /// A message editor (the composer's, and the one editing a post in place): multi-line,
@@ -1712,6 +2031,9 @@ impl View for ComposerView {
         if let Some(commands) = self.render_commands(app) {
             column.add_child(commands);
         }
+        if let Some(line) = self.render_scheduled_line(app) {
+            column.add_child(line);
+        }
         column.add_child(field);
         if let Some(error) = &self.attach_error {
             column.add_child(
@@ -1787,6 +2109,12 @@ impl warpui::TypedActionView for ComposerView {
             ComposerAction::Send => self.send_now(ctx),
             ComposerAction::Formatting(action) => self.on_formatting(*action, ctx),
             ComposerAction::PickEmoji => ctx.emit(ComposerEvent::PickEmoji),
+            ComposerAction::ScheduleMenu(open) => {
+                self.schedule_open = *open;
+                ctx.notify();
+            }
+            ComposerAction::ScheduleAt(at) => self.schedule(*at, None, ctx),
+            ComposerAction::SeeScheduled => ctx.emit(ComposerEvent::SeeScheduled),
             ComposerAction::OpenChip(client_id) => {
                 let info = self.channel.as_ref().and_then(|channel| {
                     self.attachments

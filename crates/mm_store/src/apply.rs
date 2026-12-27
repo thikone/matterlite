@@ -297,6 +297,8 @@ impl Store {
                 self.license = license.clone();
                 deltas.push(StoreDelta::LicenseChanged);
             }
+            WsEvent::ScheduledPostSaved(post) => deltas.extend(self.upsert_scheduled(post)),
+            WsEvent::ScheduledPostDeleted(post) => deltas.extend(self.remove_scheduled(&post.id)),
             // Drafts are the engine's (`mm_sync::drafts`).
             WsEvent::Hello(_)
             | WsEvent::OpenDialog(_)

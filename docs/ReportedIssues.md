@@ -37,7 +37,7 @@ The issues are fixed one at a time, each in its own commit, the small ones first
     1. The webapp's layout, the send button, and the in-place edit's Save and Cancel.
     2. The formatting keys, the Show/Hide formatting toggle and bar, saved in the webapp's preference; with formatting hidden, the buttons on the text's line (step 2c).
     3. The emoji button and Ctrl/Cmd+Alt+E.
-    4. The send button's schedule menu and its custom time dialog (user decision: scheduling from the composer, as the webapp's split send button).
+    4. The send button's schedule menu and its custom time dialog (user decision: scheduling from the composer, as the webapp's split send button), in two commits (user decision): 4a the server call, the split button and the menu's times; 4b "Choose a custom time" with its dialog (a month grid and a time list) and Repeat weekly.
     - UI-003, found after step 3, is fixed before step 4, as an issue of its own (user decision).
 13. CHAT-002.
 14. CHAT-004, which reuses CHAT-002's copy and save formats; with it, the shortcuts of a message's own buttons (UI-002 step 3).
@@ -487,6 +487,24 @@ Step 3, the emoji button:
 - `docs/MatterLite.md` §13.
 - Tests: `an_emoji_goes_in_place_of_the_selection_with_the_webapps_spaces` (`EditorView_tests.rs`), `a_message_gets_a_system_emojis_character_and_a_custom_ones_name` (`emoji_picker_tests.rs`); the formatting shortcuts' test checks the emoji key and that the chat passes it on.
 - Not tested: live in the app (the button, the picker's place over the composer and an edit, how a Unicode emoji looks in the editor, Recently Used), and on the Linux VM.
+
+Step 4a, scheduling with the menu's times (step 4b: "Choose a custom time" and its dialog, with Repeat weekly):
+- On a server that schedules posts (`Store::scheduled_posts_enabled`: licensed, `ScheduledPosts` on) the send button is a split button, as the webapp's (`render_send_button` in `composer_view.rs`): its right half, "Schedule message" (`chat:schedule_message`, without keys as in the webapp), opens a menu over it; it is faded with the send half while there is nothing to send. Elsewhere the send button is as before.
+- The menu (`render_schedule_menu`, the shared menu look) has the webapp's fixed times by the day of the week (`offers` in `crates/ml_chat/src/schedule.rs`, after `CoreMenuOptions`): Tomorrow at 9:00 AM and Monday at 9:00 AM, Monday only on Friday and Saturday, tomorrow only on Sunday, "Next Monday" on a Monday; on my clock and in my time format.
+  - In a DM with a person (not a bot, not myself) each has the teammate's time beside it ("8:00 AM bob's time", `teammate_time`; UTC for a teammate without a timezone, as the webapp) (user decision).
+  - The recently used custom time (`scheduled_posts/recently_used_custom_time`, `recent_offer`) follows, while it is ahead, was chosen in the last thirty days and isn't one of the fixed times; it is set by the webapp until step 4b.
+  - Esc and a click elsewhere close the menu.
+- A choice schedules the message as typed, with the ready attachments (`ComposerView::schedule`, `Command::SchedulePost`); its text isn't run as a slash command, as in the webapp.
+  - The engine saves it with `POST /posts/schedule` (`create_scheduled_post` in `crates/mm_api/src/client.rs`, `schedule_post` in `crates/mm_sync/src/engine.rs`) and answers with `Event::Scheduled`.
+  - The field empties when the server has the message (the chat doesn't jump to its end); when another chat shows by then, the draft of the chat it was written in goes. The server's error shows under the box and the text stays.
+- A line above the box tells of the scheduled messages waiting in the chat or thread, as the webapp's (user decision; `indicator`, `render_scheduled_line`, `Store::scheduled_in`): "Message scheduled for Tomorrow at 9:00 AM." for one, "N scheduled messages in channel." or "in thread." for more, none for failed ones and for weekly ones alone.
+  - "See all." opens the Activity tab's Scheduled list (`ComposerEvent::SeeScheduled`, `ActivityPane::show`).
+- So the line is right from the start, the engine loads every team's scheduled posts at start and after a resync (`sync_scheduled`), and the server's `scheduled_post_created`, `_updated` and `_deleted` events keep the lists current (`WsEvent::ScheduledPostSaved` and `ScheduledPostDeleted`, `Store::upsert_scheduled` and `remove_scheduled`); Activity › Scheduled follows them too.
+- `ScheduledPost` has the server's `repeat_type` and `repeat_timezone` (for step 4b); `Zone::local_ms` turns a wall-clock time into a moment.
+- `docs/MatterLite.md` §13.
+- Tests: `the_fixed_times_follow_the_day_of_the_week`, `the_recent_custom_time_is_offered_while_ahead_and_chosen_lately`, `a_teammates_time_is_on_their_clock`, `the_composers_line_counts_the_waiting_messages` (`crates/ml_chat/src/schedule_tests.rs`); `scheduled_posts_follow_their_events_and_count_per_chat_and_thread` (`crates/mm_store/src/store_tests.rs`); `scheduled_post_events_carry_the_post_as_a_string` (`crates/mm_model/src/ws_tests.rs`); the create call in `activity_lists_use_the_webapp_routes` (`crates/mm_api/src/client_tests.rs`); the chat buttons' shortcut test has `chat:schedule_message`.
+- Tested live on Windows against the Entry test server (licensed), in the DM with bob on a Sunday: the split button; the menu with "Tomorrow at 9:00 AM" and bob's time; the choice empties the field and the line "Message scheduled for Tomorrow at 9:00 AM. See all." shows; "See all." opens Activity › Scheduled with the message; deleting it there takes the line away. On the Team server (unlicensed) the send button is single.
+- Not tested: live, a thread, attachments, the server's error, the recently used time, another app's scheduled posts arriving by event; on the Linux VM.
 
 ### Verification
 Pending.

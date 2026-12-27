@@ -44,6 +44,7 @@ pub mod outline;
 mod perf_tests;
 mod post_menu;
 mod root_view;
+mod schedule;
 mod search_pane;
 mod search_suggest;
 pub mod session;

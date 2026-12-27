@@ -359,6 +359,74 @@ impl Store {
         vec![StoreDelta::ActivityChanged]
     }
 
+    /// A scheduled post created or changed (by me here, or as the server's event says): put in
+    /// the loaded lists of the teams it belongs to, its channel's or, for a DM or GM, all.
+    pub fn upsert_scheduled(&mut self, post: &mm_model::ScheduledPost) -> Vec<StoreDelta> {
+        let team = self
+            .channels
+            .get(&post.channel_id)
+            .map(|channel| channel.team_id.clone())
+            .unwrap_or_default();
+        let mut changed = false;
+        for (list_team, posts) in &mut self.scheduled {
+            if !team.is_empty() && *list_team != team {
+                continue;
+            }
+            posts.retain(|known| known.id != post.id);
+            posts.push(post.clone());
+            posts.sort_by_key(|post| post.scheduled_at);
+            changed = true;
+        }
+        if changed {
+            vec![StoreDelta::ActivityChanged]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// A scheduled post sent or deleted: out of the loaded lists.
+    pub fn remove_scheduled(&mut self, id: &str) -> Vec<StoreDelta> {
+        let mut changed = false;
+        for posts in self.scheduled.values_mut() {
+            let before = posts.len();
+            posts.retain(|post| post.id != id);
+            changed |= posts.len() != before;
+        }
+        if changed {
+            vec![StoreDelta::ActivityChanged]
+        } else {
+            Vec::new()
+        }
+    }
+
+    /// My scheduled posts waiting in a chat (`root` empty) or in a thread, the soonest first,
+    /// without the ones that failed: what the composer's line counts
+    /// (`showChannelOrThreadScheduledPostIndicator`).
+    pub fn scheduled_in(
+        &self,
+        channel: &ChannelId,
+        root: &PostId,
+    ) -> Vec<&mm_model::ScheduledPost> {
+        let mut posts: Vec<&mm_model::ScheduledPost> = Vec::new();
+        for post in self.scheduled.values().flatten() {
+            let here = post.channel_id == *channel && post.root_id == *root;
+            // a DM's post is in every team's list
+            if here && post.error_code.is_empty() && !posts.iter().any(|known| known.id == post.id)
+            {
+                posts.push(post);
+            }
+        }
+        posts.sort_by_key(|post| post.scheduled_at);
+        posts
+    }
+
+    /// Weekly scheduled posts are offered (`isRecurringScheduledPostsEnabled`): scheduled
+    /// posts with the server's `RecurringScheduledPosts` feature flag.
+    pub fn recurring_scheduled_posts_enabled(&self) -> bool {
+        self.scheduled_posts_enabled()
+            && self.config.get("FeatureFlagRecurringScheduledPosts") == Some("true")
+    }
+
     /// Scheduled posts are offered (`isScheduledPostsEnabled`): on in the config and the
     /// server licensed (the API refuses them otherwise).
     pub fn scheduled_posts_enabled(&self) -> bool {

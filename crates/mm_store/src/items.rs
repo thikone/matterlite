@@ -259,7 +259,6 @@ impl Zone {
         self.local(at_ms).date()
     }
 
-    /// The wall-clock time in this zone.
     /// Seconds east of UTC at `at_ms` (the search's `time_zone_offset`).
     pub fn offset_seconds(self, at_ms: i64) -> i32 {
         let utc = DateTime::<Utc>::from_timestamp_millis(at_ms).unwrap_or_default();
@@ -269,7 +268,12 @@ impl Zone {
     /// When `date` starts in this zone, in ms; at a midnight a clock change skips, the first
     /// moment after it.
     pub fn day_start_ms(self, date: NaiveDate) -> i64 {
-        let midnight = date.and_time(NaiveTime::MIN);
+        self.local_ms(date.and_time(NaiveTime::MIN))
+    }
+
+    /// When the clocks of this zone show `local`, in ms: the first time for one they show
+    /// twice, and an hour on for one a clock change skips.
+    pub fn local_ms(self, local: NaiveDateTime) -> i64 {
         let first = |local: NaiveDateTime| match self {
             Self::Named(tz) => tz
                 .from_local_datetime(&local)
@@ -281,11 +285,12 @@ impl Zone {
                 .map(|at| at.timestamp_millis()),
         };
         // clock changes move by an hour or less
-        first(midnight)
-            .or_else(|| first(midnight + chrono::Duration::hours(1)))
-            .unwrap_or_else(|| midnight.and_utc().timestamp_millis())
+        first(local)
+            .or_else(|| first(local + chrono::Duration::hours(1)))
+            .unwrap_or_else(|| local.and_utc().timestamp_millis())
     }
 
+    /// The wall-clock time in this zone.
     pub fn local(self, at_ms: i64) -> NaiveDateTime {
         let utc = DateTime::<Utc>::from_timestamp_millis(at_ms).unwrap_or_default();
         match self {
