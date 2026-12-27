@@ -38,6 +38,7 @@ The issues are fixed one at a time, each in its own commit, the small ones first
     2. The formatting keys, the Show/Hide formatting toggle and bar, saved in the webapp's preference.
     3. The emoji button and Ctrl/Cmd+Alt+E.
     4. The send button's schedule menu and its custom time dialog (user decision: scheduling from the composer, as the webapp's split send button).
+    - UI-003, found after step 3, is fixed before step 4, as an issue of its own (user decision).
 13. CHAT-002.
 14. CHAT-004, which reuses CHAT-002's copy and save formats; with it, the shortcuts of a message's own buttons (UI-002 step 3).
 
@@ -57,6 +58,7 @@ The issues are fixed one at a time, each in its own commit, the small ones first
 - [UI-002](#ui-002-buttons-have-no-tooltips-with-their-shortcuts): Buttons have no tooltips with their shortcuts.
 - [CHAT-003](#chat-003-hovering-other-messages-while-a-menu-is-open-moves-the-menu): Hovering other messages while a menu is open moves the menu.
 - [CHAT-004](#chat-004-messages-cannot-be-selected): Messages cannot be selected.
+- [UI-003](#ui-003-characters-missing-from-the-ui-font-show-as-boxes-on-windows): Characters missing from the UI font show as boxes on Windows.
 - Action bar on message hover might appear clipped for the last message in view - add some spacer above composer, this also improves readability as it would better separate composer from chat.
 
 ## UI-001: Example of UI issue
@@ -979,6 +981,46 @@ None.
 
 ### Resolution
 Pending.
+
+### Verification
+Pending.
+
+## UI-003: Characters missing from the UI font show as boxes on Windows
+
+- Reported: 2026-12-27
+- Status: Fixed
+
+### Description
+Emoji inserted into composer look like square character.
+
+### Steps to reproduce
+1. On Windows, open a chat.
+2. Pick an emoji with the composer's emoji button (COMP-003 step 3), or type or paste one.
+
+### Expected behavior
+- The emoji shows as the emoji, in colour.
+- Any character the UI font lacks (other scripts such as Chinese, symbols such as ✓) shows in an installed font that has it, wherever MatterLite draws text.
+
+### Analysis
+- On Windows the text is laid out by cosmic-text (`layout_line` and `layout_text` in `crates/warpui/src/windowing/winit/fonts.rs`), which falls back only to fonts in its own database.
+- MatterLite loads only Segoe UI there (`load_ui_font_family` in `crates/ml_themes/src/appearance.rs`), so a character Segoe UI lacks gets glyph 0, the font's box.
+- A probe laid out "a👍b", "a中b" and "a✓b" with Segoe UI: the emoji, 中 and ✓ had glyph 0; with Segoe UI Emoji also loaded, the emoji fell back to it.
+- Warp's per-character DirectWrite fallback (`get_fallback_fonts_for_character` in `fonts/windows.rs`) is used only for single glyphs (`glyph_for_char`), not for laid out text.
+- The missing characters are reported (`chars_with_missing_glyphs`) to Warp's app fallback fonts, which Warp sets only on the web (`set_fallback_font_fn`), and MatterLite sets none.
+- Messages are not affected for emoji, which they draw as images; their other text is.
+- Linux loads each font's fontconfig fallbacks with it (`load_fallback_fonts`), and macOS lays text out with Core Text.
+
+### Open questions
+None.
+
+### Resolution
+- On Windows, text with characters its fonts lack is laid out again after DirectWrite's fallback fonts for them are loaded (user decision: on demand, for every character, not only emoji): `load_missing_fallbacks` in `crates/warpui/src/windowing/winit/fonts.rs`, called by `layout_line` and `layout_text` (the old bodies are `layout_line_once` and `layout_text_once`).
+  - Each character is asked about once per run of the app (`fallback_asked`), and a font is loaded once (`insert_font` dedups by file); the text is laid out again only when a font came.
+  - Elsewhere `load_missing_fallbacks` does nothing.
+- The emoji are drawn in colour: Segoe UI Emoji's colour glyphs come from the swash rasterizer as colour images (`is_emoji`).
+- Tests: `characters_the_font_lacks_fall_back_to_an_installed_font` (`crates/warpui/src/windowing/winit/text_layout_tests.rs`, Windows only): 👍 gets a glyph of another font and rasterizes in colour, and a paragraph with 中文 and ✓ has no missing glyphs.
+  - `test_layout_text_first_line_indent_small_bidirectional`, Warp's, lays out Arabic in Roboto, which has none: with the Arabic now from an installed font, its 5 px indent gives 4 or 5 lines (it expected 4, from the boxes' widths).
+- Not tested: live in the app (the composer, chat names); on the Linux VM, where only the empty `load_missing_fallbacks` compiles.
 
 ### Verification
 Pending.

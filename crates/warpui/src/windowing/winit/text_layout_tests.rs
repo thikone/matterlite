@@ -402,7 +402,9 @@ fn test_layout_text_first_line_indent_small_bidirectional() -> Result<()> {
 
     // The first line has about the same amount of content as the others,
     // since the head indent is small.
-    assert_eq!(small_indent_frame.lines().len(), 4);
+    // Roboto has no Arabic: its glyphs come from an installed font (on Windows DirectWrite's
+    // fallback, ReportedIssues.md UI-003), whose widths may move one word to a fifth line.
+    assert!((4..=5).contains(&small_indent_frame.lines().len()));
     assert!(first_line_bounded(&small_indent_frame, 5., FRAME_WIDTH));
     // assert!(all_lines_bounded(&small_indent_frame, FRAME_WIDTH));
 
@@ -741,4 +743,74 @@ fn test_softwrap_caret_positions_multi_paragraph() -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "windows")]
+#[test]
+fn characters_the_font_lacks_fall_back_to_an_installed_font() {
+    // ReportedIssues.md UI-003: an emoji typed or inserted in the composer was a box
+    use pathfinder_geometry::vector::vec2f;
+
+    use crate::fonts::SubpixelAlignment;
+    use crate::fonts::canvas::RasterFormat;
+    let mut font_db = FontDB::new();
+    let segoe = font_db.load_from_system("Segoe UI").unwrap();
+    let line_style = LineStyle {
+        font_size: FONT_SIZE,
+        line_height_ratio: DEFAULT_UI_LINE_HEIGHT_RATIO,
+        baseline_ratio: DEFAULT_TOP_BOTTOM_RATIO,
+        fixed_width_tab_size: None,
+    };
+    let style = |text: &str| {
+        vec![(
+            0..text.chars().count(),
+            StyleAndFont::new(segoe, Properties::default(), TextStyle::new()),
+        )]
+    };
+    let thumbs = "a\u{1F44D}b";
+    let line = font_db.text_layout_system().layout_line(
+        thumbs,
+        line_style,
+        &style(thumbs),
+        f32::MAX,
+        ClipConfig::default(),
+    );
+    assert!(line.chars_with_missing_glyphs.is_empty());
+    let emoji_run = line
+        .runs
+        .iter()
+        .find(|run| run.glyphs.iter().any(|glyph| glyph.index == 1))
+        .unwrap();
+    assert_ne!(emoji_run.font_id, line.runs[0].font_id);
+    // drawn in colour, not as a mask in the text colour
+    let glyph = emoji_run.glyphs[0].id;
+    let raster = font_db
+        .rasterize_glyph(
+            emoji_run.font_id,
+            FONT_SIZE,
+            glyph,
+            vec2f(1., 1.),
+            SubpixelAlignment::new(vec2f(0., 0.)),
+            &Default::default(),
+            RasterFormat::Rgba32,
+        )
+        .unwrap();
+    assert!(raster.is_emoji);
+    // a paragraph of text too, with a character of another script
+    let text = "\u{4E2D}\u{6587} \u{2713}";
+    let frame = font_db.text_layout_system().layout_text(
+        text,
+        line_style,
+        &style(text),
+        FRAME_WIDTH,
+        FRAME_HEIGHT,
+        TextAlignment::Left,
+        None,
+    );
+    assert!(
+        frame
+            .lines()
+            .iter()
+            .all(|line| line.chars_with_missing_glyphs.is_empty())
+    );
 }

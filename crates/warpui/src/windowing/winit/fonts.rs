@@ -400,6 +400,10 @@ pub struct TextLayoutSystem {
     loaded_font_ids_since_last_raster: RwLock<Vec<FontId>>,
     #[cfg(not(target_os = "windows"))]
     fallback_fonts: DashMap<FontId, Vec<FontId>>,
+    /// The characters DirectWrite was asked a fallback font for while laying out text
+    /// (`load_missing_fallbacks`), each asked once.
+    #[cfg(target_os = "windows")]
+    fallback_asked: DashMap<char, ()>,
 }
 
 pub struct FontDB {
@@ -502,6 +506,8 @@ impl TextLayoutSystem {
             loaded_fonts: Default::default(),
             #[cfg(not(target_os = "windows"))]
             fallback_fonts: Default::default(),
+            #[cfg(target_os = "windows")]
+            fallback_asked: Default::default(),
             #[cfg(feature = "fontkit-rasterizer")]
             loaded_font_ids_since_last_raster: Default::default(),
         }
@@ -1308,6 +1314,92 @@ impl platform::TextLayoutSystem for TextLayoutSystem {
         max_width: f32,
         clip_config: ClipConfig,
     ) -> Line {
+        let line = self.layout_line_once(text, line_style, style_runs, max_width, clip_config);
+        if self.load_missing_fallbacks(line.chars_with_missing_glyphs.iter().copied(), style_runs) {
+            return self.layout_line_once(text, line_style, style_runs, max_width, clip_config);
+        }
+        line
+    }
+
+    fn layout_text(
+        &self,
+        text: &str,
+        line_style: LineStyle,
+        style_runs: &[(Range<usize>, StyleAndFont)],
+        max_width: f32,
+        max_height: f32,
+        alignment: TextAlignment,
+        first_line_head_indent: Option<f32>,
+    ) -> TextFrame {
+        let layout = || {
+            self.layout_text_once(
+                text,
+                line_style,
+                style_runs,
+                max_width,
+                max_height,
+                alignment,
+                first_line_head_indent,
+            )
+        };
+        let frame = layout();
+        let missing = frame
+            .lines()
+            .iter()
+            .flat_map(|line| line.chars_with_missing_glyphs.iter().copied());
+        if self.load_missing_fallbacks(missing, style_runs) {
+            return layout();
+        }
+        frame
+    }
+}
+
+impl TextLayoutSystem {
+    /// Loads the installed fonts that have the characters the text's fonts lack, which cosmic-text
+    /// can't fall back to until they are in its database (ReportedIssues.md UI-003: emoji, CJK and
+    /// symbols drawn as boxes on Windows): DirectWrite's fallback for each character not asked
+    /// about before (`get_fallback_fonts_for_character`).
+    /// Returns whether a font came for one of them, so the text is to be laid out again.
+    #[cfg(target_os = "windows")]
+    fn load_missing_fallbacks(
+        &self,
+        missing: impl Iterator<Item = char>,
+        style_runs: &[(Range<usize>, StyleAndFont)],
+    ) -> bool {
+        let Some((_, first)) = style_runs.first() else {
+            return false;
+        };
+        let mut found = false;
+        let mut font_id = None;
+        for character in missing {
+            if self.fallback_asked.insert(character, ()).is_some() {
+                continue;
+            }
+            let font_id = *font_id
+                .get_or_insert_with(|| self.select_font(first.font_family, first.properties));
+            found |= !self.fallback_fonts(character, font_id).is_empty();
+        }
+        found
+    }
+
+    /// Elsewhere the fallback fonts are loaded with each font (`load_fallback_fonts`).
+    #[cfg(not(target_os = "windows"))]
+    fn load_missing_fallbacks(
+        &self,
+        _missing: impl Iterator<Item = char>,
+        _style_runs: &[(Range<usize>, StyleAndFont)],
+    ) -> bool {
+        false
+    }
+
+    fn layout_line_once(
+        &self,
+        text: &str,
+        line_style: LineStyle,
+        style_runs: &[(Range<usize>, StyleAndFont)],
+        max_width: f32,
+        clip_config: ClipConfig,
+    ) -> Line {
         // cosmic_text panics if we pass text that is multiple paragraphs. Since we are laying out
         // a line (which is by definition _not_ wrapped), combine all of the paragraphs together
         // with a zero-width space (U+200B). We do this to ensure that all of the text renders on a
@@ -1367,7 +1459,8 @@ impl platform::TextLayoutSystem for TextLayoutSystem {
             false,
         )
     }
-    fn layout_text(
+    #[allow(clippy::too_many_arguments)]
+    fn layout_text_once(
         &self,
         text: &str,
         line_style: LineStyle,

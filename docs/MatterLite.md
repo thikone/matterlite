@@ -1025,6 +1025,7 @@ Never write the token to logs (`safe_log`), the SQLite cache, or `settings.toml`
   inline `MouseStateHandle::default()` during render makes mouse interaction silently fail.
 - Fonts: bundle a UI font and a monospace font with `rust-embed` (Warp embeds its fonts),
   so text looks the same everywhere; rely on system fallback for CJK.
+  On Windows (Segoe UI) the text layout loads DirectWrite's fallback font for a character the fonts lack when it first appears, and lays the text out again, so emoji (in colour), CJK and symbols show (ReportedIssues.md UI-003).
 
 ### 10.2 Window layout (Warp-style)
 
