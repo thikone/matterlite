@@ -38,6 +38,7 @@ mod login_view;
 mod map_wrap;
 mod math;
 mod message;
+mod month_grid;
 pub mod notifications;
 pub mod outline;
 #[cfg(test)]
@@ -45,6 +46,7 @@ mod perf_tests;
 mod post_menu;
 mod root_view;
 mod schedule;
+mod schedule_dialog;
 mod search_pane;
 mod search_suggest;
 pub mod session;
@@ -96,6 +98,7 @@ pub fn init(app: &mut warpui::AppContext) {
     files_pane::init(app);
     search_pane::init(app);
     composer_view::init(app);
+    schedule_dialog::init(app);
     history_pane::init(app);
     edit_history::init(app);
     settings_view::init(app);

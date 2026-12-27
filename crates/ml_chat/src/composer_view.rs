@@ -47,7 +47,7 @@ use crate::composer::{
     self, EnterKey, EnterPrefs, OnEnter, TypingThrottle, length_error, max_post_size,
 };
 use crate::formatting_bar::{FormattingAction, FormattingBar, Place, TOGGLE_BAR};
-use crate::schedule;
+use crate::schedule::{self, now_ms};
 use crate::session::{Session, SessionEvent, UploadEvent};
 
 /// The shortcuts of the composer's buttons, in the chat (`ChannelView`).
@@ -60,9 +60,10 @@ pub const EMOJI_PICKER: &str = "chat:emoji_picker";
 
 /// The composer grows with its text up to this height, then scrolls.
 const MAX_EDITOR_HEIGHT: f32 = 240.;
-/// The schedule menu: its width and the most rows it has (two fixed times and the recent one).
+/// The schedule menu: its width and the most rows it has (two fixed times, the recent one and
+/// "Choose a custom time").
 const SCHEDULE_MENU_WIDTH: f32 = 340.;
-const SCHEDULE_ROWS: usize = 3;
+const SCHEDULE_ROWS: usize = 4;
 /// Drafts are saved this long after the last edit.
 const DRAFT_DELAY: Duration = Duration::from_millis(500);
 /// Command suggestions are asked for this long after the last keystroke.
@@ -96,6 +97,9 @@ pub enum ComposerEvent {
     PickEmoji,
     /// "See all" of the line about scheduled messages: the Activity tab's Scheduled list.
     SeeScheduled,
+    /// "Choose a custom time" of the schedule menu: the root view's dialog for the message of
+    /// this chat (with attachments or not), answered with [`ComposerView::schedule`].
+    ChooseScheduleTime { channel: ChannelId, has_files: bool },
 }
 
 /// Why the chat takes no posts.
@@ -188,6 +192,8 @@ pub enum ComposerAction {
     ScheduleMenu(bool),
     /// A time of the schedule menu: the message is scheduled for it.
     ScheduleAt(i64),
+    /// "Choose a custom time" of the schedule menu.
+    ChooseScheduleTime,
     /// "See all" of the line about scheduled messages.
     SeeScheduled,
 }
@@ -1439,11 +1445,11 @@ impl ComposerView {
                 .is_some_and(|store| store.scheduled_posts_enabled())
     }
 
-    /// Schedules the message as typed for `at` (a time of the schedule menu), with the ready
-    /// attachments, weekly in the zone `weekly_in`.
+    /// Schedules the message as typed for `at` (a time of the schedule menu or of the custom
+    /// time dialog), with the ready attachments, weekly in the zone `weekly_in`.
     /// Its text isn't run as a command, as in the webapp, and stays until the server has the
     /// message ([`Self::on_scheduled`]).
-    fn schedule(&mut self, at: i64, weekly_in: Option<String>, ctx: &mut ViewContext<Self>) {
+    pub fn schedule(&mut self, at: i64, weekly_in: Option<String>, ctx: &mut ViewContext<Self>) {
         self.schedule_open = false;
         ctx.notify();
         let Some(channel) = self.channel.clone() else {
@@ -1526,8 +1532,8 @@ impl ComposerView {
     }
 
     /// The schedule menu's rows (ReportedIssues.md COMP-003, the webapp's `SendPostOptions`):
-    /// the fixed times for today, each with the teammate's time in a DM, and the recently used
-    /// custom time.
+    /// the fixed times for today, each with the teammate's time in a DM, the recently used
+    /// custom time, and "Choose a custom time".
     fn render_schedule_menu(&self, app: &AppContext) -> Option<Box<dyn Element>> {
         let appearance = Appearance::as_ref(app);
         let theme = appearance.theme();
@@ -1579,6 +1585,9 @@ impl ComposerView {
                     .into(),
             ]);
         }
+        groups.push(vec![
+            MenuItem::new("Choose a custom time", ComposerAction::ChooseScheduleTime).into(),
+        ]);
         Some(render_menu(
             groups,
             &self.schedule_rows,
@@ -1627,13 +1636,6 @@ impl ComposerView {
                 .finish(),
         )
     }
-}
-
-/// The current time in ms.
-fn now_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |time| time.as_millis() as i64)
 }
 
 /// A message editor (the composer's, and the one editing a post in place): multi-line,
@@ -2114,6 +2116,14 @@ impl warpui::TypedActionView for ComposerView {
                 ctx.notify();
             }
             ComposerAction::ScheduleAt(at) => self.schedule(*at, None, ctx),
+            ComposerAction::ChooseScheduleTime => {
+                self.schedule_open = false;
+                if let Some(channel) = self.channel.clone() {
+                    let has_files = !self.attachments.list(&channel, &self.root).is_empty();
+                    ctx.emit(ComposerEvent::ChooseScheduleTime { channel, has_files });
+                }
+                ctx.notify();
+            }
             ComposerAction::SeeScheduled => ctx.emit(ComposerEvent::SeeScheduled),
             ComposerAction::OpenChip(client_id) => {
                 let info = self.channel.as_ref().and_then(|channel| {

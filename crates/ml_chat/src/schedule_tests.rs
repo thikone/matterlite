@@ -143,3 +143,93 @@ fn the_composers_line_counts_the_waiting_messages() {
     // weekly ones alone don't keep the line
     assert_eq!(indicator(&[&weekly], false, &clock, now), None);
 }
+
+#[test]
+fn the_custom_times_are_a_quarter_apart_and_ahead() {
+    // ReportedIssues.md COMP-003 step 4b: the webapp's custom time dialog
+    let clock = clock("Europe/Berlin");
+    let now = at(&clock, 27, 15) + 20 * 60 * 1000;
+    let day = |day: u32| NaiveDate::from_ymd_opt(2026, 12, day).unwrap();
+    let time = |hour: u32, minute: u32| NaiveTime::from_hms_opt(hour, minute, 0).unwrap();
+    assert_eq!(default_custom_time(now, &clock), (day(28), time(9, 0)));
+    // another day: the whole day
+    let tomorrow = times_of(day(28), now, &clock);
+    assert_eq!(tomorrow.len(), 96);
+    assert_eq!((tomorrow[0], tomorrow[95]), (time(0, 0), time(23, 45)));
+    // today at 15:20: from 15:30
+    let today = times_of(day(27), now, &clock);
+    assert_eq!(today[0], time(15, 30));
+    assert_eq!(today.len(), 34);
+    assert!(times_of(day(26), now, &clock).is_empty());
+    assert_eq!(time_label(time(9, 15), &clock), "9:15 AM");
+    assert_eq!(time_label(time(0, 0), &clock), "12:00 AM");
+    let military = Clock {
+        military: true,
+        ..clock
+    };
+    assert_eq!(time_label(time(15, 45), &military), "15:45");
+    assert_eq!(recent_preference(5, 9), r#"{"update_at":5,"timestamp":9}"#);
+    // the preference written here is read back
+    let chosen = at(&clock, 29, 16);
+    let offer = recent_offer(Some(&recent_preference(now, chosen)), now + 1, &clock);
+    assert_eq!(offer.unwrap().at, chosen);
+}
+
+#[test]
+fn a_months_grid_has_whole_weeks_from_the_week_start() {
+    let day = |month: u32, day: u32| NaiveDate::from_ymd_opt(2026, month, day).unwrap();
+    // December 2026 starts on a Tuesday and ends on a Thursday
+    let monday = month_weeks(day(12, 15), WeekStart::Monday);
+    assert_eq!(monday.len(), 5);
+    assert_eq!(
+        (monday[0][0], monday[4][6]),
+        (day(11, 30), NaiveDate::from_ymd_opt(2027, 1, 3).unwrap())
+    );
+    let sunday = month_weeks(day(12, 1), WeekStart::Sunday);
+    assert_eq!((sunday[0][0], sunday[0][2]), (day(11, 29), day(12, 1)));
+    // February 2026 starts on a Sunday: four weeks from Sunday, five from Monday
+    assert_eq!(month_weeks(day(2, 1), WeekStart::Sunday).len(), 4);
+    assert_eq!(month_weeks(day(2, 1), WeekStart::Monday).len(), 5);
+    // the same day a month on, or the month's last
+    assert_eq!(shift_month(day(1, 31), 1), Some(day(2, 28)));
+    assert_eq!(shift_month(day(3, 15), -1), Some(day(2, 15)));
+}
+
+#[test]
+fn the_dialog_names_my_zone_and_a_teammates_time() {
+    let clock = clock("Europe/Berlin");
+    let now = at(&clock, 27, 15);
+    assert_eq!(
+        zone_label(Some("Europe/Berlin"), now, &clock),
+        "Europe/Berlin (UTC+01:00)"
+    );
+    let newfoundland = self::clock("America/St_Johns");
+    assert_eq!(
+        zone_label(None, now, &newfoundland),
+        "This computer's time (UTC-03:30)"
+    );
+    assert_eq!(
+        zone_name(clock.zone, None).as_deref(),
+        Some("Europe/Berlin")
+    );
+    assert_eq!(
+        zone_name(Zone::Local, Some("Asia/Tokyo".into())).as_deref(),
+        Some("Asia/Tokyo")
+    );
+    assert_eq!(zone_name(Zone::Local, None), None);
+    let mut bob = User::default();
+    bob.timezone
+        .insert("useAutomaticTimezone".into(), "false".into());
+    bob.timezone
+        .insert("manualTimezone".into(), "Asia/Tokyo".into());
+    // Monday 20:00 in Berlin is Tuesday 4:00 in Tokyo, the day after their tomorrow, in the
+    // week after their Sunday
+    assert_eq!(
+        teammate_line(at(&clock, 28, 20), &bob, "bob", now, &clock),
+        "December 29 at 4:00 AM for bob"
+    );
+    assert_eq!(
+        teammate_line(at(&clock, 28, 9), &bob, "bob", now, &clock),
+        "Tomorrow at 5:00 PM for bob"
+    );
+}

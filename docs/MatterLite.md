@@ -1667,7 +1667,9 @@ everywhere).
   A choice sends `Command::SchedulePost` (`POST /posts/schedule`, with the ready attachments; the text isn't run as a slash command); the field empties when the server has the message, and its error shows under the box otherwise.
   A line above the box tells of the scheduled messages waiting in the chat or thread ("Message scheduled for Tomorrow at 9:00 AM." or their number; none for weekly ones alone), and its "See all." opens Activity › Scheduled.
   The engine loads every team's scheduled posts at start and after a resync, and the server's `scheduled_post_created`, `_updated` and `_deleted` events keep them current.
-  The custom time dialog comes in step 4b.
+  "Choose a custom time" opens a dialog over the window (`ml_chat::schedule_dialog`, shown by the root view): my timezone, a month grid for the day (`ml_chat::month_grid`: today and later, weeks from the Calendar's week start), a list of times a quarter of an hour apart (of today only the ones ahead), the time on a DM teammate's clock, and "Repeat weekly" where the server has the `RecurringScheduledPosts` feature flag (not for a message with attachments).
+  Enter schedules and Esc cancels; Left and Right move the day, Up and Down by a week, PageUp and PageDown by a month.
+  Schedule has the composer it was opened from schedule the message, and saves the time as the recently used custom one.
 - Formatting keys, the webapp's (ReportedIssues.md COMP-003), in the composer, the thread's composer and a message being edited: Bold Ctrl/Cmd+B, Italic Ctrl/Cmd+I, Strikethrough Shift+Alt+X, Link Ctrl/Cmd+Alt+K, Code Ctrl/Cmd+Alt+C, Quote Shift+Alt+9, Bulleted list Shift+Alt+8, Numbered list Shift+Alt+7, Heading without keys; on the Shortcuts page under Text editing.
   They add the Markdown around the selection or on its lines, or take it away, as the webapp's `applyMarkdown` (`ml_editor::markdown_format`, a port), in one step to undo.
   The editors that take them set `MARKDOWN_FORMATTING` in their keymap context; the chat passes Ctrl+Alt keys on to its composer when they are formatting keys.

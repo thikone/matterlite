@@ -245,6 +245,9 @@ pub enum ChannelEvent {
     Logout,
     /// "See all" of the composer's line about scheduled messages: the Activity tab's list.
     SeeScheduled,
+    /// "Choose a custom time" of the composer's schedule menu: the root view's dialog, answered
+    /// with [`ChannelView::schedule_message`].
+    ChooseScheduleTime { channel: ChannelId, has_files: bool },
     /// An image card was clicked: the chat's images, oldest first, and the one clicked.
     OpenImages {
         images: Vec<mm_model::FileInfo>,
@@ -810,6 +813,12 @@ impl ChannelView {
             ComposerEvent::Logout => ctx.emit(ChannelEvent::Logout),
             ComposerEvent::PickEmoji => me.open_message_picker(false, ctx),
             ComposerEvent::SeeScheduled => ctx.emit(ChannelEvent::SeeScheduled),
+            ComposerEvent::ChooseScheduleTime { channel, has_files } => {
+                ctx.emit(ChannelEvent::ChooseScheduleTime {
+                    channel: channel.clone(),
+                    has_files: *has_files,
+                })
+            }
         });
         let options = editor_options(Appearance::as_ref(ctx));
         let edit_editor = ctx.add_typed_action_view(|ctx| EditorView::new(options, ctx));
@@ -4660,6 +4669,18 @@ impl ChannelView {
             emoji: emoji.to_owned(),
             add: true,
         });
+    }
+
+    /// The custom time dialog's answer: the composer's message is scheduled for `at`, weekly
+    /// in the zone `weekly_in`.
+    pub fn schedule_message(
+        &mut self,
+        at: i64,
+        weekly_in: Option<String>,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        self.composer
+            .update(ctx, |composer, ctx| composer.schedule(at, weekly_in, ctx));
     }
 
     /// Closes the emoji picker; `refocus`: the keyboard goes back to the edit or the composer

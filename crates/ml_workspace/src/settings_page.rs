@@ -38,6 +38,8 @@ const DESCRIPTION_SIZE_DELTA: f32 = 1.;
 const DROPDOWN_WIDTH: f32 = 240.;
 /// Longer lists scroll, this high.
 const DROPDOWN_MAX_ROWS: usize = 12;
+/// The space above and under an option's text.
+const DROPDOWN_ROW_PADDING: f32 = 5.;
 const DROPDOWN_MAX_HEIGHT: f32 = 320.;
 
 /// The page's title at its top.
@@ -333,7 +335,7 @@ pub fn dropdown_menu<A: Action + Clone>(
                     .finish();
                 let mut container = Container::new(row)
                     .with_horizontal_padding(10.)
-                    .with_vertical_padding(5.);
+                    .with_vertical_padding(DROPDOWN_ROW_PADDING);
                 if mouse.is_hovered() {
                     container = container.with_background(hover);
                 }
@@ -376,6 +378,13 @@ pub fn dropdown_menu<A: Action + Clone>(
         .on_dismiss(move |ctx, _| ctx.dispatch_typed_action(dismiss.clone()))
         .with_anchor(button.clone())
         .finish()
+}
+
+/// The height of a row of [`dropdown_menu`]: a host scrolls a long list to its chosen option
+/// with it.
+pub fn dropdown_row_height(appearance: &Appearance) -> f32 {
+    appearance.ui_font_size() * warpui::elements::DEFAULT_UI_LINE_HEIGHT_RATIO
+        + 2. * DROPDOWN_ROW_PADDING
 }
 
 /// `button` with `menu` laid over it, under its right edge.

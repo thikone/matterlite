@@ -46,6 +46,7 @@ use crate::files_pane::{FilesEvent, FilesPane};
 use crate::format::format_size;
 use crate::history_pane::{HistoryEvent, HistoryPane};
 use crate::login_view::LoginView;
+use crate::schedule_dialog::{ScheduleDialog, ScheduleDialogEvent};
 use crate::search_pane::{SearchEvent, SearchPane};
 use crate::session::{Active, Session, SessionEvent, SessionState};
 use crate::settings::{ChatSettings, OpenFilesIn};
@@ -313,6 +314,9 @@ pub struct RootView {
     search: Option<ViewHandle<SearchPane>>,
     /// An integration's dialog over the window (`open_dialog`), or a menu's picker.
     interactive: Option<ViewHandle<InteractiveDialog>>,
+    /// The custom time dialog of a composer's schedule menu (ReportedIssues.md COMP-003), and
+    /// the chat it was opened from.
+    schedule: Option<(ViewHandle<ScheduleDialog>, ViewHandle<ChannelView>)>,
     /// The menu the open picker chooses for; none for an integration's dialog.
     picker: Option<Picker>,
     /// "Create new theme from image" over the window (M9 step 6).
@@ -477,6 +481,7 @@ impl RootView {
             files: None,
             search: None,
             interactive: None,
+            schedule: None,
             picker: None,
             theme_creator: None,
             files_opening: HashMap::new(),
@@ -805,6 +810,10 @@ impl RootView {
         {
             return;
         }
+        if let ChannelEvent::ChooseScheduleTime { channel, has_files } = event {
+            self.open_schedule_dialog(view, channel.clone(), *has_files, ctx);
+            return;
+        }
         if let ChannelEvent::PickOption {
             post,
             action,
@@ -919,7 +928,9 @@ impl RootView {
                 }
             }
             // Handled with its view in `on_channel_view_event`.
-            ChannelEvent::PickOption { .. } | ChannelEvent::ClosePane => {}
+            ChannelEvent::PickOption { .. }
+            | ChannelEvent::ChooseScheduleTime { .. }
+            | ChannelEvent::ClosePane => {}
             ChannelEvent::Logout => {
                 self.open_dialog(Dialog::Account, ctx);
                 ctx.notify();
@@ -2520,6 +2531,39 @@ impl RootView {
         if let Some(workspace) = &self.workspace {
             workspace.update(ctx, |workspace, ctx| workspace.focus_after_dialog(ctx));
         }
+    }
+
+    /// Shows "Choose a custom time" for the message in `view`'s composer; Schedule has that
+    /// composer schedule it and keeps the time as the recently used custom one.
+    fn open_schedule_dialog(
+        &mut self,
+        view: ViewHandle<ChannelView>,
+        channel: ChannelId,
+        has_files: bool,
+        ctx: &mut ViewContext<Self>,
+    ) {
+        let dialog = ctx.add_typed_action_view(|ctx| ScheduleDialog::new(channel, has_files, ctx));
+        ctx.subscribe_to_view(&dialog, |me, _, event, ctx| {
+            let Some((_, chat)) = me.schedule.take() else {
+                return;
+            };
+            if let ScheduleDialogEvent::Confirm { at, weekly_in } = event {
+                let (at, weekly_in) = (*at, weekly_in.clone());
+                chat.update(ctx, |chat, ctx| chat.schedule_message(at, weekly_in, ctx));
+                // as the webapp's dialog does, whatever the server answers
+                Session::as_ref(ctx).send(Command::SavePreferences(vec![mm_model::Preference {
+                    user_id: Default::default(),
+                    category: crate::schedule::CATEGORY.to_owned(),
+                    name: crate::schedule::RECENT_CUSTOM_TIME.to_owned(),
+                    value: crate::schedule::recent_preference(crate::schedule::now_ms(), at),
+                }]));
+            }
+            ctx.focus(&chat);
+            ctx.notify();
+        });
+        ctx.focus(&dialog);
+        self.schedule = Some((dialog, view));
+        ctx.notify();
     }
 
     fn close_interactive(&mut self, ctx: &mut ViewContext<Self>) {
@@ -4145,6 +4189,13 @@ impl RootView {
             scrim.a = 140;
             stack.add_child(Rect::new().with_background_color(scrim).finish());
             stack.add_child(Align::new(ChildView::new(interactive).finish()).finish());
+        }
+        if let Some((schedule, _)) = &self.schedule {
+            let theme = Appearance::as_ref(app).theme();
+            let mut scrim = theme.background().into_solid();
+            scrim.a = 140;
+            stack.add_child(Rect::new().with_background_color(scrim).finish());
+            stack.add_child(Align::new(ChildView::new(schedule).finish()).finish());
         }
         if let Some(creator) = &self.theme_creator {
             let theme = Appearance::as_ref(app).theme();

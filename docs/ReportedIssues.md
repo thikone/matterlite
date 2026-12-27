@@ -393,7 +393,7 @@ Pending.
 ## COMP-003: The composer has no send button
 
 - Reported: 2026-12-24
-- Status: In progress
+- Status: Fixed
 
 ### Description
 Add send button.
@@ -502,9 +502,26 @@ Step 4a, scheduling with the menu's times (step 4b: "Choose a custom time" and i
 - So the line is right from the start, the engine loads every team's scheduled posts at start and after a resync (`sync_scheduled`), and the server's `scheduled_post_created`, `_updated` and `_deleted` events keep the lists current (`WsEvent::ScheduledPostSaved` and `ScheduledPostDeleted`, `Store::upsert_scheduled` and `remove_scheduled`); Activity › Scheduled follows them too.
 - `ScheduledPost` has the server's `repeat_type` and `repeat_timezone` (for step 4b); `Zone::local_ms` turns a wall-clock time into a moment.
 - `docs/MatterLite.md` §13.
+- The custom time dialog is step 4b.
 - Tests: `the_fixed_times_follow_the_day_of_the_week`, `the_recent_custom_time_is_offered_while_ahead_and_chosen_lately`, `a_teammates_time_is_on_their_clock`, `the_composers_line_counts_the_waiting_messages` (`crates/ml_chat/src/schedule_tests.rs`); `scheduled_posts_follow_their_events_and_count_per_chat_and_thread` (`crates/mm_store/src/store_tests.rs`); `scheduled_post_events_carry_the_post_as_a_string` (`crates/mm_model/src/ws_tests.rs`); the create call in `activity_lists_use_the_webapp_routes` (`crates/mm_api/src/client_tests.rs`); the chat buttons' shortcut test has `chat:schedule_message`.
 - Tested live on Windows against the Entry test server (licensed), in the DM with bob on a Sunday: the split button; the menu with "Tomorrow at 9:00 AM" and bob's time; the choice empties the field and the line "Message scheduled for Tomorrow at 9:00 AM. See all." shows; "See all." opens Activity › Scheduled with the message; deleting it there takes the line away. On the Team server (unlicensed) the send button is single.
 - Not tested: live, a thread, attachments, the server's error, the recently used time, another app's scheduled posts arriving by event; on the Linux VM.
+
+Step 4b, "Choose a custom time":
+- The schedule menu ends with "Choose a custom time", which opens a dialog over the window (`ScheduleDialog` in `crates/ml_chat/src/schedule_dialog.rs`, after the webapp's `ScheduledPostCustomTimeModal`); the root view shows it and remembers the chat it was opened from (`open_schedule_dialog` in `root_view.rs`, `ChannelEvent::ChooseScheduleTime`).
+- The dialog starts at tomorrow, nine o'clock, as the webapp's, and has:
+  - my timezone under the title ("Europe/Berlin (UTC+01:00)", `zone_label`);
+  - a month grid for the day (user decision; `MonthGrid` in `crates/ml_chat/src/month_grid.rs`, a new element other features can use): the month with buttons to the months beside it, the weeks from the Calendar's week start (`history.week_start`, user decision), the chosen day filled, today outlined, days before today faded and not to pick;
+  - the chosen day in words and the time's dropdown: times a quarter of an hour apart, of today only the ones still ahead (`times_of`), the list opening at the chosen one (`dropdown_row_height` in `crates/ml_workspace/src/settings_page.rs`);
+  - in a DM with a person, the chosen time on their clock ("Tomorrow at 8:15 AM for bob", `teammate_line`) (user decision);
+  - "Repeat weekly" where the server offers weekly posts (`Store::recurring_scheduled_posts_enabled`: the `RecurringScheduledPosts` feature flag) and my zone has a name to keep the time in (the account's, or this computer's); faded, with why, for a message with attachments, which the server refuses to repeat.
+- Keys (user decision): Enter schedules and Esc cancels (the time list first, while open); Left and Right move the day, Up and Down by a week, PageUp and PageDown by a month, never before today.
+- Schedule has the composer of that chat schedule the message as step 4a does (`ChannelView::schedule_message`, `ComposerView::schedule`), weekly in my zone when ticked, and saves the time as the recently used custom one (`recent_preference`), whatever the server answers, as the webapp. A time that has passed by then is refused in the dialog.
+  - The dialog closes at once; the server's error shows under the composer's box, where the webapp shows it in the dialog.
+- `docs/MatterLite.md` §13.
+- Tests: `the_custom_times_are_a_quarter_apart_and_ahead`, `a_months_grid_has_whole_weeks_from_the_week_start`, `the_dialog_names_my_zone_and_a_teammates_time` (`crates/ml_chat/src/schedule_tests.rs`).
+- Tested live on Windows against the Entry test server, in the DM with bob: the menu's "Choose a custom time"; the dialog with the grid, my zone and bob's time; Right and Down move the day and the grid follows into the next month; the time list opens at the chosen time; 9:15 AM and Schedule empty the field and the line says "Message scheduled for Tomorrow at 9:15 AM."; the menu then offers "Tomorrow at 9:15 AM, Recently used custom time"; Esc closes the menu. The scheduled message was deleted afterwards.
+- Not tested: Repeat weekly (the Entry server's 12.2.0 doesn't offer it, so the row doesn't show), a message with attachments, a channel and a thread, PageUp and PageDown, a refused time; on the Linux VM.
 
 ### Verification
 Pending.
