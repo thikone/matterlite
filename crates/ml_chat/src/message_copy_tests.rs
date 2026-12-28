@@ -90,3 +90,74 @@ fn the_settings_choose_how_html_and_markdown_are_written() {
             .starts_with("<blockquote>")
     );
 }
+
+fn saved() -> SavedMessage {
+    SavedMessage {
+        copied: copied(true),
+        author: "Alice [QA]".to_owned(),
+        chat: "Dev: Q/A".to_owned(),
+        posted: chrono::NaiveDate::from_ymd_opt(2026, 12, 27)
+            .unwrap()
+            .and_hms_opt(9, 5, 0)
+            .unwrap(),
+        time: "9:05 AM".to_owned(),
+    }
+}
+
+#[test]
+fn the_save_dialog_suggests_the_chat_and_the_time() {
+    // ReportedIssues.md CHAT-002 step 3 (user decision): sorts by chat and time
+    let saved = saved();
+    assert_eq!(saved.title(), "Dev: Q/A 2026-12-27 0905");
+    // what a file name can't have is replaced
+    assert_eq!(saved.file_name(), "Dev_ Q_A 2026-12-27 0905.txt");
+    let types = SaveFormat::file_types();
+    let names: Vec<(&str, &str)> = types
+        .iter()
+        .map(|file_type| (file_type.name.as_str(), file_type.extensions[0].as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [("Text", "txt"), ("HTML", "html"), ("Markdown", "md")]
+    );
+}
+
+#[test]
+fn the_files_extension_names_the_format() {
+    for (name, format) in [
+        ("a.txt", SaveFormat::Text),
+        ("a.html", SaveFormat::Html),
+        ("a.HTM", SaveFormat::Html),
+        ("a.md", SaveFormat::Markdown),
+        ("a.Markdown", SaveFormat::Markdown),
+        // any other, or none: text
+        ("a.log", SaveFormat::Text),
+        ("a", SaveFormat::Text),
+        ("html", SaveFormat::Text),
+    ] {
+        assert_eq!(SaveFormat::of(Path::new(name)), format, "{name}");
+    }
+}
+
+#[test]
+fn a_saved_message_is_under_its_author_and_time() {
+    // user decision: a first line naming the author and when the message was posted
+    let saved = saved();
+    let settings = CopySettings::default();
+    assert_eq!(
+        saved.contents(SaveFormat::Text, settings),
+        "Alice [QA] 2026-12-27 9:05 AM\n\u{2022} bold item in ~town-square\n"
+    );
+    assert_eq!(
+        saved.contents(SaveFormat::Markdown, settings),
+        format!("**Alice \\[QA\\]** 2026-12-27 9:05 AM\n\n{TYPED}\n")
+    );
+    assert_eq!(
+        saved.contents(SaveFormat::Html, settings),
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
+         <title>Dev: Q/A 2026-12-27 0905</title>\n</head>\n<body>\n\
+         <p><strong>Alice [QA]</strong> 2026-12-27 9:05 AM</p>\n\
+         <ul>\n<li><strong>bold</strong> item in ~town-square</li>\n</ul>\n\
+         </body>\n</html>\n"
+    );
+}

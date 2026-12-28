@@ -1126,7 +1126,7 @@ plus the chat palette `ChatColors` that comes with the active theme.
   combined system message, pending/failed post with retry.
 - Post actions (`ml_chat::post_menu`, rules in `mm_store::PostActions`): a toolbar at the
   hovered post's top right (React, Reply, More) and the post menu (More or right-click):
-  Reply, Follow thread, Mark as unread, Save, Pin, Copy link, Copy text, Copy HTML, Copy Markdown, Select all, Edit, Delete, as the
+  Reply, Follow thread, Mark as unread, Save, Pin, Copy link, Copy text, Copy HTML, Copy Markdown, Save as…, Select all, Edit, Delete, as the
   webapp's dot menu offers them. Pinned and saved posts carry a small "Pinned · Saved" line.
 - Selecting a message's text (ReportedIssues.md CHAT-002): a drag selects text within one message (a double click a word, a triple click a line), and a new selection takes the place of another message's; Esc, a click or typing takes it away.
   Each message's text is in a WarpUI `SelectableArea`, which paints the selection; its texts and images answer with records of the characters selected in their leaf of the message's document (`ml_chat::text_selection`), and what is copied is the document cut down to them (`MessageDoc::slice` in `mm_render::selection`).
@@ -1134,6 +1134,12 @@ plus the chat palette `ChatColors` that comes with the active theme.
   It puts the same selection as HTML beside the text, as a browser does, so a rich editor (mail, a document) pastes the formatting and a plain one the text.
   The post menu's copy items take the selected part, or the whole message (`ml_chat::message_copy`): Copy text the text as shown alone; Copy HTML the HTML, with its markup as the text, so a rich editor pastes the formatting and a plain one the tags; Copy Markdown the Markdown as text.
   Select all selects the message's text.
+  Save as… writes the selected part, or the whole message, to a file, under a line naming the author and the message's date and time.
+  The save dialog suggests the chat's name with the message's date and time (`Dev 2026-12-27 1130.txt`), opens in the download folder when one is set (Settings › Files), and offers Text, HTML and Markdown.
+  The file's extension names the format (`SaveFormat::of`): `.html` or `.htm` HTML, `.md` or `.markdown` Markdown, any other text.
+  Windows lists the formats in the dialog and gives the file the picked one's extension; Linux shows them as file filters and takes the extension typed; macOS takes the extension typed (its dialog has no format list yet).
+  A saved HTML file is a whole page (`mm_render::html_page`): its character set named, the suggested name as its title; a copy stays a fragment.
+  The files are UTF-8 with `\n` line ends.
   The HTML and the Markdown are written from the message's document (`MessageDoc::to_html`, `MessageDoc::to_markdown` in `mm_render::export`).
   The HTML is a fragment of plain tags (`p`, `h1`–`h6`, `strong`, `em`, `del`, `code`, `a`, `br`, `blockquote`, `ul`, `ol`, `pre` with `code class="language-…"`, `table`, `hr`, `img` for an inline image, a task as a disabled checkbox), an emoji as in the text, code without syntax colours.
   The written Markdown reads back as the same message: text that Markdown would take for markup is escaped, and mentions, channels, hashtags and emoji are written as they were typed.

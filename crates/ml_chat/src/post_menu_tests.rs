@@ -44,6 +44,7 @@ fn entries_follow_the_actions_in_the_webapp_order() {
                 "Copy text",
                 "Copy HTML",
                 "Copy Markdown",
+                "Save as…",
                 "Select all"
             ],
             vec!["Edit", "Delete"],
@@ -84,6 +85,7 @@ fn empty_groups_are_left_out() {
                 "Copy text",
                 "Copy HTML",
                 "Copy Markdown",
+                "Save as…",
                 "Select all"
             ]
         ]

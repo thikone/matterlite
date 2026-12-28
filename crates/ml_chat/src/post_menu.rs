@@ -91,6 +91,8 @@ pub enum PostMenuItem {
     /// The message, or its selected text, as HTML and as Markdown (ReportedIssues.md CHAT-002).
     CopyHtml,
     CopyMarkdown,
+    /// The message, or its selected text, into a file, in the format picked in the save dialog.
+    SaveAs,
     /// Selects the message's text (ReportedIssues.md CHAT-002).
     SelectAll,
     Edit,
@@ -342,6 +344,7 @@ impl PostMenu {
             copy.push((PostMenuItem::CopyText, "Copy text"));
             copy.push((PostMenuItem::CopyHtml, "Copy HTML"));
             copy.push((PostMenuItem::CopyMarkdown, "Copy Markdown"));
+            copy.push((PostMenuItem::SaveAs, "Save as…"));
             copy.push((PostMenuItem::SelectAll, "Select all"));
         }
         let mut change = Vec::new();

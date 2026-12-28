@@ -878,6 +878,7 @@ impl RootView {
                 self.open_dialog(Dialog::ReactionLimit, ctx);
                 ctx.notify();
             }
+            ChannelEvent::SaveFailed(message) => self.show_error(message.clone(), ctx),
             ChannelEvent::ClearFilter => {
                 if let Some(history) = &self.history {
                     history.update(ctx, |history, ctx| history.clear_filter(ctx));

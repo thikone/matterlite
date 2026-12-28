@@ -173,6 +173,17 @@ fn escape_html(text: &str, out: &mut String) {
     }
 }
 
+/// A whole HTML page around a fragment, for a file: its character set named, so a browser
+/// reads it right, and a title.
+pub fn html_page(title: &str, body: &str) -> String {
+    let mut escaped = String::new();
+    escape_html(title, &mut escaped);
+    format!(
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n<title>{escaped}</title>\n\
+         </head>\n<body>\n{body}\n</body>\n</html>\n"
+    )
+}
+
 struct Html<'a> {
     options: &'a HtmlOptions,
     out: String,

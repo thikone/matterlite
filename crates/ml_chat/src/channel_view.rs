@@ -69,7 +69,7 @@ use crate::history_pane::ChatFilter;
 use crate::message::{
     CustomEmoji, MessageRenderer, OnClick, Palette, Target, emoji_image, fixed_width,
 };
-use crate::message_copy::{Copied, CopyFormat, CopySettings};
+use crate::message_copy::{Copied, CopyFormat, CopySettings, SaveFormat, SavedMessage};
 use crate::session::FileEvent;
 use crate::text_selection::{Picked, TextSelections};
 use ml_workspace::icon_button_with_color;
@@ -224,6 +224,8 @@ pub enum ChannelEvent {
     ConfirmDelete { post: PostId, replies: i64 },
     /// A new emoji on a post with `UniqueEmojiReactionLimitPerPost` distinct ones already.
     ReactionLimit,
+    /// "Save as…" couldn't write the message's file: why, to show.
+    SaveFailed(String),
     /// Reply on a post of a channel: show its thread (in the right panel).
     OpenThread(PostId),
     /// The right panel's thread view closes (its close button or Esc).
@@ -4684,6 +4686,10 @@ impl ChannelView {
                         self.copy_message(&post, CopyFormat::Markdown, ctx);
                         None
                     }
+                    PostMenuItem::SaveAs => {
+                        self.save_message(&post, ctx);
+                        None
+                    }
                     PostMenuItem::Edit => {
                         self.start_edit(&post, ctx);
                         None
@@ -4819,6 +4825,53 @@ impl ChannelView {
                 team_url,
             },
         })
+    }
+
+    /// "Save as…": asks where to save a message, or its selected text, and writes it there in
+    /// the format the file's extension names (the type picked in the save dialog, or the
+    /// extension typed). The dialog opens in the download folder when one is set.
+    fn save_message(&self, post: &PostId, ctx: &mut ViewContext<Self>) {
+        let Some(copied) = self.copied(post, ctx) else {
+            return;
+        };
+        let saved = {
+            let Some(store) = Session::as_ref(ctx).store().cloned() else {
+                return;
+            };
+            let Ok(store) = store.read() else { return };
+            let Some(known) = store.posts.get(post) else {
+                return;
+            };
+            let clock = Clock::of(&store);
+            SavedMessage {
+                copied,
+                author: timeline::author(&store, known).name,
+                chat: store.channel_name(&known.channel_id).unwrap_or_default(),
+                posted: clock.zone.local(known.create_at),
+                time: clock.time(known.create_at),
+            }
+        };
+        let mut config = warpui::platform::file_picker::SaveFilePickerConfiguration::new()
+            .with_default_filename(saved.file_name())
+            .with_file_types(SaveFormat::file_types());
+        if let Some(folder) = ml_file_views::download::download_folder(ctx) {
+            config = config.with_default_directory(folder);
+        }
+        ctx.open_save_file_picker(
+            move |target, _, ctx| {
+                let Some(target) = target else {
+                    return;
+                };
+                let format = SaveFormat::of(std::path::Path::new(&target));
+                let contents = saved.contents(format, CopySettings::read(ctx));
+                if let Err(error) = std::fs::write(&target, contents) {
+                    ctx.emit(ChannelEvent::SaveFailed(format!(
+                        "Couldn't save the message in {target}: {error}"
+                    )));
+                }
+            },
+            config,
+        );
     }
 
     /// Puts a message, or its selected text, on the clipboard. Returns whether it did.

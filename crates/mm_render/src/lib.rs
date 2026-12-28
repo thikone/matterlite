@@ -30,7 +30,7 @@ pub use doc::{
     Alignment, Block, ChannelMention, CodeBlock, CodeSpan, EmojiRef, Highlight, ListItem, Mention,
     MessageDoc, Span, SpanKind, Style, Table,
 };
-pub use export::{HtmlOptions, Links};
+pub use export::{HtmlOptions, Links, html_page};
 pub use selection::{Leaves, Selected};
 
 /// `@channel`, `@all` and `@here`.

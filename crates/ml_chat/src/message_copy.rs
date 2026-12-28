@@ -2,11 +2,16 @@
 
 //! What a copy of a message puts on the clipboard (ReportedIssues.md CHAT-002): its text as
 //! shown, HTML or Markdown, of the whole message or of its selected text, written as the
-//! Chats page's "Copying messages" settings say.
+//! Chats page's "Copying messages" settings say; and what "Save as…" writes to a file
+//! ([`SavedMessage`]), in the format the file's extension names.
 
-use mm_render::{HtmlOptions, Links, MessageDoc};
+use std::path::Path;
+
+use chrono::NaiveDateTime;
+use mm_render::{Block, HtmlOptions, Links, MessageDoc, Span, Style, html_page};
 use settings::Setting as _;
 use warpui::clipboard::ClipboardContent;
+use warpui::platform::file_picker::SaveFileType;
 use warpui::{AppContext, SingletonEntity as _};
 
 use crate::settings::{ChatSettings, CopiedHtmlStyle, CopiedMarkdown};
@@ -96,6 +101,114 @@ impl Copied {
                 }
             }
             CopyFormat::Markdown => ClipboardContent::plain_text(self.markdown(settings)),
+        }
+    }
+}
+
+/// The format a message is saved in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SaveFormat {
+    Text,
+    Html,
+    Markdown,
+}
+
+impl SaveFormat {
+    /// The formats with their names in the save dialog and their file extensions; a file gets
+    /// a format's first.
+    const ALL: [(SaveFormat, &'static str, &'static [&'static str]); 3] = [
+        (SaveFormat::Text, "Text", &["txt"]),
+        (SaveFormat::Html, "HTML", &["html", "htm"]),
+        (SaveFormat::Markdown, "Markdown", &["md", "markdown"]),
+    ];
+
+    /// The file types the save dialog offers, text first.
+    pub fn file_types() -> Vec<SaveFileType> {
+        Self::ALL
+            .iter()
+            .map(|(_, name, extensions)| SaveFileType::new(name, extensions))
+            .collect()
+    }
+
+    /// The format a file's extension names (the type picked in the save dialog, or the
+    /// extension typed); text for any other.
+    pub fn of(path: &Path) -> Self {
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .map(str::to_ascii_lowercase);
+        Self::ALL
+            .iter()
+            .find(|(_, _, extensions)| {
+                extension
+                    .as_deref()
+                    .is_some_and(|extension| extensions.contains(&extension))
+            })
+            .map_or(SaveFormat::Text, |(format, ..)| *format)
+    }
+}
+
+/// A message to save in a file: what a copy takes of it, under a line naming its author and
+/// when it was posted (user decision).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedMessage {
+    pub copied: Copied,
+    /// The author's name as the chat shows it.
+    pub author: String,
+    /// The chat's name as its tab shows it.
+    pub chat: String,
+    /// When the message was posted, in my time zone.
+    pub posted: NaiveDateTime,
+    /// The time of day as the chat shows it (`11:30 AM` or `11:30`).
+    pub time: String,
+}
+
+impl SavedMessage {
+    /// The chat's name with the message's date and time: the file's suggested name and an
+    /// HTML page's title.
+    pub fn title(&self) -> String {
+        format!("{} {}", self.chat, self.posted.format("%Y-%m-%d %H%M"))
+    }
+
+    /// The name the save dialog suggests: the title as a text file, safe on every system.
+    pub fn file_name(&self) -> String {
+        mm_sync::files::sanitize(&format!("{}.txt", self.title()))
+    }
+
+    /// The line over the message: its author in bold, then its date and time.
+    fn byline(&self) -> MessageDoc {
+        let bold = Style {
+            bold: true,
+            ..Style::default()
+        };
+        let when = format!(" {} {}", self.posted.format("%Y-%m-%d"), self.time);
+        MessageDoc {
+            blocks: vec![Block::Paragraph(vec![
+                Span::text(self.author.as_str(), bold),
+                Span::text(when, Style::default()),
+            ])],
+            jumbo_emoji: false,
+        }
+    }
+
+    /// The file's contents in `format`: UTF-8 text with `\n` line ends; HTML as a whole page.
+    pub fn contents(&self, format: SaveFormat, settings: CopySettings) -> String {
+        let byline = self.byline();
+        match format {
+            SaveFormat::Text => format!("{}\n{}\n", byline.text_as_shown(), self.copied.text()),
+            SaveFormat::Markdown => format!(
+                "{}\n\n{}\n",
+                byline.to_markdown(),
+                self.copied.markdown(settings)
+            ),
+            SaveFormat::Html => html_page(
+                &self.title(),
+                &format!(
+                    "{}\n{}",
+                    byline.to_html(&HtmlOptions::default()),
+                    self.copied.html(settings)
+                ),
+            ),
         }
     }
 }

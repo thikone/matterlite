@@ -299,7 +299,7 @@ Pending.
 ## CHAT-002: Message text cannot be selected
 
 - Reported: 2026-12-24
-- Status: In progress
+- Status: Fixed
 
 ### Description
 Selecting text of a message is not implemented.
@@ -384,6 +384,29 @@ Step 2, copying as HTML and as Markdown:
   - the Chats page shows "Copying messages" with its three choices, and choosing the second of each writes `[chats.copy]` with `html_style = "styled"`, `html_links = true`, `markdown = "rewritten"` to `settings.toml`;
   - with them, Copy HTML of the showcase post has the styles on its inline code, quote, table and code blocks and `~dev` as a link to `{SiteURL}/matterlite/channels/dev`, and Copy Markdown writes the whole post again (headings, marks, the nested and the task lists, the table with its alignments, the fenced code and formula).
 - Not tested: pasting into a rich editor (Word, mail); an `@mention` of a person as a link, live (the unit test covers it); on the Linux VM and on macOS, where the clipboard's HTML goes through other code.
+
+Step 3, Save as…:
+- The post menu has Save as… after Copy Markdown: it asks where to save the selected part of the message, or all of it, and writes it there (`ChannelView::save_message`).
+- The format is the one the file's extension names (`SaveFormat::of` in `crates/ml_chat/src/message_copy.rs`): `.html` or `.htm` HTML, `.md` or `.markdown` Markdown, any other text. So the type picked in the dialog and the extension typed are one rule.
+- The save dialog offers Text, HTML and Markdown (`SaveFormat::file_types`), text first:
+  - WarpUI's save picker takes file types now (`SaveFileType`, `SaveFilePickerConfiguration::with_file_types`; `PROVENANCE.md`), which the winit platform passes to the dialog as filters;
+  - Windows lists them under "Save as type" and gives the file the picked type's extension, also when another one is typed (`typed.md` with Text picked is saved as `typed.md.txt`: the dialog's own rule);
+  - Linux shows them as file filters; the dialog asks again for a name without one of their extensions, so the format is the extension typed;
+  - macOS has its own save panel code, which is unchanged (user decision): the format is the extension typed. Open: a format list in the macOS save panel, for when macOS is built.
+- The dialog suggests the chat's name with the message's date and time, `Dev 2026-12-27 1130.txt` (user decision), made safe for a file name, and opens in the download folder when one is set; it always shows, since the format is picked in it.
+- The file starts with a line naming the author and the message's date and time (user decision): the author as the chat shows them, in bold where the format has bold, the date as `2026-12-27` and the time as the chat shows it.
+- A saved HTML file is a whole page (user decision; `mm_render::html_page`): doctype, UTF-8 named as its character set, the suggested name as its title, the line and the message in its body. Copy HTML stays a fragment.
+- The files are UTF-8 with `\n` line ends; the "Copying messages" settings apply to them as to the copies.
+- A file that can't be written shows why in the errors over the chat (`ChannelEvent::SaveFailed`).
+- `docs/MatterLite.md` §10.4.
+- Tests: `the_save_dialog_suggests_the_chat_and_the_time`, `the_files_extension_names_the_format`, `a_saved_message_is_under_its_author_and_time` (`crates/ml_chat/src/message_copy_tests.rs`); `a_page_wraps_a_fragment_for_a_file` (`crates/mm_render/src/export_tests.rs`); the post menu's tests have the item.
+- Tested live on Windows against the Entry test server, with the download folder set to a scratch folder:
+  - the dialog opens there with `Dev 2026-12-09 2345.txt` and "Text (*.txt)"; saving writes the author's line and the text as shown;
+  - picking HTML in the type list changes the name to `.html`, and the file is a whole page with the line and the message;
+  - with text selected in the message, picking Markdown saves the line and only the selected lines;
+  - `typed.md` with Text picked is saved as `typed.md.txt`, as text;
+  - Esc in the dialog writes nothing.
+- Not tested: on the Linux VM (the filters and the extension typed) and on macOS; a file that can't be written.
 
 ### Verification
 Pending.

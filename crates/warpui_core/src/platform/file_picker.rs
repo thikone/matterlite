@@ -129,12 +129,40 @@ impl Default for FilePickerConfiguration {
     }
 }
 
+/// MatterLite (ReportedIssues.md CHAT-002): a file type the save picker offers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SaveFileType {
+    /// Its name in the picker's list ("HTML").
+    pub name: String,
+    /// Its file extensions without the dot, at least one; a file gets the first.
+    pub extensions: Vec<String>,
+}
+
+impl SaveFileType {
+    pub fn new(name: &str, extensions: &[&str]) -> Self {
+        Self {
+            name: name.to_owned(),
+            extensions: extensions
+                .iter()
+                .map(|&extension| extension.to_owned())
+                .collect(),
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct SaveFilePickerConfiguration {
     /// Pre-fill the editable filename editor with this.
     pub default_filename: Option<String>,
     /// Open the picker into this directory location to start.
     pub default_directory: Option<PathBuf>,
+    /// MatterLite (ReportedIssues.md CHAT-002): the file types to save as, the first one chosen
+    /// at the start; the saved path's extension tells which one was picked.
+    /// * Windows lists them in the picker and gives the file the picked type's extension.
+    /// * Linux shows them as file filters and asks again for a name without one of their
+    ///   extensions.
+    /// * macOS ignores them: the name is saved as typed.
+    pub file_types: Vec<SaveFileType>,
 }
 
 impl SaveFilePickerConfiguration {
@@ -149,6 +177,12 @@ impl SaveFilePickerConfiguration {
 
     pub fn with_default_directory(mut self, directory: PathBuf) -> Self {
         self.default_directory = Some(directory);
+        self
+    }
+
+    /// MatterLite: the file types to save as; see [`Self::file_types`].
+    pub fn with_file_types(mut self, file_types: Vec<SaveFileType>) -> Self {
+        self.file_types = file_types;
         self
     }
 }

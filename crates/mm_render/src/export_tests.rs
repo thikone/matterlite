@@ -151,6 +151,16 @@ fn styled_html_brings_borders_and_code_colours() {
 }
 
 #[test]
+fn a_page_wraps_a_fragment_for_a_file() {
+    // ReportedIssues.md CHAT-002 step 3: a saved .html file is a whole page
+    assert_eq!(
+        html_page("Q&A <1>", "<p>hi</p>"),
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta charset=\"utf-8\">\n\
+         <title>Q&amp;A &lt;1&gt;</title>\n</head>\n<body>\n<p>hi</p>\n</body>\n</html>\n"
+    );
+}
+
+#[test]
 fn a_message_is_written_as_markdown() {
     // ReportedIssues.md CHAT-002: Copy Markdown of a selection
     assert_eq!(

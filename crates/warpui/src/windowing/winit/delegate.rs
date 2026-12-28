@@ -403,6 +403,21 @@ impl platform::Delegate for AppDelegate {
                         file_dialog = file_dialog.set_location(default_directory);
                     }
 
+                    // MatterLite (ReportedIssues.md CHAT-002): the file types to save as. A
+                    // type without extensions is left out: the dialog can't take one.
+                    let file_types: Vec<(&str, Vec<&str>)> = config
+                        .file_types
+                        .iter()
+                        .filter(|file_type| !file_type.extensions.is_empty())
+                        .map(|file_type| {
+                            let extensions = file_type.extensions.iter().map(String::as_str);
+                            (file_type.name.as_str(), extensions.collect())
+                        })
+                        .collect();
+                    for (name, extensions) in &file_types {
+                        file_dialog = file_dialog.add_filter(name, extensions);
+                    }
+
                     let file_result = file_dialog.show_save_single_file().unwrap_or_else(|err| {
                         report_error!(
                             anyhow::Error::new(err).context("unable to show save file dialog")
