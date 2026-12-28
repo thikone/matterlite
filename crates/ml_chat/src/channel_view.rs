@@ -80,7 +80,7 @@ use ml_workspace::tooltips::{button_tooltip, esc_label, shortcut_tooltip, toolti
 use warpui::ui_components::button::ButtonTooltipPosition;
 
 use crate::post_menu::{
-    PickerAnchor, PostAction, PostMenu, PostMenuHost, PostMenuItem, SelectionMenu,
+    ButtonKeys, PickerAnchor, PostAction, PostMenu, PostMenuHost, PostMenuItem, SelectionMenu,
     SelectionMenuItem, ToolbarState, ToolbarStates, render_toolbar, shows_actions,
 };
 use crate::session::{Session, SessionEvent};
@@ -170,6 +170,9 @@ pub enum ChannelAction {
     /// Ctrl/Cmd+S in the chat: the selected messages, or the selected text of a message, to a
     /// file.
     Save,
+    /// The shortcut of a button of a message's toolbar: as a click on it, for the one selected
+    /// message, or without a selection for the message under the pointer.
+    MessageButton(MessageButton),
     /// A shortcut of a composer button: the chat's composer does what the button does.
     Composer(ComposerAction),
     Load(HoleKind),
@@ -357,6 +360,37 @@ pub(crate) fn init(app: &mut AppContext) {
             "Go to the first message of the segment at the top (Sense)",
             ChannelAction::JumpToSegment,
         ),
+        // a message's own buttons, for the selected message or the one under the pointer
+        unbound(
+            MESSAGE_REACT,
+            "Add a reaction to the selected message",
+            ChannelAction::MessageButton(MessageButton::React),
+        ),
+        unbound(
+            MESSAGE_REPLY,
+            "Reply in the thread of the selected message",
+            ChannelAction::MessageButton(MessageButton::Reply),
+        ),
+        unbound(
+            MESSAGE_MORE,
+            "More actions for the selected message",
+            ChannelAction::MessageButton(MessageButton::More),
+        ),
+        unbound(
+            MESSAGE_QUICK[0],
+            "React to the selected message with the first quick reaction",
+            ChannelAction::MessageButton(MessageButton::Quick(0)),
+        ),
+        unbound(
+            MESSAGE_QUICK[1],
+            "React to the selected message with the second quick reaction",
+            ChannelAction::MessageButton(MessageButton::Quick(1)),
+        ),
+        unbound(
+            MESSAGE_QUICK[2],
+            "React to the selected message with the third quick reaction",
+            ChannelAction::MessageButton(MessageButton::Quick(2)),
+        ),
         // the composer's buttons (ReportedIssues.md COMP-004); Ctrl/Cmd+U as in the webapp
         EditableBinding::new(
             crate::composer_view::NEW_TEXT_FILE,
@@ -396,6 +430,38 @@ pub(crate) fn init(app: &mut AppContext) {
 /// The chat's copy and save shortcuts (ReportedIssues.md CHAT-002, CHAT-004).
 pub(crate) const COPY: &str = "chat:copy";
 pub(crate) const SAVE: &str = "chat:save";
+/// The shortcuts of a message's own buttons (ReportedIssues.md UI-002, CHAT-004): they act on
+/// the one selected message, or without a selection on the message under the pointer.
+const MESSAGE_REACT: &str = "chat:message_react";
+const MESSAGE_REPLY: &str = "chat:message_reply";
+const MESSAGE_MORE: &str = "chat:message_more";
+const MESSAGE_QUICK: [&str; crate::post_menu::MAX_QUICK_REACTIONS] = [
+    "chat:message_quick_reaction_1",
+    "chat:message_quick_reaction_2",
+    "chat:message_quick_reaction_3",
+];
+
+/// A button of a message's toolbar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MessageButton {
+    React,
+    Reply,
+    More,
+    /// A quick reaction, by its place in the toolbar.
+    Quick(usize),
+}
+
+/// The keys of the message buttons' shortcuts as bound now.
+fn button_keys(app: &AppContext) -> ButtonKeys {
+    let label = |name| ml_workspace::keybindings::label(app, name);
+    ButtonKeys {
+        react: label(MESSAGE_REACT),
+        reply: label(MESSAGE_REPLY),
+        more: label(MESSAGE_MORE),
+        quick: MESSAGE_QUICK.map(label),
+    }
+}
+
 /// The names of the chat's button shortcuts (ReportedIssues.md UI-002).
 const TOGGLE_FOLLOW: &str = "chat:toggle_follow";
 const OPEN_THREAD_BESIDE: &str = "chat:open_thread_beside";
@@ -593,6 +659,9 @@ struct Shared {
     lookup: Rc<ChatLookup>,
     docs: Rc<RefCell<Docs>>,
     custom_emoji: Rc<CustomEmoji>,
+    /// The keys of the message buttons' shortcuts, read when the view renders, for the
+    /// buttons' tooltips.
+    button_keys: RefCell<ButtonKeys>,
     /// Hover states of the posts (kept across refreshes) and of the toolbar's buttons.
     hover: Rc<RefCell<HashMap<PostId, MouseStateHandle>>>,
     toolbar: Rc<ToolbarStates>,
@@ -951,6 +1020,7 @@ impl ChannelView {
                 dividers: dividers.clone(),
                 edit_buttons: edit_buttons.clone(),
                 selections: selections.clone(),
+                button_keys: RefCell::default(),
             }),
             title: String::new(),
             icon: None,
@@ -2213,6 +2283,7 @@ impl ChannelView {
             dividers: self.dividers.clone(),
             edit_buttons: self.edit_buttons.clone(),
             selections: self.selections.clone(),
+            button_keys: RefCell::default(),
         });
         self.load_if_near_an_end(ctx);
         if let Some(post) = self.pending_show.clone()
@@ -3425,6 +3496,7 @@ fn render_row_content(
                         &shared.toolbar,
                         &id,
                         ToolbarState {
+                            keys: shared.button_keys.borrow().clone(),
                             react: data.actions.emoji_picker,
                             reply: data.actions.reply && !state.thread,
                             menu_open,
@@ -3463,6 +3535,12 @@ fn render_row_content(
                 return row;
             }
             let keys = vec![(data.post.create_at, data.post.id.clone())];
+            // the one selected message: its buttons' shortcuts open its menu and picker here
+            let row = if state.selection.is_just(&keys) {
+                warpui::elements::SavePosition::new(row, &shared.posts.selected_position()).finish()
+            } else {
+                row
+            };
             selectable_row(row, keys, &state.selection)
         }
     }
@@ -4162,7 +4240,8 @@ fn add_reaction_chip(
         .or_default()
         .clone();
     let (text, muted) = (style.text, style.muted);
-    let tip = button_tooltip(appearance, "Add a reaction", None);
+    let keys = shared.button_keys.borrow().react.clone();
+    let tip = button_tooltip(appearance, "Add a reaction", keys);
     let chip = tooltip_button(state, tip, ButtonTooltipPosition::Above, move |over| {
         let (background, border, color) = if over {
             (fade(text, 0.1), fade(text, 0.3), text)
@@ -4319,6 +4398,7 @@ impl View for ChannelView {
         let style = Rc::new(row_style(appearance));
         let header = self.render_header(&style.chat, appearance, app);
         let shared = self.shared.clone();
+        *shared.button_keys.borrow_mut() = button_keys(app);
         let row_style = style.clone();
         let row_state = RowState {
             flash: self.flash.clone(),
@@ -4636,6 +4716,7 @@ impl TypedActionView for ChannelView {
             }
             ChannelAction::Copy => self.copy(ctx),
             ChannelAction::Save => self.save(ctx),
+            ChannelAction::MessageButton(button) => self.press_message_button(*button, ctx),
             ChannelAction::Composer(action) => {
                 let action = action.clone();
                 self.composer
@@ -5247,6 +5328,90 @@ impl ChannelView {
         if !copied && let Ok(keystroke) = Keystroke::parse("cmdorctrl-c") {
             self.handle_action(&ChannelAction::KeyToComposer(keystroke), ctx);
         }
+    }
+
+    /// The message a shortcut of a message's button acts on, as its row among the shown rows,
+    /// with whether its menu opens upwards (it is in the chat's lower half): the one selected
+    /// message, or without a selection the message under the pointer (user decision). None
+    /// with several selected, and none that isn't on screen or is being edited.
+    fn button_target(&self, ctx: &ViewContext<Self>) -> Option<(usize, bool)> {
+        let chat = self.chat()?;
+        let on_screen = chat.viewport.first..=chat.viewport.last;
+        let editing = self.editing.as_ref().map(|editing| &editing.post);
+        let selecting = !chat.selection.is_empty();
+        let hover = self.shared.hover.borrow();
+        let index = self
+            .shared
+            .rows
+            .iter()
+            .enumerate()
+            .position(|(index, row)| {
+                let RowData::Post(data) = row else {
+                    return false;
+                };
+                let id = &data.post.id;
+                if !on_screen.contains(&index) || editing == Some(id) {
+                    return false;
+                }
+                if selecting {
+                    chat.selection.is_just(&[(data.post.create_at, id.clone())])
+                } else {
+                    hover.get(id).is_some_and(|state| {
+                        state
+                            .lock()
+                            .is_ok_and(|state| state.is_mouse_over_element())
+                    })
+                }
+            })?;
+        // where the message is: its row when it is the selected one, else its shown toolbar
+        let place = if selecting {
+            self.posts.selected_position()
+        } else {
+            self.posts.more_position()
+        };
+        let up = match (
+            ctx.element_position_by_id(place),
+            ctx.element_position_by_id(self.posts.root_position()),
+        ) {
+            (Some(place), Some(root)) => place.center().y() > root.center().y(),
+            _ => false,
+        };
+        Some((index, up))
+    }
+
+    /// A shortcut of a message's button (ReportedIssues.md UI-002, CHAT-004): as a click on
+    /// the button, where the message shows it.
+    fn press_message_button(&mut self, button: MessageButton, ctx: &mut ViewContext<Self>) {
+        let Some((index, up)) = self.button_target(ctx) else {
+            return;
+        };
+        let Some(RowData::Post(data)) = self.shared.rows.get(index) else {
+            return;
+        };
+        if !data.actions.any() {
+            return;
+        }
+        let post = data.post.id.clone();
+        let action = match button {
+            MessageButton::React if data.actions.emoji_picker => PostAction::OpenPicker {
+                post,
+                anchor: PickerAnchor::Toolbar,
+                up,
+            },
+            MessageButton::Reply if data.actions.reply && self.root().is_none() => {
+                PostAction::Reply { post }
+            }
+            MessageButton::More => PostAction::OpenMenu { post, at: None, up },
+            MessageButton::Quick(place) => match data.quick_reactions.get(place) {
+                Some(emoji) => PostAction::ToggleReaction {
+                    post,
+                    emoji: emoji.clone(),
+                },
+                None => return,
+            },
+            MessageButton::React | MessageButton::Reply => return,
+        };
+        self.post_action(&action, ctx);
     }
 
     /// Ctrl/Cmd+S: the selected messages, or the selected text of a message, to a file, as

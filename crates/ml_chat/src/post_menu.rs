@@ -190,7 +190,14 @@ impl<A: Action + Clone> PostMenuHost<A> {
         (self.wrap)(PostAction::OpenMenu { post, at: None, up })
     }
 
-    fn more_position(&self) -> String {
+    /// The saved position of the one selected message's row (ReportedIssues.md CHAT-004): where
+    /// the shortcuts of a message's buttons open its menu and picker from.
+    pub fn selected_position(&self) -> String {
+        format!("{}:selected_post", self.prefix)
+    }
+
+    /// The saved position of the shown toolbar's More button.
+    pub fn more_position(&self) -> String {
         format!("{}:post_more", self.prefix)
     }
 
@@ -581,8 +588,21 @@ pub struct ToolbarStates {
 /// At most this many quick reactions (the webapp's three, one in a narrow panel).
 pub const MAX_QUICK_REACTIONS: usize = 3;
 
+/// The keys of the shortcuts of a message's buttons as bound now (ReportedIssues.md UI-002,
+/// CHAT-004), for the buttons' tooltips.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ButtonKeys {
+    pub react: Option<String>,
+    pub reply: Option<String>,
+    pub more: Option<String>,
+    /// The quick reactions', by their place in the toolbar.
+    pub quick: [Option<String>; MAX_QUICK_REACTIONS],
+}
+
 /// What the toolbar of a post shows.
 pub struct ToolbarState {
+    /// The buttons' shortcuts' keys.
+    pub keys: ButtonKeys,
     /// React (the emoji picker is on and I may react).
     pub react: bool,
     /// Reply (in a channel; a thread has its composer).
@@ -620,22 +640,28 @@ pub fn render_toolbar<A: Action + Clone>(
 ) -> Box<dyn Element> {
     let theme = appearance.theme();
     let color = theme.sub_text_color(theme.surface_1());
-    let tooltip = |label: &str| {
-        let tooltip = appearance
-            .ui_builder()
-            .tool_tip(label.to_owned())
-            .build()
-            .finish();
+    let tooltip = |label: &str, keys: &Option<String>| {
+        let tooltip = button_tooltip(appearance, label, keys.clone());
         move || tooltip
     };
+    let keys = toolbar.keys;
     let mut row = Flex::row()
         .with_spacing(2.)
         .with_cross_axis_alignment(CrossAxisAlignment::Center);
     let hover = theme.surface_3();
-    for ((name, image), state) in toolbar.quick.into_iter().zip(&states.quick) {
+    let quick = toolbar
+        .quick
+        .into_iter()
+        .zip(&states.quick)
+        .zip(&keys.quick);
+    for (((name, image), state), quick_keys) in quick {
         let post = post.clone();
         let wrap = host.wrap;
-        let tip = button_tooltip(appearance, &format!("React with :{name}:"), None);
+        let tip = button_tooltip(
+            appearance,
+            &format!("React with :{name}:"),
+            quick_keys.clone(),
+        );
         let emoji = name;
         let button = tooltip_button(
             state.clone(),
@@ -672,7 +698,7 @@ pub fn render_toolbar<A: Action + Clone>(
         );
         // Not over the open picker.
         if !toolbar.picker_open {
-            react = react.with_tooltip(tooltip("Add a reaction"));
+            react = react.with_tooltip(tooltip("Add a reaction", &keys.react));
         }
         let react = react
             .build()
@@ -689,7 +715,7 @@ pub fn render_toolbar<A: Action + Clone>(
         let wrap = host.wrap;
         let reply =
             icon_button_with_color(appearance, Icon::Reply, false, states.reply.clone(), color)
-                .with_tooltip(tooltip("Reply in the thread"))
+                .with_tooltip(tooltip("Reply in the thread", &keys.reply))
                 .build()
                 .on_click(move |ctx, _, _| {
                     ctx.dispatch_typed_action(wrap(PostAction::Reply { post: post.clone() }))
@@ -706,7 +732,7 @@ pub fn render_toolbar<A: Action + Clone>(
         states.more.clone(),
         color,
     )
-    .with_tooltip(tooltip("More actions"))
+    .with_tooltip(tooltip("More actions", &keys.more))
     .build()
     .on_click(move |ctx, _, _| {
         let action = host.open_below_more(ctx, post.clone());

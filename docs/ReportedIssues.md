@@ -1013,7 +1013,7 @@ Step 8, the Calendar, MapWrap and the image viewer:
 - Not tested: live in the app, and on the Linux VM.
 
 Left for later:
-- A message's own buttons (the post toolbar, quick reactions, the `+` chip) get their shortcuts with CHAT-004, for the selected message (step 3).
+- A message's own buttons (the post toolbar, quick reactions, the `+` chip) got their shortcuts with CHAT-004 step 4, for the selected message or the one under the pointer.
 - The file viewer's find bar has the delayed tooltips but no Regex and Case keys (step 4b).
 
 ### Verification
@@ -1063,7 +1063,7 @@ Pending.
 ## CHAT-004: Messages cannot be selected
 
 - Reported: 2026-12-24
-- Status: In progress
+- Status: Fixed
 
 ### Description
 Selecting messages should be possible. Clicking on a message with `Shift` key hold down selects all messages from the end up to and including the message. Clicking with `Ctrl` selects single message, click on another message with `Shift` then selects all messages from the last selected with `Ctrl` up to and including the message. Popup menu should be available with `Copy`, `Copy as HTML` and `Copy as MarkDown` as well as save to file in text, HTML or MarkDown.
@@ -1164,6 +1164,18 @@ Step 3, the alternative keys:
 - Tests: `an_alternative_key_is_read_as_its_main_key`, `the_alternatives_are_shortcuts_whose_keys_can_be_changed` (`crates/ml_workspace/src/alternative_keys_tests.rs`).
 - Tested live on Windows against the Entry test server: in the composer, Ctrl+Insert copies the selected text, Shift+Delete cuts it and Shift+Insert pastes it; with the chat having the keyboard, Shift+Insert pastes into the composer; with a message selected, Ctrl+Insert copies it under its author line; in the file view, Ctrl+Insert copies the selected code; the Shortcuts page lists the three with their keys, and recording Shift+Insert for one of them shows Shift+Insert (with the warning that Paste (alternative) has it).
 - Not tested: the other text fields (search bars, Settings, dialogs; they are the same editor); the file view while editing (cut and paste); on the Linux VM; on macOS, where the three have no keys.
+
+Step 4, the shortcuts of a message's own buttons (left from UI-002 step 3):
+- Six shortcuts in the Chat group, without keys by default (user decision), to be given keys on the Shortcuts page: Add a reaction (`chat:message_react`), Reply in the thread (`chat:message_reply`), More actions (`chat:message_more`) and the quick reactions by their place in the toolbar (`chat:message_quick_reaction_1` to `_3`). The `+` chip after a message's reactions does what Add a reaction does, so it shares that shortcut.
+- They act on the one selected message, or without a selection on the message under the pointer (user decision; `ChannelView::button_target` in `crates/ml_chat/src/channel_view.rs`). With several messages selected they do nothing, nor when the message isn't on screen or is being edited.
+- A shortcut does what a click on its button does (`press_message_button`), and only where the message has the button: Add a reaction where I may react and the picker is on, Reply in a channel (a thread has its composer), a quick reaction where the toolbar shows one at that place.
+  - The menu and the picker open at the message's toolbar, which a message shows while its menu or picker is open; upwards when the message is in the chat's lower half (the one selected message's row saves its position for that, `PostMenuHost::selected_position`).
+- The buttons' tooltips show the keys once the shortcuts have some (`ButtonKeys`, read when the view renders): the toolbar's buttons and the `+` chip.
+- With this, UI-002's "every clickable button can be given a keyboard shortcut" holds for a message's buttons too.
+- `docs/MatterLite.md` §10.4.
+- Tests: `a_messages_buttons_and_the_chats_copy_and_save_have_shortcuts` (`crates/ml_chat/src/settings_shortcuts_tests.rs`).
+- Tested live on Windows against the Entry test server, with keys given in `keybindings.yaml` for the test (Alt+R, Alt+Y, Alt+M, Alt+Q): with nothing selected, More actions opens the menu of the message under the pointer; with one message selected and the pointer over another, More actions and Add a reaction open the selected message's menu and picker at its toolbar; the first quick reaction's key adds my reaction to it and takes it away again; Reply in the thread opens its thread in the right panel; the More button's tooltip shows "More actions" with Alt+M.
+- Not tested: the second and third quick reactions; the `+` chip's tooltip; the keys with several messages selected (they should do nothing); the thread panel; on the Linux VM and on macOS.
 
 ### Verification
 Pending.

@@ -384,6 +384,39 @@ fn every_calendar_level_has_a_shortcut_week_on_ctrl_0() {
 }
 
 #[test]
+fn a_messages_buttons_and_the_chats_copy_and_save_have_shortcuts() {
+    // ReportedIssues.md CHAT-004: copy and save on their keys; a message's own buttons
+    // (UI-002) without keys, to be given some on the page
+    App::test((), |mut app| async move {
+        register_all(&mut app);
+        app.read(|ctx| {
+            let list = keybindings::shortcuts(ctx);
+            let find = |name: &str| {
+                list.iter()
+                    .find(|shortcut| shortcut.name == name)
+                    .unwrap_or_else(|| panic!("{name}"))
+                    .clone()
+            };
+            assert_eq!(find("chat:copy").default_keys, Some(keys("cmdorctrl-c")));
+            assert_eq!(find("chat:save").default_keys, Some(keys("cmdorctrl-s")));
+            for name in [
+                "chat:message_react",
+                "chat:message_reply",
+                "chat:message_more",
+                "chat:message_quick_reaction_1",
+                "chat:message_quick_reaction_2",
+                "chat:message_quick_reaction_3",
+            ] {
+                let shortcut = find(name);
+                assert_eq!(shortcut.group, group::CHAT, "{name}");
+                assert_eq!(shortcut.default_keys, None, "{name}");
+                assert!(shortcut.description.contains("selected message"), "{name}");
+            }
+        });
+    });
+}
+
+#[test]
 fn the_formatting_shortcuts_have_the_webapps_keys_and_reach_the_composer() {
     // ReportedIssues.md COMP-003 step 2
     App::test((), |mut app| async move {

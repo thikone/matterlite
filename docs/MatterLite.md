@@ -1158,6 +1158,9 @@ plus the chat palette `ChatColors` that comes with the active theme.
   A right-click acts on what is marked, as in a file manager: on one of several selected messages it opens their menu (Copy, Copy as HTML, Copy as Markdown, Save as…, with the keys at Copy and Save as…); on the one selected message its post menu, which shows the save key at Save as…; on a message that isn't selected the selection goes and that message's post menu opens.
   Each copied or saved message is under a line with its author ("System" for a system message) and its date and time, and over a line naming its attached files (`Transcript` in `ml_chat::message_copy`); "Messages not loaded" stands where selected messages aren't loaded.
   Every loaded message of the selection is taken, whether the rows hold it or not; Copy puts the text with the HTML beside it, as a copy of selected text does.
+  A message's own buttons have shortcuts (ReportedIssues.md UI-002, CHAT-004), without keys until they are given some on the Shortcuts page: Add a reaction (`chat:message_react`, also the `+` chip's), Reply in the thread (`chat:message_reply`), More actions (`chat:message_more`) and the three quick reactions (`chat:message_quick_reaction_1` to `_3`).
+  They act on the one selected message, or without a selection on the message under the pointer; with several selected, or when the message isn't on screen or is being edited, they do nothing.
+  The buttons' tooltips show the keys.
 - Threads: the right panel holds a second `ChannelView` (`ChatMode::Panel`) showing a
   `ChatKey::Thread`: root, "N replies", replies, a composer that replies; Reply, the reply
   count and "replied in a thread" open it; `Esc` or ✕ closes it; open thread and width are
