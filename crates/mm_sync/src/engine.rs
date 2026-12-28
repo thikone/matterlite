@@ -292,6 +292,28 @@ pub(crate) async fn run(
     engine.stop().await;
 }
 
+/// Waits for `future` while watching the commands: a shutdown (or the handle gone) ends the
+/// wait at once with `None`, dropping `future`. The other commands that come meanwhile are
+/// kept in `deferred`, in order, for when the engine can run them; typing notices, which are
+/// only worth sending at once, are dropped.
+async fn unless_shutdown<T>(
+    commands: &Receiver<Command>,
+    deferred: &mut Vec<Command>,
+    future: impl Future<Output = T>,
+) -> Option<T> {
+    tokio::pin!(future);
+    loop {
+        tokio::select! {
+            result = &mut future => return Some(result),
+            command = commands.recv() => match command {
+                Ok(Command::Shutdown) | Err(_) => return None,
+                Ok(Command::Typing { .. }) => {}
+                Ok(command) => deferred.push(command),
+            },
+        }
+    }
+}
+
 impl Engine {
     async fn emit(&self, event: Event) {
         let _ = self.events.send(event).await;
@@ -457,7 +479,7 @@ impl Engine {
             resumed = self.wait_for_resume(&output).await?;
         }
         if !resumed {
-            self.full_sync(&output, synced_through).await?;
+            self.full_sync(commands, &output, synced_through).await?;
             self.check_server_identity(diagnostic_id).await;
         }
         self.emit(Event::Ready { resumed }).await;
@@ -825,36 +847,14 @@ impl Engine {
     /// `GET /users/me` until it answers. 401: logged out.
     ///
     /// Commands that come meanwhile wait in [`Engine::deferred`] for the main loop (the UI
-    /// reads the hydrated store meanwhile); typing notices are dropped. A shutdown stops at
-    /// once, also during a request, leaving the commands in [`Engine::deferred`].
+    /// reads the hydrated store meanwhile); a shutdown stops at once, also during a request
+    /// ([`unless_shutdown`]).
     async fn check_token(&mut self, commands: &Receiver<Command>) -> Option<User> {
         let mut delay = Duration::from_secs(3);
-        let mut deferred = Vec::new();
-        let mut keep = |command: Command| {
-            if !matches!(command, Command::Typing { .. }) {
-                deferred.push(command);
-            }
-        };
         loop {
             let request = self.client.me();
-            tokio::pin!(request);
-            let result = loop {
-                tokio::select! {
-                    result = &mut request => break result,
-                    command = commands.recv() => match command {
-                        Ok(Command::Shutdown) | Err(_) => {
-                            self.deferred = deferred;
-                            return None;
-                        }
-                        Ok(command) => keep(command),
-                    },
-                }
-            };
-            match result {
-                Ok(me) => {
-                    self.deferred = deferred;
-                    return Some(me);
-                }
+            match unless_shutdown(commands, &mut self.deferred, request).await? {
+                Ok(me) => return Some(me),
                 Err(error) if error.is_session_expired() => {
                     self.emit(Event::LoggedOut).await;
                     return None;
@@ -865,23 +865,20 @@ impl Engine {
                         retry_in: delay,
                     }))
                     .await;
-                    let wait = sleep(delay);
-                    tokio::pin!(wait);
-                    loop {
-                        tokio::select! {
-                            _ = &mut wait => break,
-                            command = commands.recv() => match command {
-                                Ok(Command::Shutdown) | Err(_) => {
-                                    self.deferred = deferred;
-                                    return None;
-                                }
-                                Ok(command) => keep(command),
-                            },
-                        }
-                    }
+                    unless_shutdown(commands, &mut self.deferred, sleep(delay)).await?;
                     delay = (delay * 2).min(Duration::from_secs(60));
                 }
             }
+        }
+    }
+
+    /// Runs the commands that waited in [`Engine::deferred`], in the order they came.
+    async fn run_deferred(&mut self) {
+        for command in std::mem::take(&mut self.deferred) {
+            if self.stopping {
+                break;
+            }
+            self.on_command(command).await;
         }
     }
 
@@ -958,14 +955,20 @@ impl Engine {
     /// The P0 bootstrap and the catch-up of loaded timelines. WebSocket events that arrive
     /// meanwhile are dropped: the fetched data already contains them, and applying them on
     /// top would count new posts twice. The catch-up covers posts in that window.
+    ///
+    /// A bootstrap that fails is tried again every 5 s, for as long as it takes. Commands that
+    /// come during the bootstrap and between its attempts wait in [`Engine::deferred`]; a
+    /// shutdown stops at once ([`unless_shutdown`]), with `None`.
     async fn full_sync(
         &mut self,
+        commands: &Receiver<Command>,
         output: &Receiver<WsOutput>,
         synced_through: Option<i64>,
     ) -> Option<()> {
         let started = now_ms();
         loop {
-            match bootstrap::bootstrap(&self.client, &self.limiter, &self.store).await {
+            let attempt = bootstrap::bootstrap(&self.client, &self.limiter, &self.store);
+            match unless_shutdown(commands, &mut self.deferred, attempt).await? {
                 Ok(()) => break,
                 Err(error) if error.is_session_expired() => {
                     self.emit(Event::LoggedOut).await;
@@ -975,7 +978,8 @@ impl Engine {
                     log::warn!("bootstrap failed: {error}");
                     self.emit(Event::Error(format!("sync failed: {error}")))
                         .await;
-                    sleep(Duration::from_secs(5)).await;
+                    let wait = sleep(Duration::from_secs(5));
+                    unless_shutdown(commands, &mut self.deferred, wait).await?;
                 }
             }
         }
@@ -1048,13 +1052,8 @@ impl Engine {
         sweep.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut files_tick = interval_at(Instant::now() + FILES_EVERY, FILES_EVERY);
         files_tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
-        // What came before the server first answered, in order.
-        for command in std::mem::take(&mut self.deferred) {
-            if self.stopping {
-                break;
-            }
-            self.on_command(command).await;
-        }
+        // what came before the first sync was done
+        self.run_deferred().await;
         while !self.stopping {
             tokio::select! {
                 command = commands.recv() => match command {
@@ -1075,7 +1074,7 @@ impl Engine {
                         // connection's numbering starts over.
                         self.applied_seq = None;
                         let synced = self.synced_through();
-                        if self.full_sync(output, Some(synced)).await.is_none() {
+                        if self.full_sync(commands, output, Some(synced)).await.is_none() {
                             break;
                         }
                         self.emit(Event::Resynced).await;
@@ -1085,6 +1084,8 @@ impl Engine {
                         // sync still lacks.
                         self.plan_sweep();
                         self.plan_eager();
+                        // what came during the resync
+                        self.run_deferred().await;
                     }
                     Ok(other) => {
                         if !self.on_connection_output(other).await {

@@ -580,6 +580,10 @@ Startup (WebApp §6, "Recommended startup"):
 6. Start the **eager sync scheduler** (§8.5): people and emoji, recent posts of every
    channel, threads, attachments with text extraction (§8.6), then history backfill.
 
+Steps 2 and 3 are tried again until the server answers: the token check after 3 s, doubling up to 60 s, and a failed fetch of step 3 (the bootstrap) every 5 s.
+Commands that come meanwhile wait, in order, for the main loop; a shutdown ends the wait at once, also during a request (`unless_shutdown` in `mm_sync::engine`), so quitting or removing an account never waits for a server that doesn't answer.
+The same holds for the refetch after the server lost the session (`MissedEvents`).
+
 Optimistic send (WebApp §9.3): create pending post with
 `pending_post_id = "{user_id}:{now_ms}"`, insert into timeline, `POST /posts`; replace on
 response or on the matching `posted` event; mark failed on error with retry.

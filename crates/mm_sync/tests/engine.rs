@@ -1267,6 +1267,59 @@ async fn commands_before_the_first_contact_wait_and_a_shutdown_does_not() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_failing_bootstrap_keeps_commands_and_a_shutdown_stops_it() {
+    // The server knows me but fails the bootstrap. Found on macOS, where engines that ran out
+    // of file descriptors retried for ever and couldn't be stopped.
+    let failing = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/users/me/teams"))
+        .respond_with(ResponseTemplate::new(500))
+        .with_priority(1)
+        .mount(&failing)
+        .await;
+    let sync_failed = |event: &Event| matches!(event, Event::Error(message) if message.starts_with("sync failed"));
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&failing, dir.path(), false);
+    until(&engine, sync_failed).await;
+    // `shutdown` waits for the engine's thread: on a thread of its own, so a stuck engine
+    // fails the test instead of holding it
+    let (done, stopped) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        engine.shutdown();
+        let _ = done.send(());
+    });
+    assert!(
+        stopped.recv_timeout(Duration::from_secs(3)).is_ok(),
+        "the engine didn't stop while its bootstrap was failing"
+    );
+
+    // A bootstrap that fails once: what was sent meanwhile is done after it.
+    let server = server().await;
+    Mock::given(method("GET"))
+        .and(path("/api/v4/users/me/teams"))
+        .respond_with(ResponseTemplate::new(500))
+        .up_to_n_times(1)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = start(&server, dir.path(), false);
+    until(&engine, sync_failed).await;
+    let dev: ChannelId = dev_channel().into();
+    engine.send(Command::OpenChannel(dev.clone()));
+    let events = until(
+        &engine,
+        |event| matches!(event, Event::ChannelOpened { channel, .. } if *channel == dev),
+    )
+    .await;
+    assert!(
+        events.contains(&Event::Ready { resumed: false }),
+        "{events:#?}"
+    );
+    engine.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ui_state_set_while_the_server_is_unreachable_is_kept_at_shutdown() {
     // A known account whose server stops answering: the tabs changed meanwhile are saved
     // when the app quits before it answers again (M9 step 9).
