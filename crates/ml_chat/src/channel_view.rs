@@ -70,6 +70,9 @@ use crate::message::{
     CustomEmoji, MessageRenderer, OnClick, Palette, Target, emoji_image, fixed_width,
 };
 use crate::message_copy::{Copied, CopyFormat, CopySettings, SaveFormat, SavedMessage};
+use crate::message_selection::MessageSelection;
+use crate::modified_click::{Held, ModifiedClick};
+use crate::selected_row::SelectedRow;
 use crate::session::FileEvent;
 use crate::text_selection::{Picked, TextSelections};
 use ml_workspace::icon_button_with_color;
@@ -154,6 +157,12 @@ pub enum ChannelAction {
     /// A press on a message's text: a selection starts there, the other messages' go, and
     /// the chat takes the keyboard as with [`Self::Focus`].
     TextPressed(PostId),
+    /// A click with Ctrl/Cmd or Shift held on a row of messages (`keys`, oldest first): it is
+    /// selected, unselected, or the end of a range (ReportedIssues.md CHAT-004).
+    SelectMessages {
+        keys: Vec<Key>,
+        held: Held,
+    },
     /// Ctrl/Cmd+C in the chat: the selected text of a message, or the composer's.
     Copy,
     /// A shortcut of a composer button: the chat's composer does what the button does.
@@ -404,6 +413,9 @@ struct Chat {
     map_state: crate::map_wrap::MapState,
     /// The buttons at the top as last drawn: a viewport report that changes them redraws.
     top_jumps: TopJumps,
+    /// The chat's selected messages (ReportedIssues.md CHAT-004); they stay while another
+    /// chat is shown.
+    selection: MessageSelection,
 }
 
 /// The buttons at the top of the timeline, for the message at the top (beneath them).
@@ -487,6 +499,8 @@ enum RowData {
     Activity {
         text: String,
         time: String,
+        /// Its messages in the timeline, oldest first: they are selected together.
+        keys: Vec<Key>,
     },
     Hole {
         kind: HoleKind,
@@ -495,6 +509,9 @@ enum RowData {
         /// timeline), the posts a page is loaded after or before.
         above: Option<PostId>,
         below: Option<PostId>,
+        /// The two as their places in the timeline: a selection running over both has the
+        /// row's messages too (ReportedIssues.md CHAT-004).
+        gap: (Option<Key>, Option<Key>),
     },
     ReplyCount(usize),
     Divider(Box<topics::DividerData>),
@@ -607,6 +624,8 @@ struct RowState {
     name_editor: ViewHandle<EditorView>,
     /// The chat's topic focus: rows outside it are veiled.
     focus: Option<(Arc<mm_sense::ChatSense>, crate::outline::TopicFocus)>,
+    /// The chat's selected messages.
+    selection: MessageSelection,
 }
 
 /// A post being edited in place (the webapp's inline edit, `components/edit_post`).
@@ -1019,6 +1038,35 @@ impl ChannelView {
         self.key.as_ref().and_then(|key| self.chats.get(key))
     }
 
+    /// Unselects the shown chat's messages. Returns whether any were selected.
+    fn clear_selected_messages(&mut self) -> bool {
+        match self.key.clone().and_then(|key| self.chats.get_mut(&key)) {
+            Some(chat) if !chat.selection.is_empty() => {
+                chat.selection.clear();
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The newest message of the shown chat, where a Shift+click's range starts when no
+    /// message was Ctrl/Cmd+clicked.
+    fn newest_key(&self, ctx: &AppContext) -> Option<Key> {
+        let store = Session::as_ref(ctx).store()?.read().ok()?;
+        match self.key.as_ref()? {
+            ChatKey::Channel(channel) => store.timelines.get(channel)?.newest().cloned(),
+            ChatKey::Thread(root) => store
+                .threads
+                .get(root)
+                .and_then(|thread| thread.newest().cloned())
+                .or_else(|| {
+                    let root = store.posts.get(root)?;
+                    Some((root.create_at, root.id.clone()))
+                }),
+            ChatKey::File(_) => None,
+        }
+    }
+
     /// The thread on screen.
     fn root(&self) -> Option<&PostId> {
         match &self.key {
@@ -1331,6 +1379,7 @@ impl ChannelView {
                     map: None,
                     map_state: Default::default(),
                     top_jumps: TopJumps::default(),
+                    selection: MessageSelection::default(),
                 },
             );
         }
@@ -2759,15 +2808,15 @@ impl BuiltRows {
 }
 
 /// Each row's data for drawing, from the store (the work of a refresh).
-/// The newest loaded post above the hole row at `index` and the oldest below it, from the
-/// channel's timeline: the rows may start or end inside a stretch, or combine posts into an
-/// activity row.
-fn hole_bounds(
+/// The newest loaded post above the hole row at `index` and the oldest below it, by their
+/// places in the channel's timeline: the rows may start or end inside a stretch, or combine
+/// posts into an activity row.
+fn hole_keys(
     store: &Store,
     channel: Option<&ChannelId>,
     rows: &[Row],
     index: usize,
-) -> (Option<PostId>, Option<PostId>) {
+) -> (Option<Key>, Option<Key>) {
     let key = |row: &Row| match row {
         Row::Post { post, .. } => Some((post.create_at, post.id.clone())),
         Row::Activity {
@@ -2788,10 +2837,10 @@ fn hole_bounds(
                     .next()
                     .cloned(),
             };
-            (above.map(|key| key.1), below.map(|key| key.1))
+            (above, below)
         }
         // the hole at the end: newer posts not loaded
-        None => (timeline.newest().map(|key| key.1.clone()), None),
+        None => (timeline.newest().cloned(), None),
     }
 }
 
@@ -2849,7 +2898,9 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                 };
                 let before = rows[..index].iter().rev().find_map(time);
                 let after = rows[index + 1..].iter().find_map(time);
-                let (above, below) = hole_bounds(store, channel.as_ref(), rows, index);
+                let gap = hole_keys(store, channel.as_ref(), rows, index);
+                let above = gap.0.as_ref().map(|key| key.1.clone());
+                let below = gap.1.as_ref().map(|key| key.1.clone());
                 let created = channel
                     .as_ref()
                     .and_then(|channel| store.channels.get(channel))
@@ -2861,6 +2912,7 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                     label,
                     above,
                     below,
+                    gap,
                 }
             }
             Row::ReplyCount(count) => {
@@ -2879,12 +2931,16 @@ pub(crate) fn build_rows(store: &Store, rows: &[Row], params: &RowParams) -> Bui
                 RowData::Divider(Box::new(data))
             }
             Row::Activity {
-                text, create_at, ..
+                text,
+                create_at,
+                keys,
+                ..
             } => {
                 text.hash(&mut hasher);
                 RowData::Activity {
                     text: text.clone(),
                     time: clock.time(*create_at),
+                    keys: keys.clone(),
                 }
             }
             Row::Post {
@@ -3219,8 +3275,13 @@ fn render_row_content(
             style,
         ),
         RowData::Hole {
-            kind, label, below, ..
+            kind,
+            label,
+            below,
+            gap,
+            ..
         } => {
+            let selected = state.selection.covers_gap(gap.0.as_ref(), gap.1.as_ref());
             let action = match kind {
                 HoleKind::Older | HoleKind::Newer => Some(ChannelAction::Load(*kind)),
                 HoleKind::Gap => below.clone().map(ChannelAction::LoadGap),
@@ -3261,7 +3322,7 @@ fn render_row_content(
                 }),
                 ..Border::all(1.).with_border_color(fade(style.muted, 0.6))
             };
-            Container::new(
+            let hole = Container::new(
                 Container::new(row.finish())
                     .with_horizontal_padding(12.)
                     .with_vertical_padding(10.)
@@ -3272,9 +3333,15 @@ fn render_row_content(
             )
             .with_horizontal_padding(SIDE_PADDING)
             .with_vertical_padding(8.)
-            .finish()
+            .finish();
+            // a selection running over the messages not loaded has them too
+            if selected {
+                SelectedRow::new(hole).finish()
+            } else {
+                hole
+            }
         }
-        RowData::Activity { text, time } => {
+        RowData::Activity { text, time, keys } => {
             let doc = activity_doc(shared, text);
             let renderer = MessageRenderer {
                 leaves: None,
@@ -3286,11 +3353,12 @@ fn render_row_content(
             let gutter = Text::new_inline(time.clone(), style.font, style.size - 3.)
                 .with_color(fade(style.muted, 0.8))
                 .finish();
-            post_layout(
+            let row = post_layout(
                 Container::new(gutter).with_padding_top(2.).finish(),
                 renderer.render(&doc),
                 4.,
-            )
+            );
+            selectable_row(row, keys.clone(), &state.selection)
         }
         RowData::Post(data) => {
             let id = data.post.id.clone();
@@ -3313,7 +3381,7 @@ fn render_row_content(
             let has_actions = data.actions.any() && editing.is_none();
             let menu_id = id.clone();
             let posts = shared.posts;
-            Hoverable::new(mouse_state, |mouse| {
+            let row = Hoverable::new(mouse_state, |mouse| {
                 let highlighted =
                     has_actions && shows_actions(&id, mouse.is_hovered(), menu, picker);
                 let mut post =
@@ -3367,9 +3435,36 @@ fn render_row_content(
                     ctx.dispatch_typed_action(action);
                 }
             })
-            .finish()
+            .finish();
+            // in the message being edited, a click with Shift is the editor's
+            if editing.is_some() {
+                return row;
+            }
+            let keys = vec![(data.post.create_at, data.post.id.clone())];
+            selectable_row(row, keys, &state.selection)
         }
     }
+}
+
+/// A row of messages that a click with Ctrl/Cmd or Shift held selects (ReportedIssues.md
+/// CHAT-004), drawn selected when it is. `keys` are its messages, oldest first.
+fn selectable_row(
+    row: Box<dyn Element>,
+    keys: Vec<Key>,
+    selection: &MessageSelection,
+) -> Box<dyn Element> {
+    let row = if selection.has_row(&keys) {
+        SelectedRow::new(row).finish()
+    } else {
+        row
+    };
+    ModifiedClick::new(row, move |ctx, _, held| {
+        ctx.dispatch_typed_action(ChannelAction::SelectMessages {
+            keys: keys.clone(),
+            held,
+        });
+    })
+    .finish()
 }
 
 /// The gutter (avatar or time) and the content of a post-like row.
@@ -4183,6 +4278,7 @@ impl View for ChannelView {
             naming: self.naming.clone(),
             name_editor: self.name_editor.clone(),
             focus: self.focus_state(app),
+            selection: chat.selection.clone(),
         };
         let list = TimelineList::new(chat.list.clone(), move |index, app| {
             render_row(
@@ -4447,6 +4543,23 @@ impl TypedActionView for ChannelView {
             }
             ChannelAction::TextPressed(post) => {
                 self.selections.begin(post);
+                self.clear_selected_messages();
+                self.focus_timeline = true;
+                ctx.focus_self();
+                ctx.notify();
+            }
+            ChannelAction::SelectMessages { keys, held } => {
+                let newest = self.newest_key(ctx);
+                if let Some(chat) = self.key.clone().and_then(|key| self.chats.get_mut(&key)) {
+                    match (held.one, held.range) {
+                        (true, false) => chat.selection.toggle(keys),
+                        (false, true) => chat.selection.select_range(keys, newest.as_ref()),
+                        (true, true) => chat.selection.add_range(keys, newest.as_ref()),
+                        (false, false) => {}
+                    }
+                }
+                // selected text and selected messages don't go together
+                self.selections.clear();
                 self.focus_timeline = true;
                 ctx.focus_self();
                 ctx.notify();
@@ -4476,6 +4589,13 @@ impl TypedActionView for ChannelView {
                 self.menu = None;
                 self.topic_menu = None;
                 self.close_picker(false, ctx);
+                ctx.notify();
+            }
+            // then `Esc` only takes the selected messages away
+            ChannelAction::MarkRead
+                if self.chat().is_some_and(|chat| !chat.selection.is_empty()) =>
+            {
+                self.clear_selected_messages();
                 ctx.notify();
             }
             // The right panel closes; a channel is marked read.
@@ -4525,7 +4645,11 @@ impl TypedActionView for ChannelView {
                 }
             }
             ChannelAction::ClearFilter => ctx.emit(ChannelEvent::ClearFilter),
+            // a plain click in the chat takes the selected messages away
             ChannelAction::Focus => {
+                if self.clear_selected_messages() {
+                    ctx.notify();
+                }
                 self.focus_timeline = true;
                 ctx.focus_self();
             }

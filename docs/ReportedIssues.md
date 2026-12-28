@@ -43,7 +43,11 @@ The issues are fixed one at a time, each in its own commit, the small ones first
     1. Dragging to select text in a message, Ctrl+C, the post menu's Copy text as shown (the selection or the whole message) and Select all.
     2. Copy HTML and Copy Markdown; Ctrl+C puts the HTML beside the text.
     3. Save as… with the format chosen in the save dialog.
-14. CHAT-004, which reuses CHAT-002's copy and save formats; with it, the shortcuts of a message's own buttons (UI-002 step 3).
+14. CHAT-004, which reuses CHAT-002's copy and save formats, in four steps (user decision):
+    1. Selecting messages: Ctrl+click, Shift+click, how they look, what clears them, "not loaded" rows.
+    2. Copying and saving them: the menu, the three formats with each message's author and time, Ctrl+C and Ctrl+S.
+    3. The alternative keys Ctrl+Insert, Shift+Insert and Shift+Delete, wherever their main shortcuts work.
+    4. The shortcuts of a message's own buttons (UI-002 step 3).
 
 # Issues list
 
@@ -1059,7 +1063,7 @@ Pending.
 ## CHAT-004: Messages cannot be selected
 
 - Reported: 2026-12-24
-- Status: Open
+- Status: In progress
 
 ### Description
 Selecting messages should be possible. Clicking on a message with `Shift` key hold down selects all messages from the end up to and including the message. Clicking with `Ctrl` selects single message, click on another message with `Shift` then selects all messages from the last selected with `Ctrl` up to and including the message. Popup menu should be available with `Copy`, `Copy as HTML` and `Copy as MarkDown` as well as save to file in text, HTML or MarkDown.
@@ -1105,7 +1109,27 @@ Selecting messages should be possible. Clicking on a message with `Shift` key ho
 None.
 
 ### Resolution
-Pending.
+Built in four steps (user decision; see the plan).
+
+Step 1, selecting messages:
+- Ctrl+click (Cmd+click on macOS, where Ctrl+click is a right-click) selects a message, or unselects a selected one; Shift+click selects from the last Ctrl+clicked message, or from the newest one, to the clicked one.
+- The selection works as a file manager's (user decision): Shift+click makes the selection exactly that range, and another Shift+click reshapes it from the same message; Ctrl+click afterwards adds or removes single messages; Ctrl+Shift+click adds a range to what is selected.
+- `MessageSelection` (`crates/ml_chat/src/message_selection.rs`) keeps a range by its two ends in the timeline (`mm_store::Key`, a post's time and id), not by its messages, beside the single messages added outside the ranges and removed inside them.
+  - So what lies in a range is selected whether it is loaded or not: a "not loaded" row is selected when a range runs over the loaded messages on both its sides (`covers_gap`), and the messages it loads are selected as they come.
+  - Each chat of a view has its own (`Chat::selection` in `crates/ml_chat/src/channel_view.rs`), so switching tabs keeps it.
+- With Ctrl/Cmd or Shift held, a click anywhere on a message only selects (user decision): `ModifiedClick` (`crates/ml_chat/src/modified_click.rs`) wraps the row and takes such a press and its release before anything inside sees them, so links don't open, files and images don't, and no text selection starts.
+  - It takes the click only where nothing is drawn over the row (a menu), as `Hoverable` tells it.
+  - The message being edited isn't wrapped: there Shift+click is the editor's.
+- System messages are selected like any other (user decision); those shown combined in one row are selected and unselected together (`Row::Activity::keys`), and a range from or to such a row takes all of it.
+- A selected row has the colour that marks selected text as a light background, and a solid bar of it along its left edge (user decision; `SelectedRow` in `crates/ml_chat/src/selected_row.rs`); a selected "not loaded" row has the same.
+- Clearing (user decision): a plain click in the chat (`ChannelAction::Focus`) and a press on a message's text (`TextPressed`, the start of a drag across it) take the selection away; a click on a link, an image, a file card, a reaction or a toolbar button does what it always does and leaves it, as typing in the composer does.
+- Esc with messages selected only takes the selection away (after a text selection and an open menu, which go first); the next Esc marks the chat read, or closes the thread panel.
+- Selecting messages takes a message's text selection away, and the other way round.
+- Not in this step: a right-click still opens the clicked message's post menu; copying and saving the selected messages come with step 2.
+- `docs/MatterLite.md` §10.4.
+- Tests: `ctrl_click_selects_and_unselects_one_message`, `shift_click_selects_from_the_last_ctrl_clicked_message`, `without_a_ctrl_clicked_message_the_range_starts_at_the_newest`, `ctrl_shift_click_adds_a_range`, `a_range_selects_what_is_not_loaded_in_it`, `combined_system_messages_are_selected_together`, `unselecting_the_only_message_of_a_range_leaves_nothing_selected` (`crates/ml_chat/src/message_selection_tests.rs`).
+- Tested live on Windows against the Entry test server: Ctrl+click on two messages (one on its mention) marks both; Shift+click on a later message makes the selection the range from the last Ctrl+clicked one, the system row between included, and drops the other; Ctrl+click on a file card selects its message and opens no file; the selection is there after showing another tab and coming back; Esc, a plain click on empty space and a drag over a message's text each take it away, the drag selecting its text.
+- Not tested: a "not loaded" row inside a range and the messages it loads, live (the unit test covers the rule); the thread panel; Ctrl+Shift+click and Ctrl+click on a combined system row, live; Cmd+click on macOS; on the Linux VM.
 
 ### Verification
 Pending.

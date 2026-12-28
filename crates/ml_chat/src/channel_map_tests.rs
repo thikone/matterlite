@@ -126,10 +126,10 @@ fn a_hole_knows_the_loaded_posts_on_both_sides() {
         .collect();
     assert_eq!(holes.len(), 2);
     let bounds = |index| {
-        let (above, below) = super::super::hole_bounds(&store, Some(&"c".into()), &rows, index);
+        let (above, below) = super::super::hole_keys(&store, Some(&"c".into()), &rows, index);
         (
-            above.map(|id| id.to_string()),
-            below.map(|id| id.to_string()),
+            above.map(|key| key.1.to_string()),
+            below.map(|key| key.1.to_string()),
         )
     };
     assert_eq!(bounds(holes[0]), (None, Some("a".to_owned())));

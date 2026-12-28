@@ -1147,6 +1147,13 @@ plus the chat palette `ChatColors` that comes with the active theme.
   - Copied HTML (`chats.copy.html_style`): plain tags (the default), or tags with light styles of their own: table borders, a bar beside quotes, a background behind code.
   - Channels and people in copied HTML (`chats.copy.html_links`): as their text (the default), or as links with the webapp's addresses: a `~channel` to `{site}/{team}/channels/{name}`, an `@mention` of a person to the direct chat `{site}/{team}/messages/@{username}`; `@channel`, `@all`, `@here` and hashtags have no address and stay text.
   - Copied Markdown of a whole message (`chats.copy.markdown`): as its author typed it (the default), or written again from what is shown; a selected part, and a system message, which nobody typed, are always written again.
+- Selecting messages (ReportedIssues.md CHAT-004), as a file manager selects: Ctrl+click (Cmd+click on macOS) selects a message or unselects a selected one; Shift+click makes the selection the range from the last Ctrl+clicked message, or from the newest one, to the clicked one; Ctrl+Shift+click adds such a range.
+  With Ctrl/Cmd or Shift held, a click anywhere on a message only selects: its links don't open, its files and images don't, and no text selection starts (`ml_chat::modified_click`); the message being edited keeps such clicks for its editor.
+  System messages are selected like any other, those shown combined in one row together.
+  A selected row has the selection colour as a light background and a bar of it along its left edge (`ml_chat::selected_row`).
+  The selection is kept per chat (`MessageSelection` in `ml_chat::message_selection`), so it stays while another chat is shown; a range is kept by its two ends in the timeline, so a "not loaded" row inside it is selected and the messages it loads are.
+  A plain click in the chat, a press on a message's text and Esc take it away (Esc then does nothing else: the next one marks the chat read); clicks on a message's links, cards and buttons, and typing in the composer, leave it.
+  Selected text and selected messages don't go together: each takes the other away.
 - Threads: the right panel holds a second `ChannelView` (`ChatMode::Panel`) showing a
   `ChatKey::Thread`: root, "N replies", replies, a composer that replies; Reply, the reply
   count and "replied in a thread" open it; `Esc` or ✕ closes it; open thread and width are

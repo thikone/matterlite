@@ -31,6 +31,9 @@ pub enum Row {
         first: PostId,
         create_at: i64,
         text: String,
+        /// Its messages in the timeline, oldest first (ReportedIssues.md CHAT-004: they are
+        /// selected together).
+        keys: Vec<mm_store::Key>,
     },
     Hole(HoleKind),
     /// In a thread, between the root post and the replies: "3 replies".
@@ -347,11 +350,19 @@ pub fn rows_in(
                     pending,
                 }
             }
-            TimelineItem::UserActivity(posts) => Row::Activity {
-                first: posts[0].id.clone(),
-                create_at: posts[0].create_at,
-                text: activity_markdown(&posts, my_username),
-            },
+            TimelineItem::UserActivity(posts) => {
+                let mut keys: Vec<mm_store::Key> = posts
+                    .iter()
+                    .map(|post| (post.create_at, post.id.clone()))
+                    .collect();
+                keys.sort();
+                Row::Activity {
+                    first: posts[0].id.clone(),
+                    create_at: posts[0].create_at,
+                    text: activity_markdown(&posts, my_username),
+                    keys,
+                }
+            }
             TimelineItem::Hole(index) => Row::Hole(hole_kind(
                 index,
                 timeline.hole_count(),
