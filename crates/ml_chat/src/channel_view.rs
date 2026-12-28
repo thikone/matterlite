@@ -37,6 +37,7 @@ use warp_core::ui::icons::Icon;
 use warpui::assets::asset_cache::AssetSource;
 use warpui::color::ColorU;
 use warpui::elements::ChildView;
+use warpui::elements::SelectableArea;
 use warpui::elements::{
     Align, Border, ConstrainedBox, Container, CornerRadius, CrossAxisAlignment,
     DispatchEventResult, Empty, EventHandler, Expanded, Flex, Highlight, HighlightedRange,
@@ -44,7 +45,6 @@ use warpui::elements::{
     PartialClickableElement as _, Radius, Rect, ScrollStateHandle, Scrollable,
     ScrollableElement as _, Shrinkable, Stack, Text, Wrap,
 };
-use warpui::elements::{SelectableArea, SelectionHandle};
 use warpui::fonts::{FamilyId, Properties, Weight};
 use warpui::image_cache::CacheOption;
 use warpui::keymap::{EditableBinding, FixedBinding, Keystroke};
@@ -71,6 +71,7 @@ use crate::message::{
 };
 use crate::message_copy::{Copied, CopyFormat, CopySettings};
 use crate::session::FileEvent;
+use crate::text_selection::{Picked, TextSelections};
 use ml_workspace::icon_button_with_color;
 use ml_workspace::tooltips::{button_tooltip, esc_label, shortcut_tooltip, tooltip_button};
 use warpui::ui_components::button::ButtonTooltipPosition;
@@ -150,6 +151,9 @@ pub enum ChannelAction {
         post: PostId,
         ranges: Vec<mm_render::Selected>,
     },
+    /// A press on a message's text: a selection starts there, the other messages' go, and
+    /// the chat takes the keyboard as with [`Self::Focus`].
+    TextPressed(PostId),
     /// Ctrl/Cmd+C in the chat: the selected text of a message, or the composer's.
     Copy,
     /// A shortcut of a composer button: the chat's composer does what the button does.
@@ -574,91 +578,6 @@ struct Shared {
     edit_buttons: Rc<[MouseStateHandle; 2]>,
     /// The messages' text selections.
     selections: Rc<TextSelections>,
-}
-
-/// What is selected of a message's text (ReportedIssues.md CHAT-002).
-#[derive(Clone, Debug, PartialEq)]
-enum Picked {
-    /// All of it (the menu's Select all).
-    Whole,
-    /// Characters of its document's leaves (a drag).
-    Part(Vec<mm_render::Selected>),
-}
-
-/// The text selections of a chat's messages (ReportedIssues.md CHAT-002): the state of each
-/// drawn message's `SelectableArea`, and the one message with selected text. A drag selects in
-/// one message, and a new selection takes the place of another message's.
-#[derive(Default)]
-struct TextSelections {
-    areas: RefCell<HashMap<PostId, SelectionHandle>>,
-    selected: RefCell<Option<(PostId, Picked)>>,
-}
-
-impl TextSelections {
-    /// The state of a message's area.
-    fn area(&self, post: &PostId) -> SelectionHandle {
-        self.areas
-            .borrow_mut()
-            .entry(post.clone())
-            .or_default()
-            .clone()
-    }
-
-    /// Whether `post` is the message with selected text.
-    fn is_selected(&self, post: &PostId) -> bool {
-        self.selected
-            .borrow()
-            .as_ref()
-            .is_some_and(|(selected, _)| selected == post)
-    }
-
-    /// What is selected of `post`, if it is the message with selected text.
-    fn picked(&self, post: &PostId) -> Option<Picked> {
-        self.selected
-            .borrow()
-            .as_ref()
-            .filter(|(selected, _)| selected == post)
-            .map(|(_, picked)| picked.clone())
-    }
-
-    /// The message with selected text.
-    fn post(&self) -> Option<PostId> {
-        self.selected
-            .borrow()
-            .as_ref()
-            .map(|(post, _)| post.clone())
-    }
-
-    /// `post` has `picked` selected; the other messages' selections go, also in the areas
-    /// scrolled out of view, which don't see the click that would clear them.
-    fn select(&self, post: &PostId, picked: Picked) {
-        for (other, area) in self.areas.borrow().iter() {
-            if other != post {
-                area.clear();
-            }
-        }
-        if picked == Picked::Whole {
-            self.area(post).select_all();
-        }
-        *self.selected.borrow_mut() = Some((post.clone(), picked));
-    }
-
-    /// No message has selected text.
-    fn clear(&self) {
-        for area in self.areas.borrow().values() {
-            area.clear();
-        }
-        *self.selected.borrow_mut() = None;
-    }
-
-    /// The areas of messages no longer shown go, and the selection in one of them.
-    fn retain(&self, shown: impl Fn(&PostId) -> bool) {
-        self.areas.borrow_mut().retain(|post, _| shown(post));
-        let mut selected = self.selected.borrow_mut();
-        if selected.as_ref().is_some_and(|(post, _)| !shown(post)) {
-            *selected = None;
-        }
-    }
 }
 
 impl Shared {
@@ -3800,12 +3719,14 @@ fn selectable_message(
         message,
     )
     .finish();
-    // the area takes the click, which the chat's own handler then doesn't see: the chat still
-    // gets the keyboard (for Ctrl+C)
+    // the area takes the press, which neither the chat's own handler nor the other messages'
+    // areas then see: the view clears their selections and gives the chat the keyboard (for
+    // Ctrl+C)
+    let id = post.clone();
     EventHandler::new(area)
         .with_always_handle()
-        .on_left_mouse_down(|ctx, _, _| {
-            ctx.dispatch_typed_action(ChannelAction::Focus);
+        .on_left_mouse_down(move |ctx, _, _| {
+            ctx.dispatch_typed_action(ChannelAction::TextPressed(id.clone()));
             DispatchEventResult::PropagateToParent
         })
         .finish()
@@ -4513,11 +4434,19 @@ impl TypedActionView for ChannelView {
             ChannelAction::EditFormatting(action) => self.on_edit_formatting(*action, ctx),
             ChannelAction::EditEmoji => self.open_message_picker(true, ctx),
             ChannelAction::TextSelected { post, ranges } => {
-                if !ranges.is_empty() {
+                if ranges.is_empty() {
+                    // the area cleared itself; clearing it again would end the drag its press
+                    // has started
+                    self.selections.deselect(post);
+                } else {
                     self.selections.select(post, Picked::Part(ranges.clone()));
-                } else if self.selections.is_selected(post) {
-                    self.selections.clear();
                 }
+                ctx.notify();
+            }
+            ChannelAction::TextPressed(post) => {
+                self.selections.begin(post);
+                self.focus_timeline = true;
+                ctx.focus_self();
                 ctx.notify();
             }
             ChannelAction::Copy => self.copy(ctx),

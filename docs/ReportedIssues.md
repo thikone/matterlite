@@ -351,6 +351,14 @@ Step 1, selecting and copying the text as shown:
 - Tested live on Windows against the Entry test server: a drag in a message highlights its text and stops at the message's end when it goes on into the next one; a drag from a heading into a table highlights the headings, the text with its emoji, the quote, the lists and the cells; a right-click keeps the selection and opens the menu with Select all, which highlights the whole message; Esc takes the selection away.
 - Not tested: what lands on the clipboard (Ctrl+C and Copy text), live: the clipboard held files of the user's at the time, which a copy would have replaced; a double and a triple click; a selection ending in a code block; on the Linux VM.
 
+Follow-up to step 1 (reported 2026-12-28): one message's selection stayed while another's was being marked.
+- A `SelectableArea` tells the view what is selected only when the button is let go, and the pressed message's area takes the press, so the other messages' areas don't see it and keep their selections; the view cleared them only at the drag's end.
+- A press on a message's text now tells the view at once (`ChannelAction::TextPressed`, from `selectable_message`), which clears the other messages' selections (`TextSelections::begin`).
+- A press in the message that has the selection no longer clears that message's own area a second time (`TextSelections::deselect`): the area had cleared itself and started the new drag, which the second clearing ended, so a new drag in the same message selected nothing.
+- `Picked` and `TextSelections` moved from `channel_view.rs` to `crates/ml_chat/src/text_selection.rs`.
+- Test: `a_press_in_a_message_takes_the_other_messages_selections_away` (`crates/ml_chat/src/text_selection_tests.rs`).
+- Tested live on Windows against the Entry test server, with the window captured while the button was held: with text selected in one message, a drag in the next one shows only its own selection; a new drag in the message that has the selection selects the new text.
+
 Step 2, copying as HTML and as Markdown:
 - The post menu has Copy HTML and Copy Markdown after Copy text; each takes the selected part of the message, or all of it (`Copied` in `crates/ml_chat/src/message_copy.rs`, built by `ChannelView::copied`).
 - What each copy puts on the clipboard (user decision; `CopyFormat`):

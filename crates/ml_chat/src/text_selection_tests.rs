@@ -52,3 +52,38 @@ fn an_image_is_selected_from_before_its_middle_to_after_it() {
     // a selection ending above it
     assert!(!covers(bounds, point(10., 60.), point(300., 90.)));
 }
+
+#[test]
+fn a_press_in_a_message_takes_the_other_messages_selections_away() {
+    // ReportedIssues.md CHAT-002: the selection of one message stayed while another's was marked
+    use warpui::elements::SelectionBound;
+
+    let (first, second) = (PostId::new("first"), PostId::new("second"));
+    let selections = TextSelections::default();
+    let ranges = vec![Selected {
+        leaf: 0,
+        chars: 2..5,
+    }];
+    selections
+        .area(&first)
+        .start_selection_outside(SelectionBound::TopLeft, SelectionType::Simple);
+    selections.select(&first, Picked::Part(ranges.clone()));
+    assert_eq!(selections.post(), Some(first.clone()));
+
+    // the press starts a drag in the second message's area, which the areas' own states keep
+    selections
+        .area(&second)
+        .start_selection_outside(SelectionBound::TopLeft, SelectionType::Simple);
+    selections.begin(&second);
+    assert_eq!(selections.post(), None);
+    assert!(!selections.area(&first).is_selecting());
+    assert!(selections.area(&second).is_selecting());
+
+    // a press in the message that has the selection: its area cleared itself and goes on
+    selections.select(&second, Picked::Part(ranges));
+    selections.begin(&second);
+    assert_eq!(selections.post(), Some(second.clone()));
+    selections.deselect(&second);
+    assert_eq!(selections.post(), None);
+    assert!(selections.area(&second).is_selecting());
+}

@@ -10,19 +10,130 @@
 //! the characters themselves. [`decode`] reads the records back from the area's string;
 //! `MessageDoc::slice` cuts the document down to them.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ops::Range;
 
+use mm_model::PostId;
 use mm_render::Selected;
 use pathfinder_geometry::rect::RectF;
 use pathfinder_geometry::vector::Vector2F;
 use warpui::elements::{
     AfterLayoutContext, AppContext, Element, EventContext, Fill, LayoutContext, PaintContext,
     Point, SELECTED_HIGHLIGHT_COLOR, SelectableElement, Selection, SelectionFragment,
-    SizeConstraint, SmartSelectFn, Text,
+    SelectionHandle, SizeConstraint, SmartSelectFn, Text,
 };
 use warpui::event::DispatchedEvent;
 use warpui::text::word_boundaries::WordBoundariesPolicy;
 use warpui::text::{IsRect, SelectionDirection, SelectionType};
+
+/// What is selected of a message's text (ReportedIssues.md CHAT-002).
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum Picked {
+    /// All of it (the menu's Select all).
+    Whole,
+    /// Characters of its document's leaves (a drag).
+    Part(Vec<Selected>),
+}
+
+/// The text selections of a chat's messages (ReportedIssues.md CHAT-002): the state of each
+/// drawn message's `SelectableArea`, and the one message with selected text. A drag selects in
+/// one message, and a new selection takes the place of another message's.
+#[derive(Default)]
+pub(crate) struct TextSelections {
+    areas: RefCell<HashMap<PostId, SelectionHandle>>,
+    selected: RefCell<Option<(PostId, Picked)>>,
+}
+
+impl TextSelections {
+    /// The state of a message's area.
+    pub(crate) fn area(&self, post: &PostId) -> SelectionHandle {
+        self.areas
+            .borrow_mut()
+            .entry(post.clone())
+            .or_default()
+            .clone()
+    }
+
+    /// Whether `post` is the message with selected text.
+    pub(crate) fn is_selected(&self, post: &PostId) -> bool {
+        self.selected
+            .borrow()
+            .as_ref()
+            .is_some_and(|(selected, _)| selected == post)
+    }
+
+    /// What is selected of `post`, if it is the message with selected text.
+    pub(crate) fn picked(&self, post: &PostId) -> Option<Picked> {
+        self.selected
+            .borrow()
+            .as_ref()
+            .filter(|(selected, _)| selected == post)
+            .map(|(_, picked)| picked.clone())
+    }
+
+    /// The message with selected text.
+    pub(crate) fn post(&self) -> Option<PostId> {
+        self.selected
+            .borrow()
+            .as_ref()
+            .map(|(post, _)| post.clone())
+    }
+
+    /// `post` has `picked` selected; the other messages' selections go, also in the areas
+    /// scrolled out of view, which don't see the click that would clear them.
+    pub(crate) fn select(&self, post: &PostId, picked: Picked) {
+        for (other, area) in self.areas.borrow().iter() {
+            if other != post {
+                area.clear();
+            }
+        }
+        if picked == Picked::Whole {
+            self.area(post).select_all();
+        }
+        *self.selected.borrow_mut() = Some((post.clone(), picked));
+    }
+
+    /// A press in `post`'s text starts a selection there: the other messages' selections go at
+    /// once, not only when the drag has selected something (the areas don't all hear the press:
+    /// the pressed one takes it).
+    pub(crate) fn begin(&self, post: &PostId) {
+        for (other, area) in self.areas.borrow().iter() {
+            if other != post {
+                area.clear();
+            }
+        }
+        let mut selected = self.selected.borrow_mut();
+        if selected.as_ref().is_some_and(|(other, _)| other != post) {
+            *selected = None;
+        }
+    }
+
+    /// `post`'s own area has nothing selected any more (a press cleared it).
+    pub(crate) fn deselect(&self, post: &PostId) {
+        let mut selected = self.selected.borrow_mut();
+        if selected.as_ref().is_some_and(|(other, _)| other == post) {
+            *selected = None;
+        }
+    }
+
+    /// No message has selected text.
+    pub(crate) fn clear(&self) {
+        for area in self.areas.borrow().values() {
+            area.clear();
+        }
+        *self.selected.borrow_mut() = None;
+    }
+
+    /// The areas of messages no longer shown go, and the selection in one of them.
+    pub(crate) fn retain(&self, shown: impl Fn(&PostId) -> bool) {
+        self.areas.borrow_mut().retain(|post, _| shown(post));
+        let mut selected = self.selected.borrow_mut();
+        if selected.as_ref().is_some_and(|(post, _)| !shown(post)) {
+            *selected = None;
+        }
+    }
+}
 
 /// A record starts and ends with these, which no text has.
 const START: char = '\u{1}';
