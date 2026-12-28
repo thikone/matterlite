@@ -3,6 +3,7 @@
 //! MatterLite's Warp-style window shell (MatterLite.md §10.2): chat tab bar, tool panel with a
 //! toolbelt, tab content and right panel. Panes are placeholders until the features land.
 
+mod alternative_keys;
 mod buttons;
 mod drop_target;
 pub mod keybindings;

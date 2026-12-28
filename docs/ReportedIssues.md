@@ -1153,6 +1153,18 @@ Step 2, copying and saving the selected messages:
 - Open: a message that is only a message attachment (a bot's card, `props.attachments`) gives just its author line: the card's text isn't part of the message's document.
 - Not tested: a selection over messages not loaded, live (the unit test covers the line); the thread panel; a right-click on a selected system row; Copy as HTML, live (the unit test covers it); on the Linux VM and on macOS.
 
+Step 3, the alternative keys:
+- "Copy (alternative)", "Paste (alternative)" and "Cut (alternative)" are entries of the Shortcuts page, under Text editing (`edit:copy_alternative`, `edit:paste_alternative`, `edit:cut_alternative`), on Ctrl+Insert, Shift+Insert and Shift+Delete on Windows and Linux and without keys on macOS; their keys can be changed or cleared there like any shortcut's.
+- An alternative key is read as its main key (user decision; this takes the place of the analysis's "a binding of its own with the same action"): before a key press reaches any shortcut or view, Ctrl+Insert becomes Ctrl/Cmd+C, Shift+Insert Ctrl/Cmd+V and Shift+Delete Ctrl/Cmd+X (`crates/ml_workspace/src/alternative_keys.rs`, through WarpUI's `AppContext::set_event_munger`, which MatterLite didn't use before).
+  - Copy, paste and cut are separate, fixed shortcuts in three places (the editor of every text field, the file view, the chat's `chat:copy`), and the chat passes paste and cut on to its composer as key presses, not as actions; reading the key as the main one covers all of them, and views added later, with one piece of code.
+  - So an alternative does what Ctrl/Cmd+C, V or X does where it is pressed. With the chat's copy moved away from Ctrl/Cmd+C on the Shortcuts page, Ctrl+Insert in a chat follows Ctrl/Cmd+C (the composer's copy), not the new key.
+  - The entry's own action (`AlternativeKey`) is never dispatched: no view handles it.
+  - While the Shortcuts page records a key (key bindings are switched off for the window), keys aren't read as others, so Ctrl+Insert can be recorded for any shortcut, and the alternatives themselves can be given other keys.
+- `docs/MatterLite.md` §10.5.
+- Tests: `an_alternative_key_is_read_as_its_main_key`, `the_alternatives_are_shortcuts_whose_keys_can_be_changed` (`crates/ml_workspace/src/alternative_keys_tests.rs`).
+- Tested live on Windows against the Entry test server: in the composer, Ctrl+Insert copies the selected text, Shift+Delete cuts it and Shift+Insert pastes it; with the chat having the keyboard, Shift+Insert pastes into the composer; with a message selected, Ctrl+Insert copies it under its author line; in the file view, Ctrl+Insert copies the selected code; the Shortcuts page lists the three with their keys, and recording Shift+Insert for one of them shows Shift+Insert (with the warning that Paste (alternative) has it).
+- Not tested: the other text fields (search bars, Settings, dialogs; they are the same editor); the file view while editing (cut and paste); on the Linux VM; on macOS, where the three have no keys.
+
 ### Verification
 Pending.
 

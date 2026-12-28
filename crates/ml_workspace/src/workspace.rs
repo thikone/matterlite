@@ -238,6 +238,7 @@ pub fn init(app: &mut AppContext) {
     use warpui::keymap::macros::*;
 
     app.add_singleton_model(WindowFrame::new);
+    crate::alternative_keys::init(app);
     // Registered once, also where a test registers the settings first.
     if !app.has_singleton_model::<TabSettings>() {
         TabSettings::register(app);

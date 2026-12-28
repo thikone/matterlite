@@ -1189,6 +1189,11 @@ Commands can be given other keys on Settings → Keyboard shortcuts, or in
 `ml_workspace::keybindings`). `Esc`, arrows and Enter in lists, PageUp/PageDown in a chat and
 the file viewer's editing keys are fixed.
 
+Copy, paste and cut have alternative keys, as Windows and Linux programs do (ReportedIssues.md CHAT-004): Ctrl+Insert, Shift+Insert and Shift+Delete, on Windows and Linux by default.
+An alternative key is read as its main key before any shortcut or view sees the key press (`ml_workspace::alternative_keys`, through WarpUI's `set_event_munger`): Ctrl+Insert as Ctrl/Cmd+C, Shift+Insert as Ctrl/Cmd+V, Shift+Delete as Ctrl/Cmd+X.
+So it does what the main key does where it is pressed: in every text field, the file view, on a chat's selected messages, and from a chat in its composer.
+The three are entries of the Shortcuts page ("Copy (alternative)", "Paste (alternative)", "Cut (alternative)", `edit:copy_alternative` and so on), where their keys can be changed or cleared; while the page records a key, every key is itself.
+
 
 | Keys | Action |
 |---|---|
