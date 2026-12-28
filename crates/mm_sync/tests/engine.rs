@@ -39,8 +39,37 @@ fn dev_channel() -> String {
         .to_owned()
 }
 
+/// Raises the process's limit of open files to what the tests need side by side. Each has two
+/// Tokio runtimes (a kqueue per worker on macOS), its sockets and the cache's files, about 24
+/// descriptors, and macOS starts a process with 256: over it, requests fail and tests can't end.
+#[cfg(unix)]
+fn raise_open_file_limit() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        const WANTED: libc::rlim_t = 4096;
+        let mut limit = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
+        // SAFETY: `limit` is a valid `rlimit` for `getrlimit` to fill and `setrlimit` to read.
+        unsafe {
+            if libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) == 0 && limit.rlim_cur < WANTED {
+                limit.rlim_cur = WANTED.min(limit.rlim_max);
+                libc::setrlimit(libc::RLIMIT_NOFILE, &limit);
+            }
+        }
+    });
+}
+
+/// A mock server. Every test starts with one, so the first raises the open-file limit.
+async fn mock_server() -> MockServer {
+    #[cfg(unix)]
+    raise_open_file_limit();
+    MockServer::start().await
+}
+
 async fn server() -> MockServer {
-    let server = MockServer::start().await;
+    let server = mock_server().await;
     let get = |route: &str, body: &str| {
         Mock::given(method("GET"))
             .and(path(format!("/api/v4{route}")))
@@ -153,11 +182,14 @@ async fn bootstrap(server: &MockServer, dir: &Path) {
     engine.shutdown();
 }
 
-/// Events until one matches; all of them, in order.
+/// Events until one matches; all of them, in order. Panics when none matched within [`WAIT`],
+/// however many came: the engine's periodic events would keep a wait for each event alive for
+/// ever.
 async fn until(engine: &EngineHandle, matches: impl Fn(&Event) -> bool) -> Vec<Event> {
+    let deadline = tokio::time::Instant::now() + WAIT;
     let mut seen = Vec::new();
     loop {
-        let event = tokio::time::timeout(WAIT, engine.events().recv())
+        let event = tokio::time::timeout_at(deadline, engine.events().recv())
             .await
             .unwrap_or_else(|_| panic!("timed out; events so far: {seen:#?}"))
             .unwrap();
@@ -221,13 +253,15 @@ impl wiremock::Respond for PagedPosts {
     }
 }
 
-/// Waits for changes until the store satisfies `done`.
+/// Waits for changes until the store satisfies `done`. Panics when it doesn't within [`WAIT`],
+/// whatever events come meanwhile.
 async fn until_store(engine: &EngineHandle, done: impl Fn(&mm_store::Store) -> bool) {
+    let deadline = tokio::time::Instant::now() + WAIT;
     loop {
         if done(&engine.store().read().unwrap()) {
             return;
         }
-        tokio::time::timeout(WAIT, engine.events().recv())
+        tokio::time::timeout_at(deadline, engine.events().recv())
             .await
             .expect("timed out waiting for the store")
             .unwrap();
@@ -402,7 +436,7 @@ async fn a_sent_post_replaces_its_pending_copy() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_expired_token_logs_out_and_keeps_the_cache() {
-    let server = MockServer::start().await;
+    let server = mock_server().await;
     Mock::given(method("GET"))
         .and(path("/api/v4/users/me"))
         .respond_with(ResponseTemplate::new(401).set_body_json(json!({
@@ -1188,7 +1222,7 @@ async fn only_a_shown_account_counts_as_used() {
 #[tokio::test(flavor = "multi_thread")]
 async fn commands_before_the_first_contact_wait_and_a_shutdown_does_not() {
     // A server that hangs: the engine stops at once all the same, with commands queued.
-    let hanging = MockServer::start().await;
+    let hanging = mock_server().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(ResponseTemplate::new(503).set_delay(Duration::from_secs(30)))
         .mount(&hanging)

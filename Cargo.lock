@@ -5483,6 +5483,7 @@ name = "mm_sync"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "libc",
  "log",
  "ml_extract",
  "mm_api",
