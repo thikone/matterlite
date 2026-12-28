@@ -91,16 +91,24 @@ fn the_settings_choose_how_html_and_markdown_are_written() {
     );
 }
 
-fn saved() -> SavedMessage {
-    SavedMessage {
+fn entry() -> Entry {
+    Entry {
         copied: copied(true),
         author: "Alice [QA]".to_owned(),
-        chat: "Dev: Q/A".to_owned(),
         posted: chrono::NaiveDate::from_ymd_opt(2026, 12, 27)
             .unwrap()
             .and_hms_opt(9, 5, 0)
             .unwrap(),
         time: "9:05 AM".to_owned(),
+        files: Vec::new(),
+    }
+}
+
+/// One message to save.
+fn saved() -> Transcript {
+    Transcript {
+        chat: "Dev: Q/A".to_owned(),
+        pieces: vec![Piece::Message(Box::new(entry()))],
     }
 }
 
@@ -160,4 +168,98 @@ fn a_saved_message_is_under_its_author_and_time() {
          <ul>\n<li><strong>bold</strong> item in ~town-square</li>\n</ul>\n\
          </body>\n</html>\n"
     );
+}
+
+/// Three selected messages around a stretch that isn't loaded: the last one a picture alone.
+fn selected() -> Transcript {
+    let plain = |message: &str| Copied {
+        doc: render(message, &Context::new(&NoLookup, "alice")),
+        typed: Some(message.to_owned()),
+        team_url: None,
+    };
+    let at = |hour, minute| {
+        chrono::NaiveDate::from_ymd_opt(2026, 12, 27)
+            .unwrap()
+            .and_hms_opt(hour, minute, 0)
+            .unwrap()
+    };
+    Transcript {
+        chat: "Dev".to_owned(),
+        pieces: vec![
+            Piece::Message(Box::new(Entry {
+                copied: plain("first *one*"),
+                author: "alice".to_owned(),
+                posted: at(9, 5),
+                time: "9:05 AM".to_owned(),
+                files: vec!["main.rs".to_owned(), "notes_v2.md".to_owned()],
+            })),
+            Piece::Omitted,
+            Piece::Message(Box::new(Entry {
+                copied: plain("@bob joined the channel."),
+                author: "System".to_owned(),
+                posted: at(9, 30),
+                time: "9:30 AM".to_owned(),
+                files: Vec::new(),
+            })),
+            Piece::Message(Box::new(Entry {
+                copied: plain(""),
+                author: "bob".to_owned(),
+                posted: at(9, 31),
+                time: "9:31 AM".to_owned(),
+                files: vec!["picture.png".to_owned()],
+            })),
+        ],
+    }
+}
+
+#[test]
+fn selected_messages_carry_author_time_and_file_names() {
+    // ReportedIssues.md CHAT-004 step 2
+    let selected = selected();
+    let settings = CopySettings::default();
+    assert_eq!(
+        selected.text(),
+        "alice 2026-12-27 9:05 AM\nfirst one\nFiles: main.rs, notes_v2.md\n\n\
+         [Messages not loaded]\n\n\
+         System 2026-12-27 9:30 AM\n@bob joined the channel.\n\n\
+         bob 2026-12-27 9:31 AM\nFiles: picture.png"
+    );
+    assert_eq!(
+        selected.markdown(settings),
+        "**alice** 2026-12-27 9:05 AM\n\nfirst *one*\n\nFiles: main.rs, notes_v2.md\n\n\
+         *Messages not loaded*\n\n\
+         **System** 2026-12-27 9:30 AM\n\n@bob joined the channel.\n\n\
+         **bob** 2026-12-27 9:31 AM\n\nFiles: picture.png"
+    );
+    assert_eq!(
+        selected.html(settings),
+        "<p><strong>alice</strong> 2026-12-27 9:05 AM</p>\n<p>first <em>one</em></p>\n\
+         <p>Files: main.rs, notes_v2.md</p>\n\
+         <p><em>Messages not loaded</em></p>\n\
+         <p><strong>System</strong> 2026-12-27 9:30 AM</p>\n<p>@bob joined the channel.</p>\n\
+         <p><strong>bob</strong> 2026-12-27 9:31 AM</p>\n<p>Files: picture.png</p>"
+    );
+    // the file is named for the first message
+    assert_eq!(selected.file_name(), "Dev 2026-12-27 0905.txt");
+    assert!(
+        selected
+            .contents(SaveFormat::Text, settings)
+            .ends_with("picture.png\n")
+    );
+}
+
+#[test]
+fn copying_selected_messages_puts_the_html_beside_the_text() {
+    // Ctrl/Cmd+C and the menu's Copy, as a copy of selected text (user decision of CHAT-002)
+    let selected = selected();
+    let settings = CopySettings::default();
+    let copy = selected.clipboard(CopyFormat::TextWithHtml, settings);
+    assert_eq!(copy.plain_text, selected.text());
+    assert_eq!(copy.html, Some(selected.html(settings)));
+    let html = selected.clipboard(CopyFormat::Html, settings);
+    assert_eq!(html.plain_text, selected.html(settings));
+    assert_eq!(html.html, Some(selected.html(settings)));
+    let markdown = selected.clipboard(CopyFormat::Markdown, settings);
+    assert_eq!(markdown.plain_text, selected.markdown(settings));
+    assert_eq!(markdown.html, None);
 }

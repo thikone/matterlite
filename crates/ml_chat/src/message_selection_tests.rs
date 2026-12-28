@@ -125,3 +125,20 @@ fn unselecting_the_only_message_of_a_range_leaves_nothing_selected() {
     selection.clear();
     assert!(selection.is_empty());
 }
+
+#[test]
+fn one_selected_message_is_told_from_several() {
+    // ReportedIssues.md CHAT-004 step 2: a right-click on it opens its own post menu
+    let mut selection = MessageSelection::default();
+    assert!(!selection.is_just(&row(3)));
+    selection.toggle(&row(3));
+    assert!(selection.is_just(&row(3)));
+    assert!(!selection.is_just(&row(4)));
+    selection.toggle(&row(5));
+    assert!(!selection.is_just(&row(3)));
+    // a range of one message is that message alone
+    selection.select_range(&row(5), Some(&key(9)));
+    assert!(selection.is_just(&row(5)));
+    selection.select_range(&row(6), Some(&key(9)));
+    assert!(!selection.is_just(&row(5)));
+}

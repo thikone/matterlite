@@ -42,6 +42,13 @@ pub enum PostAction {
     },
     CloseMenu,
     Choose(PostMenuItem),
+    /// A right-click on a row of the selected messages (ReportedIssues.md CHAT-004): their
+    /// menu opens at that point of the host.
+    OpenSelectionMenu {
+        at: Vector2F,
+        up: bool,
+    },
+    ChooseSelected(SelectionMenuItem),
     /// Opens the emoji picker for a post, next to the toolbar's React button or the post's
     /// `+` chip.
     OpenPicker {
@@ -126,15 +133,50 @@ impl<A: Action + Clone> PostMenuHost<A> {
         format!("{}:posts", self.prefix)
     }
 
-    /// The action of a right-click at `position` (window coordinates) on a post.
-    pub fn open_at(&self, ctx: &EventContext, post: PostId, position: Vector2F) -> A {
+    /// A point of the window as a menu's place in the host's area, and whether the menu opens
+    /// upwards from it (it is in the area's lower half).
+    fn point(&self, ctx: &EventContext, position: Vector2F) -> (Vector2F, bool) {
         let root = ctx.element_position_by_id(self.root_position());
         let origin = root.map(|rect| rect.origin()).unwrap_or_default();
+        (
+            position - origin,
+            root.is_some_and(|rect| position.y() > rect.center().y()),
+        )
+    }
+
+    /// The action of a right-click at `position` (window coordinates) on a post.
+    pub fn open_at(&self, ctx: &EventContext, post: PostId, position: Vector2F) -> A {
+        let (at, up) = self.point(ctx, position);
         (self.wrap)(PostAction::OpenMenu {
             post,
-            at: Some(position - origin),
-            up: root.is_some_and(|rect| position.y() > rect.center().y()),
+            at: Some(at),
+            up,
         })
+    }
+
+    /// The action of a right-click at `position` on a selected row that has no menu of its
+    /// own (system messages, messages not loaded): the selected messages' menu.
+    pub fn open_selection_at(&self, ctx: &EventContext, position: Vector2F) -> A {
+        let (at, up) = self.point(ctx, position);
+        (self.wrap)(PostAction::OpenSelectionMenu { at, up })
+    }
+
+    /// Where a menu opened at a point of the host's area goes.
+    fn at_point(&self, at: Vector2F, up: bool) -> warpui::elements::OffsetPositioning {
+        use warpui::elements::{
+            ChildAnchor, OffsetPositioning, PositionedElementAnchor, PositionedElementOffsetBounds,
+        };
+        OffsetPositioning::offset_from_save_position_element(
+            self.root_position(),
+            at,
+            PositionedElementOffsetBounds::WindowByPosition,
+            PositionedElementAnchor::TopLeft,
+            if up {
+                ChildAnchor::BottomLeft
+            } else {
+                ChildAnchor::TopLeft
+            },
+        )
     }
 
     /// The action of the toolbar's More button.
@@ -257,6 +299,8 @@ pub struct PostMenu {
     pub replies: i64,
     /// A topic correction the post offers.
     pub topic: Option<PostMenuItem>,
+    /// The save shortcut's keys, shown at "Save as…" when the key would save the same thing.
+    pub save_keys: Option<String>,
     mouse_states: Vec<MouseStateHandle>,
 }
 
@@ -275,6 +319,7 @@ impl PostMenu {
             actions,
             replies,
             topic: None,
+            save_keys: None,
             mouse_states: Vec::new(),
         };
         menu.mouse_states = menu
@@ -295,6 +340,12 @@ impl PostMenu {
             .flatten()
             .map(|_| MouseStateHandle::default())
             .collect();
+        self
+    }
+
+    /// With the save shortcut's keys shown at "Save as…".
+    pub fn with_save_keys(mut self, keys: Option<String>) -> Self {
+        self.save_keys = keys;
         self
     }
 
@@ -382,10 +433,12 @@ impl PostMenu {
                     .into_iter()
                     .map(|(item, label)| {
                         let entry = MenuItem::new(label, wrap(PostAction::Choose(item)));
-                        if item == PostMenuItem::Delete {
-                            entry.danger().into()
-                        } else {
-                            entry.into()
+                        match item {
+                            PostMenuItem::Delete => entry.danger().into(),
+                            PostMenuItem::SaveAs => {
+                                entry.with_shortcut(self.save_keys.clone()).into()
+                            }
+                            _ => entry.into(),
                         }
                     })
                     .collect()
@@ -413,17 +466,7 @@ impl PostMenu {
         };
         let bounds = PositionedElementOffsetBounds::WindowByPosition;
         match (self.at, self.up) {
-            (Some(at), up) => OffsetPositioning::offset_from_save_position_element(
-                host.root_position(),
-                at,
-                bounds,
-                PositionedElementAnchor::TopLeft,
-                if up {
-                    ChildAnchor::BottomLeft
-                } else {
-                    ChildAnchor::TopLeft
-                },
-            ),
+            (Some(at), up) => host.at_point(at, up),
             (None, false) => OffsetPositioning::offset_from_save_position_element(
                 host.more_position(),
                 vec2f(0., 4.),
@@ -439,6 +482,89 @@ impl PostMenu {
                 ChildAnchor::BottomRight,
             ),
         }
+    }
+}
+
+/// An entry of the selected messages' menu.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SelectionMenuItem {
+    Copy,
+    CopyHtml,
+    CopyMarkdown,
+    SaveAs,
+}
+
+/// The open menu of the selected messages (ReportedIssues.md CHAT-004): only what copies and
+/// saves them, at the right-click's point.
+pub struct SelectionMenu {
+    pub at: Vector2F,
+    pub up: bool,
+    /// The copy and the save shortcuts' keys, shown at Copy and at "Save as…".
+    pub copy_keys: Option<String>,
+    pub save_keys: Option<String>,
+    mouse_states: Vec<MouseStateHandle>,
+}
+
+impl SelectionMenu {
+    pub fn new(
+        at: Vector2F,
+        up: bool,
+        copy_keys: Option<String>,
+        save_keys: Option<String>,
+    ) -> Self {
+        Self {
+            at,
+            up,
+            copy_keys,
+            save_keys,
+            mouse_states: Self::items()
+                .iter()
+                .map(|_| MouseStateHandle::default())
+                .collect(),
+        }
+    }
+
+    /// The entries with their labels.
+    pub fn items() -> [(SelectionMenuItem, &'static str); 4] {
+        [
+            (SelectionMenuItem::Copy, "Copy"),
+            (SelectionMenuItem::CopyHtml, "Copy as HTML"),
+            (SelectionMenuItem::CopyMarkdown, "Copy as Markdown"),
+            (SelectionMenuItem::SaveAs, "Save as…"),
+        ]
+    }
+
+    /// The menu, to add to the host's stack with [`Self::positioning`].
+    pub fn render<A: Action + Clone>(
+        &self,
+        host: PostMenuHost<A>,
+        appearance: &Appearance,
+    ) -> Box<dyn Element> {
+        let wrap = host.wrap;
+        let group = Self::items()
+            .into_iter()
+            .map(|(item, label)| {
+                let keys = match item {
+                    SelectionMenuItem::Copy => self.copy_keys.clone(),
+                    SelectionMenuItem::SaveAs => self.save_keys.clone(),
+                    _ => None,
+                };
+                MenuItem::new(label, wrap(PostAction::ChooseSelected(item)))
+                    .with_shortcut(keys)
+                    .into()
+            })
+            .collect();
+        let menu = render_menu(vec![group], &self.mouse_states, MENU_WIDTH, appearance);
+        Dismiss::new(menu)
+            .on_dismiss(move |ctx, _| ctx.dispatch_typed_action(wrap(PostAction::CloseMenu)))
+            .finish()
+    }
+
+    pub fn positioning<A: Action + Clone>(
+        &self,
+        host: PostMenuHost<A>,
+    ) -> warpui::elements::OffsetPositioning {
+        host.at_point(self.at, self.up)
     }
 }
 

@@ -1154,6 +1154,10 @@ plus the chat palette `ChatColors` that comes with the active theme.
   The selection is kept per chat (`MessageSelection` in `ml_chat::message_selection`), so it stays while another chat is shown; a range is kept by its two ends in the timeline, so a "not loaded" row inside it is selected and the messages it loads are.
   A plain click in the chat, a press on a message's text and Esc take it away (Esc then does nothing else: the next one marks the chat read); clicks on a message's links, cards and buttons, and typing in the composer, leave it.
   Selected text and selected messages don't go together: each takes the other away.
+  Copying and saving the selected messages: Ctrl/Cmd+C (`chat:copy`) copies them and Ctrl/Cmd+S (`chat:save`) saves them to a file, as "Save as…" does; with text selected in a message instead, the two keys copy and save that text.
+  A right-click acts on what is marked, as in a file manager: on one of several selected messages it opens their menu (Copy, Copy as HTML, Copy as Markdown, Save as…, with the keys at Copy and Save as…); on the one selected message its post menu, which shows the save key at Save as…; on a message that isn't selected the selection goes and that message's post menu opens.
+  Each copied or saved message is under a line with its author ("System" for a system message) and its date and time, and over a line naming its attached files (`Transcript` in `ml_chat::message_copy`); "Messages not loaded" stands where selected messages aren't loaded.
+  Every loaded message of the selection is taken, whether the rows hold it or not; Copy puts the text with the HTML beside it, as a copy of selected text does.
 - Threads: the right panel holds a second `ChannelView` (`ChatMode::Panel`) showing a
   `ChatKey::Thread`: root, "N replies", replies, a composer that replies; Reply, the reply
   count and "replied in a thread" open it; `Esc` or ✕ closes it; open thread and width are

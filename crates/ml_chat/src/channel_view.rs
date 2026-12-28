@@ -69,7 +69,7 @@ use crate::history_pane::ChatFilter;
 use crate::message::{
     CustomEmoji, MessageRenderer, OnClick, Palette, Target, emoji_image, fixed_width,
 };
-use crate::message_copy::{Copied, CopyFormat, CopySettings, SaveFormat, SavedMessage};
+use crate::message_copy::{Copied, CopyFormat, CopySettings, Entry, Piece, SaveFormat, Transcript};
 use crate::message_selection::MessageSelection;
 use crate::modified_click::{Held, ModifiedClick};
 use crate::selected_row::SelectedRow;
@@ -80,13 +80,14 @@ use ml_workspace::tooltips::{button_tooltip, esc_label, shortcut_tooltip, toolti
 use warpui::ui_components::button::ButtonTooltipPosition;
 
 use crate::post_menu::{
-    PickerAnchor, PostAction, PostMenu, PostMenuHost, PostMenuItem, ToolbarState, ToolbarStates,
-    render_toolbar, shows_actions,
+    PickerAnchor, PostAction, PostMenu, PostMenuHost, PostMenuItem, SelectionMenu,
+    SelectionMenuItem, ToolbarState, ToolbarStates, render_toolbar, shows_actions,
 };
 use crate::session::{Session, SessionEvent};
 use crate::tabs::ChatKey;
 use crate::timeline::{self, Author, ChatLookup, Clock, HoleKind, Pending, ReactionChip, Row};
 use crate::timeline_list::{TimelineList, TimelineState, Viewport};
+use pathfinder_geometry::vector::Vector2F;
 
 #[path = "channel_map.rs"]
 mod map;
@@ -163,8 +164,12 @@ pub enum ChannelAction {
         keys: Vec<Key>,
         held: Held,
     },
-    /// Ctrl/Cmd+C in the chat: the selected text of a message, or the composer's.
+    /// Ctrl/Cmd+C in the chat: the selected messages, the selected text of a message, or the
+    /// composer's.
     Copy,
+    /// Ctrl/Cmd+S in the chat: the selected messages, or the selected text of a message, to a
+    /// file.
+    Save,
     /// A shortcut of a composer button: the chat's composer does what the button does.
     Composer(ComposerAction),
     Load(HoleKind),
@@ -366,12 +371,19 @@ pub(crate) fn init(app: &mut AppContext) {
             ChannelAction::Composer(ComposerAction::Attach),
             "cmdorctrl-u",
         ),
-        // a message's selected text (ReportedIssues.md CHAT-002)
+        // the selected messages (ReportedIssues.md CHAT-004), or a message's selected text
+        // (CHAT-002)
         binding(
             COPY,
-            "Copy the selected text of a message",
+            "Copy the selected messages, or the selected text of a message",
             ChannelAction::Copy,
             "cmdorctrl-c",
+        ),
+        binding(
+            SAVE,
+            "Save the selected messages, or the selected text of a message, to a file",
+            ChannelAction::Save,
+            "cmdorctrl-s",
         ),
         unbound(
             crate::composer_view::SCHEDULE_MESSAGE,
@@ -381,8 +393,9 @@ pub(crate) fn init(app: &mut AppContext) {
     ]);
 }
 
-/// The chat's copy shortcut (ReportedIssues.md CHAT-002).
+/// The chat's copy and save shortcuts (ReportedIssues.md CHAT-002, CHAT-004).
 pub(crate) const COPY: &str = "chat:copy";
+pub(crate) const SAVE: &str = "chat:save";
 /// The names of the chat's button shortcuts (ReportedIssues.md UI-002).
 const TOGGLE_FOLLOW: &str = "chat:toggle_follow";
 const OPEN_THREAD_BESIDE: &str = "chat:open_thread_beside";
@@ -724,6 +737,8 @@ pub struct ChannelView {
     selections: Rc<TextSelections>,
     toolbar: Rc<ToolbarStates>,
     menu: Option<PostMenu>,
+    /// The open menu of the selected messages.
+    selection_menu: Option<SelectionMenu>,
     /// The editor of the post being edited (one per view; one post is edited at a time).
     edit_editor: ViewHandle<EditorView>,
     editing: Option<Editing>,
@@ -971,6 +986,7 @@ impl ChannelView {
             selections,
             toolbar,
             menu: None,
+            selection_menu: None,
             edit_editor,
             editing: None,
             chips,
@@ -1401,6 +1417,7 @@ impl ChannelView {
         self.heard_through = now_ms();
         self.editing = None;
         self.menu = None;
+        self.selection_menu = None;
         self.picking = None;
         self.selections.clear();
         self.pending_show = None;
@@ -3336,7 +3353,7 @@ fn render_row_content(
             .finish();
             // a selection running over the messages not loaded has them too
             if selected {
-                SelectedRow::new(hole).finish()
+                with_selection_menu(SelectedRow::new(hole).finish(), shared.posts)
             } else {
                 hole
             }
@@ -3358,6 +3375,11 @@ fn render_row_content(
                 renderer.render(&doc),
                 4.,
             );
+            let row = if state.selection.has_row(keys) {
+                with_selection_menu(row, shared.posts)
+            } else {
+                row
+            };
             selectable_row(row, keys.clone(), &state.selection)
         }
         RowData::Post(data) => {
@@ -3444,6 +3466,45 @@ fn render_row_content(
             selectable_row(row, keys, &state.selection)
         }
     }
+}
+
+/// A message as a copy or a file of messages has it (ReportedIssues.md CHAT-004): `copied`
+/// under its author ("System" for a system message, user decision) and its time; `whole`: with
+/// the names of its files.
+fn entry(store: &Store, clock: &Clock, post: &Post, copied: Copied, whole: bool) -> Entry {
+    let files = post
+        .metadata
+        .iter()
+        .filter(|_| whole)
+        .flat_map(|metadata| &metadata.files)
+        .map(|file| file.name.clone())
+        .collect();
+    Entry {
+        copied,
+        author: if post.is_system() {
+            "System".to_owned()
+        } else {
+            timeline::author(store, post).name
+        },
+        posted: clock.zone.local(post.create_at),
+        time: clock.time(post.create_at),
+        files,
+    }
+}
+
+/// A selected row without a menu of its own (system messages, messages not loaded): a
+/// right-click on it opens the selected messages' menu.
+fn with_selection_menu(
+    row: Box<dyn Element>,
+    posts: PostMenuHost<ChannelAction>,
+) -> Box<dyn Element> {
+    EventHandler::new(row)
+        .on_right_mouse_down(move |ctx, _, position| {
+            let action = posts.open_selection_at(ctx, position);
+            ctx.dispatch_typed_action(action);
+            DispatchEventResult::StopPropagation
+        })
+        .finish()
 }
 
 /// A row of messages that a click with Ctrl/Cmd or Shift held selects (ReportedIssues.md
@@ -4408,6 +4469,12 @@ impl View for ChannelView {
                 menu.positioning(self.posts),
             );
         }
+        if let Some(menu) = &self.selection_menu {
+            stack.add_positioned_overlay_child(
+                menu.render(self.posts, appearance),
+                menu.positioning(self.posts),
+            );
+        }
         if let Some(Picking::Reaction(post, anchor, up)) = &self.picking {
             let mut picker = warpui::elements::Dismiss::new(ChildView::new(&self.picker).finish())
                 .on_dismiss(|ctx, _| {
@@ -4442,7 +4509,10 @@ impl View for ChannelView {
         // Keys and text the chat itself has the keyboard for, with no menu open, go on to the
         // composer (ReportedIssues.md COMP-002); a field of the chat that has the keyboard (the
         // composer, an edit, a name) takes its own.
-        let quiet = self.menu.is_some() || self.picking.is_some() || self.topic_menu.is_some();
+        let quiet = self.menu.is_some()
+            || self.selection_menu.is_some()
+            || self.picking.is_some()
+            || self.topic_menu.is_some();
         let takes = {
             let me = self.handle.clone();
             move |app: &AppContext| !quiet && me.upgrade(app).is_some_and(|me| me.is_focused(app))
@@ -4565,6 +4635,7 @@ impl TypedActionView for ChannelView {
                 ctx.notify();
             }
             ChannelAction::Copy => self.copy(ctx),
+            ChannelAction::Save => self.save(ctx),
             ChannelAction::Composer(action) => {
                 let action = action.clone();
                 self.composer
@@ -4584,9 +4655,13 @@ impl TypedActionView for ChannelView {
                 ctx.notify();
             }
             ChannelAction::MarkRead
-                if self.menu.is_some() || self.picking.is_some() || self.topic_menu.is_some() =>
+                if self.menu.is_some()
+                    || self.selection_menu.is_some()
+                    || self.picking.is_some()
+                    || self.topic_menu.is_some() =>
             {
                 self.menu = None;
+                self.selection_menu = None;
                 self.topic_menu = None;
                 self.close_picker(false, ctx);
                 ctx.notify();
@@ -4705,18 +4780,62 @@ impl ChannelView {
                 let Some(known) = store.posts.get(post) else {
                     return;
                 };
+                // A right-click acts on what is marked, as in a file manager (ReportedIssues.md
+                // CHAT-004): on one of several selected messages it opens their menu; on a
+                // message that isn't selected the selection goes.
+                let row = [(known.create_at, post.clone())];
+                let (selected, alone) = self.chat().map_or((false, false), |chat| {
+                    (chat.selection.has_row(&row), chat.selection.is_just(&row))
+                });
+                if let Some(at) = at {
+                    if selected && !alone {
+                        drop(store);
+                        self.open_selection_menu(*at, *up, ctx);
+                        return;
+                    }
+                    if !selected {
+                        self.clear_selected_messages();
+                    }
+                }
                 let mut actions = store.post_actions(post, now_ms());
                 // In a thread the composer replies.
                 actions.reply &= self.root().is_none();
                 let topic = self.post_topic_item(&store, post, ctx);
+                // the save key saves this message when it has the selected text or is the one
+                // selected message
+                let saved_by_key = alone || self.selections.is_selected(post);
+                let save_keys = saved_by_key
+                    .then(|| ml_workspace::keybindings::label(ctx, SAVE))
+                    .flatten();
                 let menu = PostMenu::new(known, *at, *up, actions, thread_replies(&store, known))
-                    .with_topic(topic);
+                    .with_topic(topic)
+                    .with_save_keys(save_keys);
                 self.menu = menu.any().then_some(menu);
+                self.selection_menu = None;
                 self.topic_menu = None;
                 ctx.notify();
             }
+            PostAction::OpenSelectionMenu { at, up } => self.open_selection_menu(*at, *up, ctx),
+            PostAction::ChooseSelected(item) => {
+                self.selection_menu = None;
+                ctx.notify();
+                match item {
+                    SelectionMenuItem::Copy => self.copy_selected(CopyFormat::TextWithHtml, ctx),
+                    SelectionMenuItem::CopyHtml => self.copy_selected(CopyFormat::Html, ctx),
+                    SelectionMenuItem::CopyMarkdown => {
+                        self.copy_selected(CopyFormat::Markdown, ctx)
+                    }
+                    SelectionMenuItem::SaveAs => {
+                        if let Some(transcript) = self.selected_transcript(ctx) {
+                            self.save_transcript(transcript, ctx);
+                        }
+                        true
+                    }
+                };
+            }
             PostAction::CloseMenu => {
                 self.menu = None;
+                self.selection_menu = None;
                 ctx.notify();
             }
             PostAction::OpenPicker { post, anchor, up } => {
@@ -4951,13 +5070,13 @@ impl ChannelView {
         })
     }
 
-    /// "Save as…": asks where to save a message, or its selected text, and writes it there in
-    /// the format the file's extension names (the type picked in the save dialog, or the
-    /// extension typed). The dialog opens in the download folder when one is set.
+    /// "Save as…" on a message: it, or its selected text, goes to a file under its author
+    /// and time.
     fn save_message(&self, post: &PostId, ctx: &mut ViewContext<Self>) {
         let Some(copied) = self.copied(post, ctx) else {
             return;
         };
+        let whole = !matches!(self.selections.picked(post), Some(Picked::Part(_)));
         let saved = {
             let Some(store) = Session::as_ref(ctx).store().cloned() else {
                 return;
@@ -4966,15 +5085,123 @@ impl ChannelView {
             let Some(known) = store.posts.get(post) else {
                 return;
             };
-            let clock = Clock::of(&store);
-            SavedMessage {
-                copied,
-                author: timeline::author(&store, known).name,
+            Transcript {
                 chat: store.channel_name(&known.channel_id).unwrap_or_default(),
-                posted: clock.zone.local(known.create_at),
-                time: clock.time(known.create_at),
+                pieces: vec![Piece::Message(Box::new(entry(
+                    &store,
+                    &Clock::of(&store),
+                    known,
+                    copied,
+                    whole,
+                )))],
             }
         };
+        self.save_transcript(saved, ctx);
+    }
+
+    /// The shown chat's selected messages, oldest first (ReportedIssues.md CHAT-004): every
+    /// loaded one of the chat, in the rows or not, and a mark where selected messages aren't
+    /// loaded.
+    fn selected_transcript(&self, ctx: &AppContext) -> Option<Transcript> {
+        let selection = &self.chat()?.selection;
+        if selection.is_empty() {
+            return None;
+        }
+        let session = Session::as_ref(ctx);
+        let server = session.active().map(|active| active.server.as_str());
+        let store = session.store()?.read().ok()?;
+        // the chat's messages by their places in the timeline, `None` where some aren't loaded
+        let places = |timeline: &mm_store::Timeline| -> Vec<Option<Key>> {
+            timeline
+                .entries(&Span::all())
+                .filter_map(|entry| match entry {
+                    mm_store::Entry::Post(id) => timeline.key_of(id).map(Some),
+                    mm_store::Entry::Hole(_) => Some(None),
+                })
+                .collect()
+        };
+        let (channel, places) = match self.key.as_ref()? {
+            ChatKey::Channel(channel) => (channel.clone(), places(store.timelines.get(channel)?)),
+            ChatKey::Thread(root) => {
+                let root = store.posts.get(root)?;
+                let mut all = vec![Some((root.create_at, root.id.clone()))];
+                all.extend(store.threads.get(&root.id).map(places).unwrap_or_default());
+                (root.channel_id.clone(), all)
+            }
+            ChatKey::File(_) => return None,
+        };
+        let team = channel_team(&store, &channel);
+        let team_url = crate::channel_info::team_url(
+            &store,
+            &channel,
+            team.as_ref(),
+            server.unwrap_or_default(),
+        );
+        let clock = Clock::of(&store);
+        let context = self.shared.lookup.context();
+        let mut pieces = Vec::new();
+        for (index, place) in places.iter().enumerate() {
+            match place {
+                Some(key) => {
+                    let Some(post) = store.posts.get(&key.1).filter(|post| !post.is_deleted())
+                    else {
+                        continue;
+                    };
+                    if selection.contains(key) {
+                        // rendered here, not through the rows' cache: the chat may be long
+                        let copied = Copied {
+                            doc: mm_render::render_post(post, &context),
+                            typed: mm_render::typed_source(post).map(str::to_owned),
+                            team_url: team_url.clone(),
+                        };
+                        pieces.push(Piece::Message(Box::new(entry(
+                            &store, &clock, post, copied, true,
+                        ))));
+                    }
+                }
+                None => {
+                    let above = places[..index].iter().rev().find_map(Option::as_ref);
+                    let below = places[index + 1..].iter().find_map(Option::as_ref);
+                    if selection.covers_gap(above, below) {
+                        pieces.push(Piece::Omitted);
+                    }
+                }
+            }
+        }
+        (!pieces.is_empty()).then(|| Transcript {
+            chat: store.channel_name(&channel).unwrap_or_default(),
+            pieces,
+        })
+    }
+
+    /// Puts the selected messages on the clipboard. Returns whether there were any.
+    fn copy_selected(&self, format: CopyFormat, ctx: &mut ViewContext<Self>) -> bool {
+        let Some(transcript) = self.selected_transcript(ctx) else {
+            return false;
+        };
+        let contents = transcript.clipboard(format, CopySettings::read(ctx));
+        ctx.clipboard().write(contents);
+        true
+    }
+
+    /// The selected messages' menu opens at a point of the chat's area, with the copy and
+    /// save keys beside its items.
+    fn open_selection_menu(&mut self, at: Vector2F, up: bool, ctx: &mut ViewContext<Self>) {
+        self.selection_menu = Some(SelectionMenu::new(
+            at,
+            up,
+            ml_workspace::keybindings::label(ctx, COPY),
+            ml_workspace::keybindings::label(ctx, SAVE),
+        ));
+        self.menu = None;
+        self.topic_menu = None;
+        ctx.notify();
+    }
+
+    /// Asks where to save messages and writes them there in the format the file's extension
+    /// names (the type picked in the save dialog, or the extension typed). The dialog opens in
+    /// the download folder when one is set.
+    fn save_transcript(&self, saved: Transcript, ctx: &mut ViewContext<Self>) {
         let mut config = warpui::platform::file_picker::SaveFilePickerConfiguration::new()
             .with_default_filename(saved.file_name())
             .with_file_types(SaveFormat::file_types());
@@ -4990,7 +5217,7 @@ impl ChannelView {
                 let contents = saved.contents(format, CopySettings::read(ctx));
                 if let Err(error) = std::fs::write(&target, contents) {
                     ctx.emit(ChannelEvent::SaveFailed(format!(
-                        "Couldn't save the message in {target}: {error}"
+                        "Couldn't save to {target}: {error}"
                     )));
                 }
             },
@@ -5008,15 +5235,28 @@ impl ChannelView {
         true
     }
 
-    /// Ctrl/Cmd+C with the chat having the keyboard: the selected text of a message as shown,
-    /// with its HTML beside it; without one the key goes on to the composer, as the keys the
-    /// chat doesn't use.
+    /// Ctrl/Cmd+C with the chat having the keyboard: the selected messages, or the selected
+    /// text of a message, as shown, with the HTML beside the text; without either the key goes
+    /// on to the composer, as the keys the chat doesn't use.
     fn copy(&mut self, ctx: &mut ViewContext<Self>) {
-        let copied = self
-            .selections
-            .post()
-            .is_some_and(|post| self.copy_message(&post, CopyFormat::TextWithHtml, ctx));
+        let copied = self.copy_selected(CopyFormat::TextWithHtml, ctx)
+            || self
+                .selections
+                .post()
+                .is_some_and(|post| self.copy_message(&post, CopyFormat::TextWithHtml, ctx));
         if !copied && let Ok(keystroke) = Keystroke::parse("cmdorctrl-c") {
+            self.handle_action(&ChannelAction::KeyToComposer(keystroke), ctx);
+        }
+    }
+
+    /// Ctrl/Cmd+S: the selected messages, or the selected text of a message, to a file, as
+    /// "Save as…"; without either the key goes on to the composer.
+    fn save(&mut self, ctx: &mut ViewContext<Self>) {
+        if let Some(transcript) = self.selected_transcript(ctx) {
+            self.save_transcript(transcript, ctx);
+        } else if let Some(post) = self.selections.post() {
+            self.save_message(&post, ctx);
+        } else if let Ok(keystroke) = Keystroke::parse("cmdorctrl-s") {
             self.handle_action(&ChannelAction::KeyToComposer(keystroke), ctx);
         }
     }

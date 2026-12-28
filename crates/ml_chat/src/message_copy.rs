@@ -3,7 +3,9 @@
 //! What a copy of a message puts on the clipboard (ReportedIssues.md CHAT-002): its text as
 //! shown, HTML or Markdown, of the whole message or of its selected text, written as the
 //! Chats page's "Copying messages" settings say; and what "Save as…" writes to a file
-//! ([`SavedMessage`]), in the format the file's extension names.
+//! ([`Transcript`]), in the format the file's extension names. The messages selected in a chat
+//! (ReportedIssues.md CHAT-004) are copied and saved the same way, each under its author and
+//! time.
 
 use std::path::Path;
 
@@ -148,33 +150,31 @@ impl SaveFormat {
     }
 }
 
-/// A message to save in a file: what a copy takes of it, under a line naming its author and
-/// when it was posted (user decision).
+/// A message in a copy or a file of messages: what a copy takes of it, under a line naming
+/// its author and when it was posted (user decision), over a line naming its files.
 #[derive(Clone, Debug, PartialEq)]
-pub struct SavedMessage {
+pub struct Entry {
     pub copied: Copied,
-    /// The author's name as the chat shows it.
+    /// The author's name as the chat shows it; "System" for a system message.
     pub author: String,
-    /// The chat's name as its tab shows it.
-    pub chat: String,
     /// When the message was posted, in my time zone.
     pub posted: NaiveDateTime,
     /// The time of day as the chat shows it (`11:30 AM` or `11:30`).
     pub time: String,
+    /// The names of the message's attached files (user decision: named, not copied or
+    /// linked); none for a selected part of a message.
+    pub files: Vec<String>,
 }
 
-impl SavedMessage {
-    /// The chat's name with the message's date and time: the file's suggested name and an
-    /// HTML page's title.
-    pub fn title(&self) -> String {
-        format!("{} {}", self.chat, self.posted.format("%Y-%m-%d %H%M"))
+/// A paragraph of one text.
+fn line(text: String, style: Style) -> MessageDoc {
+    MessageDoc {
+        blocks: vec![Block::Paragraph(vec![Span::text(text, style)])],
+        jumbo_emoji: false,
     }
+}
 
-    /// The name the save dialog suggests: the title as a text file, safe on every system.
-    pub fn file_name(&self) -> String {
-        mm_sync::files::sanitize(&format!("{}.txt", self.title()))
-    }
-
+impl Entry {
     /// The line over the message: its author in bold, then its date and time.
     fn byline(&self) -> MessageDoc {
         let bold = Style {
@@ -191,26 +191,151 @@ impl SavedMessage {
         }
     }
 
-    /// The file's contents in `format`: UTF-8 text with `\n` line ends; HTML as a whole page.
-    pub fn contents(&self, format: SaveFormat, settings: CopySettings) -> String {
-        let byline = self.byline();
-        match format {
-            SaveFormat::Text => format!("{}\n{}\n", byline.text_as_shown(), self.copied.text()),
-            SaveFormat::Markdown => format!(
-                "{}\n\n{}\n",
-                byline.to_markdown(),
-                self.copied.markdown(settings)
-            ),
-            SaveFormat::Html => html_page(
-                &self.title(),
-                &format!(
-                    "{}\n{}",
-                    byline.to_html(&HtmlOptions::default()),
-                    self.copied.html(settings)
-                ),
-            ),
+    /// The line under the message naming its files, when it has some.
+    fn files_line(&self) -> Option<MessageDoc> {
+        (!self.files.is_empty()).then(|| {
+            line(
+                format!("Files: {}", self.files.join(", ")),
+                Style::default(),
+            )
+        })
+    }
+
+    /// The byline, the message and the files' line, each written by `write` (the message by
+    /// `body`); what is empty is left out.
+    fn parts(
+        &self,
+        write: impl Fn(&MessageDoc) -> String,
+        body: impl FnOnce(&Copied) -> String,
+    ) -> Vec<String> {
+        let mut parts = vec![write(&self.byline()), body(&self.copied)];
+        parts.extend(self.files_line().as_ref().map(write));
+        parts.retain(|part| !part.is_empty());
+        parts
+    }
+}
+
+/// A piece of a copy or a file of messages.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Piece {
+    Message(Box<Entry>),
+    /// Selected messages that aren't loaded lie here (ReportedIssues.md CHAT-004).
+    Omitted,
+}
+
+const OMITTED: &str = "Messages not loaded";
+
+/// Messages of a chat to copy or to save, oldest first: one message with "Save as…"
+/// (ReportedIssues.md CHAT-002), the selected ones (CHAT-004).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Transcript {
+    /// The chat's name as its tab shows it.
+    pub chat: String,
+    pub pieces: Vec<Piece>,
+}
+
+impl Transcript {
+    /// The chat's name with the first message's date and time: the file's suggested name and
+    /// an HTML page's title.
+    pub fn title(&self) -> String {
+        let first = self.pieces.iter().find_map(|piece| match piece {
+            Piece::Message(entry) => Some(entry.posted),
+            Piece::Omitted => None,
+        });
+        match first {
+            Some(posted) => format!("{} {}", self.chat, posted.format("%Y-%m-%d %H%M")),
+            None => self.chat.clone(),
         }
     }
+
+    /// The name the save dialog suggests: the title as a text file, safe on every system.
+    pub fn file_name(&self) -> String {
+        mm_sync::files::sanitize(&format!("{}.txt", self.title()))
+    }
+
+    /// The messages' text as shown, a blank line between them.
+    pub fn text(&self) -> String {
+        let pieces: Vec<String> = self
+            .pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Message(entry) => entry
+                    .parts(MessageDoc::text_as_shown, Copied::text)
+                    .join("\n"),
+                Piece::Omitted => format!("[{OMITTED}]"),
+            })
+            .collect();
+        pieces.join("\n\n")
+    }
+
+    /// The messages as an HTML fragment.
+    pub fn html(&self, settings: CopySettings) -> String {
+        let plain = HtmlOptions::default();
+        let pieces: Vec<String> = self
+            .pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Message(entry) => entry
+                    .parts(|doc| doc.to_html(&plain), |copied| copied.html(settings))
+                    .join("\n"),
+                Piece::Omitted => omitted().to_html(&plain),
+            })
+            .collect();
+        pieces.join("\n")
+    }
+
+    /// The messages as Markdown.
+    pub fn markdown(&self, settings: CopySettings) -> String {
+        let pieces: Vec<String> = self
+            .pieces
+            .iter()
+            .map(|piece| match piece {
+                Piece::Message(entry) => entry
+                    .parts(MessageDoc::to_markdown, |copied| copied.markdown(settings))
+                    .join("\n\n"),
+                Piece::Omitted => omitted().to_markdown(),
+            })
+            .collect();
+        pieces.join("\n\n")
+    }
+
+    pub fn clipboard(&self, format: CopyFormat, settings: CopySettings) -> ClipboardContent {
+        match format {
+            CopyFormat::Text => ClipboardContent::plain_text(self.text()),
+            CopyFormat::TextWithHtml => ClipboardContent {
+                html: Some(self.html(settings)),
+                ..ClipboardContent::plain_text(self.text())
+            },
+            CopyFormat::Html => {
+                let html = self.html(settings);
+                ClipboardContent {
+                    html: Some(html.clone()),
+                    ..ClipboardContent::plain_text(html)
+                }
+            }
+            CopyFormat::Markdown => ClipboardContent::plain_text(self.markdown(settings)),
+        }
+    }
+
+    /// A file's contents in `format`: UTF-8 text with `\n` line ends; HTML as a whole page.
+    pub fn contents(&self, format: SaveFormat, settings: CopySettings) -> String {
+        match format {
+            SaveFormat::Text => format!("{}\n", self.text()),
+            SaveFormat::Markdown => format!("{}\n", self.markdown(settings)),
+            SaveFormat::Html => html_page(&self.title(), &self.html(settings)),
+        }
+    }
+}
+
+/// The line standing for messages that aren't loaded.
+fn omitted() -> MessageDoc {
+    line(
+        OMITTED.to_owned(),
+        Style {
+            italic: true,
+            ..Style::default()
+        },
+    )
 }
 
 #[cfg(test)]

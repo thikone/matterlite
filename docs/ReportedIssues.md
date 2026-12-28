@@ -1131,6 +1131,28 @@ Step 1, selecting messages:
 - Tested live on Windows against the Entry test server: Ctrl+click on two messages (one on its mention) marks both; Shift+click on a later message makes the selection the range from the last Ctrl+clicked one, the system row between included, and drops the other; Ctrl+click on a file card selects its message and opens no file; the selection is there after showing another tab and coming back; Esc, a plain click on empty space and a drag over a message's text each take it away, the drag selecting its text.
 - Not tested: a "not loaded" row inside a range and the messages it loads, live (the unit test covers the rule); the thread panel; Ctrl+Shift+click and Ctrl+click on a combined system row, live; Cmd+click on macOS; on the Linux VM.
 
+Step 2, copying and saving the selected messages:
+- Ctrl/Cmd+C (`chat:copy`) copies the selected messages and Ctrl/Cmd+S (`chat:save`, new, on the Shortcuts page) saves them to a file, as "Save as…" does. With text selected in a message instead, the keys copy and save that text (user decision); with neither, they go on to the composer as before.
+- A right-click acts on what is marked, as in a file manager (user decision):
+  - on one of several selected messages it opens their menu (`SelectionMenu` in `crates/ml_chat/src/post_menu.rs`): Copy, Copy as HTML, Copy as Markdown and Save as…, with the keys at Copy and Save as…;
+  - on the one selected message it opens that message's post menu, which shows the save key at Save as… (also when the message has the selected text: the key saves the same thing);
+  - on a message that isn't selected the selection goes and that message's post menu opens;
+  - a selected row without a menu of its own (system messages, messages not loaded) opens the selected messages' menu.
+- What is copied (`Transcript` in `crates/ml_chat/src/message_copy.rs`, built by `ChannelView::selected_transcript`):
+  - every loaded message of the selection, oldest first, taken from the chat's timeline in the store, so also those outside the rows the view holds; in a thread, its root and replies;
+  - each message under a line with its author and its date and time (`2026-12-09 11:45 PM`), the author in bold in HTML and Markdown; a system message's author is "System" (user decision), each on its own although the chat shows several combined;
+  - under a message with attached files, a line naming them, `Files: main.rs, notes.md` (user decision); the files aren't copied or linked;
+  - `[Messages not loaded]` (in italics in HTML and Markdown) where a selected stretch isn't loaded;
+  - a blank line between messages in text and Markdown.
+- Copy and Ctrl/Cmd+C put the text with the HTML beside it, as a copy of selected text does (CHAT-002); Copy as HTML the HTML with its markup as the text; Copy as Markdown the Markdown. The "Copying messages" settings apply.
+- One selected message is copied with its author line by Ctrl/Cmd+C, while its post menu's copy items copy the bare message as before (user decision).
+- Saving uses CHAT-002's save dialog and formats; the file is named for the chat and the first message's time. "Save as…" on one message (CHAT-002) is the same `Transcript` of one message, and now names the message's files too.
+- `docs/MatterLite.md` §10.4.
+- Tests: `selected_messages_carry_author_time_and_file_names`, `copying_selected_messages_puts_the_html_beside_the_text` (`crates/ml_chat/src/message_copy_tests.rs`); `one_selected_message_is_told_from_several` (`crates/ml_chat/src/message_selection_tests.rs`).
+- Tested live on Windows against the Entry test server, with six messages selected by Ctrl+click and Shift+click: a right-click on one opens the menu with Ctrl+C and Ctrl+S beside Copy and Save as…; Copy puts the six messages with their author lines, the files' line and the system message as "System" on the clipboard as text and as HTML; Copy as Markdown puts the Markdown alone; Ctrl+C does as Copy; Ctrl+S opens the save dialog and writes `Dev 2026-12-09 2345.txt`; a right-click on a message outside the selection takes the selection away and opens that message's post menu; a right-click on the one selected message opens its post menu with Ctrl+S at Save as….
+- Open: a message that is only a message attachment (a bot's card, `props.attachments`) gives just its author line: the card's text isn't part of the message's document.
+- Not tested: a selection over messages not loaded, live (the unit test covers the line); the thread panel; a right-click on a selected system row; Copy as HTML, live (the unit test covers it); on the Linux VM and on macOS.
+
 ### Verification
 Pending.
 

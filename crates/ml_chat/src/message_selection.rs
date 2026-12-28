@@ -52,6 +52,19 @@ impl MessageSelection {
         row.first().is_some_and(|key| self.contains(key))
     }
 
+    /// Whether a row is all that is selected.
+    pub fn is_just(&self, row: &RowKeys) -> bool {
+        let (Some(oldest), Some(newest)) = (row.first(), row.last()) else {
+            return false;
+        };
+        self.has_row(row)
+            && self.added.iter().all(|key| row.contains(key))
+            && self
+                .ranges
+                .iter()
+                .all(|range| range.0 == *oldest && range.1 == *newest)
+    }
+
     /// Whether the messages not loaded between two loaded ones are selected: a range runs
     /// over both. `above` is the newest message loaded before them, `below` the oldest after.
     pub fn covers_gap(&self, above: Option<&Key>, below: Option<&Key>) -> bool {
